@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
@@ -7,24 +7,29 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, FixedOffset};
 
+mod index;
 mod sync;
+mod watch;
 pub use sync::{SyncAction, SyncTargets};
+pub use watch::{RefreshScope, Watch};
 
 #[derive(Clone)]
 pub struct Repository(PathBuf);
 
+#[derive(PartialEq, Eq)]
 pub struct Status {
     pub branch: String,
     pub changes: Vec<Change>,
 }
 
+#[derive(PartialEq, Eq)]
 pub struct CommitSummary {
     id: String,
     pub tree_id: String,
     pub parents: Vec<String>,
-    pub date: String,
-    pub time: String,
+    pub authored_at: DateTime<FixedOffset>,
     pub author: String,
     pub author_email: String,
     pub subject: String,
@@ -37,11 +42,13 @@ impl CommitSummary {
     }
 }
 
+#[derive(PartialEq, Eq)]
 pub struct RefGroup {
     pub title: &'static str,
     pub refs: Vec<Reference>,
 }
 
+#[derive(PartialEq, Eq)]
 pub struct Reference {
     pub name: String,
     target: String,
@@ -64,30 +71,169 @@ const DIFF_OPTIONS: [&str; 8] = [
     "--output-indicator-context= ",
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+const NUMSTAT_OPTIONS: [&str; 5] = [
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--numstat",
+    "-z",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommitState {
     Empty,
-    Ready,
+    Ready(usize),
     Conflicted,
 }
 
-impl Status {
-    pub fn commit_state(&self) -> CommitState {
-        if self
-            .changes
-            .iter()
-            .any(|file| file.area == Area::Conflicted)
-        {
-            CommitState::Conflicted
-        } else if self.changes.iter().any(|file| file.area == Area::Staged) {
-            CommitState::Ready
+#[derive(Clone, Copy)]
+pub enum CommitMode {
+    Normal,
+    Amend,
+    NoVerify,
+    AmendNoVerify,
+}
+
+impl CommitMode {
+    pub fn allows(self, state: CommitState, has_head: bool, message: &str) -> bool {
+        let staged = matches!(state, CommitState::Ready(_));
+        let has_message = !message.trim().is_empty();
+        if self.is_amend() {
+            has_head && state != CommitState::Conflicted && (staged || has_message)
         } else {
-            CommitState::Empty
+            staged && has_message
+        }
+    }
+
+    fn is_amend(self) -> bool {
+        matches!(self, Self::Amend | Self::AmendNoVerify)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChangeStats {
+    pub files: usize,
+    pub lines: Option<LineStats>,
+}
+
+impl ChangeStats {
+    fn from_changes<'a>(changes: impl Iterator<Item = &'a Change> + Clone) -> Self {
+        Self {
+            files: changes.clone().count(),
+            lines: LineStats::total(changes.map(|change| &change.file)),
         }
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ChangeGroup {
+    pub area: Area,
+    pub indices: Vec<usize>,
+    pub lines: Option<LineStats>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PendingStats {
+    pub total: ChangeStats,
+    pub staged: ChangeStats,
+    pub unstaged: ChangeStats,
+}
+
+impl PendingStats {
+    pub fn title(&self) -> String {
+        let staged = self.staged.files;
+        let unstaged = self.unstaged.files;
+        let label = |count, area| {
+            let unit = if count == 1 { "file" } else { "files" };
+            format!("{count} {area} {unit}")
+        };
+        match (staged, unstaged) {
+            (0, 0) => "No changes".into(),
+            (0, count) => label(count, "unstaged"),
+            (count, 0) => label(count, "staged"),
+            (staged, unstaged) => format!(
+                "{}, {}",
+                label(staged, "staged"),
+                label(unstaged, "unstaged")
+            ),
+        }
+    }
+}
+
+impl Status {
+    pub fn has_changes(&self) -> bool {
+        !self.changes.is_empty()
+    }
+
+    pub fn pending_stats(&self) -> PendingStats {
+        let changes = self.changes.iter();
+        PendingStats {
+            total: ChangeStats {
+                files: changes
+                    .clone()
+                    .map(|c| &c.file.path)
+                    .collect::<HashSet<_>>()
+                    .len(),
+                lines: LineStats::total(changes.clone().map(|c| &c.file)),
+            },
+            staged: ChangeStats::from_changes(changes.clone().filter(|c| c.area == Area::Staged)),
+            unstaged: ChangeStats::from_changes(changes.filter(|c| c.area != Area::Staged)),
+        }
+    }
+
+    pub fn groups(&self) -> impl Iterator<Item = ChangeGroup> {
+        Area::ALL.into_iter().filter_map(|area| {
+            let indices: Vec<_> = self
+                .changes
+                .iter()
+                .enumerate()
+                .filter_map(|(index, change)| (change.area == area).then_some(index))
+                .collect();
+            if indices.is_empty() {
+                return None;
+            }
+            let lines = LineStats::total(indices.iter().map(|&index| &self.changes[index].file));
+            Some(ChangeGroup {
+                area,
+                indices,
+                lines,
+            })
+        })
+    }
+
+    /// For each current change, find its previous row by area and path, not by stats.
+    pub fn previous_rows(&self, previous: &Self) -> Vec<Option<usize>> {
+        let rows: HashMap<_, _> = previous
+            .changes
+            .iter()
+            .enumerate()
+            .map(|(index, change)| ((change.area, change.file.path.as_path()), index))
+            .collect();
+        self.changes
+            .iter()
+            .map(|change| {
+                rows.get(&(change.area, change.file.path.as_path()))
+                    .copied()
+            })
+            .collect()
+    }
+
+    pub fn commit_state(&self) -> CommitState {
+        let mut staged = 0;
+        for change in &self.changes {
+            match change.area {
+                Area::Conflicted => return CommitState::Conflicted,
+                Area::Staged => staged += 1,
+                _ => {}
+            }
+        }
+        match staged {
+            0 => CommitState::Empty,
+            count => CommitState::Ready(count),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Area {
     Working,
     Untracked,
@@ -126,10 +272,22 @@ pub struct ChangedFile {
     pub stats: Option<LineStats>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LineStats {
     pub additions: usize,
     pub deletions: usize,
+}
+
+impl LineStats {
+    pub fn total<'a>(files: impl IntoIterator<Item = &'a ChangedFile>) -> Option<Self> {
+        files
+            .into_iter()
+            .filter_map(|file| file.stats)
+            .reduce(|a, b| Self {
+                additions: a.additions + b.additions,
+                deletions: a.deletions + b.deletions,
+            })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -138,13 +296,23 @@ pub enum IndexAction {
     Unstage,
 }
 
+impl Area {
+    pub fn index_action(self) -> Option<IndexAction> {
+        match self {
+            Self::Working | Self::Untracked => Some(IndexAction::Stage),
+            Self::Staged => Some(IndexAction::Unstage),
+            Self::Conflicted => None,
+        }
+    }
+
+    pub fn can_discard(self) -> bool {
+        self == Self::Working
+    }
+}
+
 impl Change {
     pub fn action(&self) -> Option<IndexAction> {
-        match self.area {
-            Area::Working | Area::Untracked => Some(IndexAction::Stage),
-            Area::Staged => Some(IndexAction::Unstage),
-            Area::Conflicted => None,
-        }
+        self.area.index_action()
     }
 }
 
@@ -175,15 +343,7 @@ impl Repository {
         let branch = text(&self.run(["branch", "--show-current"])?)
             .trim_end()
             .to_owned();
-        let changes = self.run([
-            "--no-optional-locks",
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--no-renames",
-            "--untracked-files=all",
-        ])?;
-        let mut changes = parse_status(&changes);
+        let mut changes = self.changes()?;
         for (area, mode) in [(Area::Working, None), (Area::Staged, Some("--cached"))] {
             if changes.iter().any(|change| change.area == area) {
                 let stats = self.numstat(["diff"].into_iter().chain(mode))?;
@@ -191,6 +351,12 @@ impl Repository {
                     change.file.stats = stats.get(&change.file.path).copied();
                 }
             }
+        }
+        for change in changes
+            .iter_mut()
+            .filter(|change| change.area == Area::Untracked)
+        {
+            change.file.stats = self.untracked_stats(&change.file.path);
         }
         Ok(Status {
             branch: if branch.is_empty() {
@@ -202,13 +368,41 @@ impl Repository {
         })
     }
 
+    fn changes(&self) -> Result<Vec<Change>> {
+        let bytes = self.run([
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+        ])?;
+        Ok(parse_status(&bytes))
+    }
+
     pub fn recent_commits(&self) -> Result<Vec<CommitSummary>> {
         if !self.has_head()? {
             return Ok(Vec::new());
         }
-        let log = self.run([
+        self.log_commits(["HEAD"])
+    }
+
+    pub fn branch_history(&self) -> Result<(Vec<CommitSummary>, Option<String>)> {
+        let head = self.head_id()?;
+        let revisions = ["--branches", "--remotes"]
+            .into_iter()
+            .chain(head.as_deref());
+        Ok((self.log_commits(revisions)?, head))
+    }
+
+    fn log_commits<'a>(
+        &self,
+        revisions: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Vec<CommitSummary>> {
+        let args = [
             "log",
             "-80",
+            "--topo-order",
             "-z",
             "--root",
             "--no-color",
@@ -217,12 +411,9 @@ impl Repository {
             "--name-status",
             "--no-renames",
             "--diff-merges=first-parent",
-            "--date=format-local:%b %e, %H:%M",
-            "--format=%x00%H%x00%T%x00%P%x00%aI%x00%ad%x00%an%x00%ae%x00%s",
-            "HEAD",
-            "--",
-        ])?;
-        parse_history(&log)
+            "--format=%x00%H%x00%T%x00%P%x00%aI%x00%an%x00%ae%x00%s",
+        ];
+        parse_history(&self.run(args.into_iter().chain(revisions).chain(["--"]))?)
     }
 
     pub fn locations(&self) -> Result<Vec<RefGroup>> {
@@ -282,15 +473,21 @@ impl Repository {
         &self,
         args: impl IntoIterator<Item = &'a str>,
     ) -> Result<HashMap<PathBuf, LineStats>> {
-        let bytes = self.run(args.into_iter().chain([
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--numstat",
-            "-z",
-            "--",
-        ]))?;
+        let bytes = self.run(
+            ["--no-optional-locks"]
+                .into_iter()
+                .chain(args)
+                .chain(NUMSTAT_OPTIONS)
+                .chain(["--"]),
+        )?;
         Ok(parse_numstat(&bytes))
+    }
+
+    fn untracked_stats(&self, path: &Path) -> Option<LineStats> {
+        let bytes = self
+            .file_diff(Area::Untracked, path, &NUMSTAT_OPTIONS)
+            .ok()?;
+        parse_numstat(&bytes).remove(path)
     }
 
     pub fn commit_diff(&self, commit: &CommitSummary, path: &Path) -> Result<String> {
@@ -310,52 +507,63 @@ impl Repository {
     }
 
     pub fn diff(&self, change: &Change) -> Result<String> {
-        let args: &[&str] = match change.area {
-            Area::Working => &[],
-            Area::Staged => &["--cached"],
-            Area::Untracked => &["--no-index"],
+        let bytes = self.file_diff(change.area, &change.file.path, &DIFF_OPTIONS)?;
+        Ok(text(&bytes))
+    }
+
+    fn file_diff(&self, area: Area, path: &Path, options: &[&str]) -> Result<Vec<u8>> {
+        let mode = match area {
+            Area::Working => None,
+            Area::Staged => Some("--cached"),
+            Area::Untracked => Some("--no-index"),
             Area::Conflicted => bail!("Resolve this conflict outside GitUI, then refresh."),
         };
-        let untracked = change.area == Area::Untracked;
-        let args = ["diff"]
+        let untracked = area == Area::Untracked;
+        let args = ["--no-optional-locks", "diff"]
             .into_iter()
-            .chain(args.iter().copied())
-            .chain(DIFF_OPTIONS)
+            .chain(mode)
+            .chain(options.iter().copied())
             .chain(["--"])
             .map(OsStr::new)
             .chain(untracked.then_some(OsStr::new("/dev/null")))
-            .chain([change.file.path.as_os_str()]);
-        Ok(text(&finish(command(self.root(), args)?, untracked)?))
-    }
-
-    pub fn change_index(&self, change: &Change) -> Result<()> {
-        let args: &[&str] = match change.action() {
-            Some(IndexAction::Stage) => &["add", "--"],
-            Some(IndexAction::Unstage) if self.has_head()? => &["restore", "--staged", "--"],
-            Some(IndexAction::Unstage) => &["rm", "--cached", "-f", "--"],
-            None => bail!("Resolve the conflict before changing the index."),
-        };
-        self.run(
-            args.iter()
-                .map(OsStr::new)
-                .chain([change.file.path.as_os_str()]),
-        )?;
-        Ok(())
+            .chain([path.as_os_str()]);
+        finish(command(self.root(), args)?, untracked)
     }
 
     pub fn commit(&self, message: &str) -> Result<()> {
-        ensure!(!message.trim().is_empty(), "Enter a commit message.");
-        self.run(["commit", "-m", message])?;
+        self.commit_with_mode(CommitMode::Normal, message)
+    }
+
+    pub fn commit_with_mode(&self, mode: CommitMode, message: &str) -> Result<()> {
+        let amend = mode.is_amend();
+        let empty = message.trim().is_empty();
+        ensure!(amend || !empty, "Enter a commit message.");
+        let mut args = vec!["commit"];
+        if amend {
+            args.push("--amend");
+        }
+        if matches!(mode, CommitMode::NoVerify | CommitMode::AmendNoVerify) {
+            args.push("--no-verify");
+        }
+        if empty {
+            args.push("--no-edit");
+        } else {
+            args.extend(["-m", message]);
+        }
+        self.run(args)?;
         Ok(())
     }
 
     fn has_head(&self) -> Result<bool> {
+        Ok(self.head_id()?.is_some())
+    }
+
+    fn head_id(&self) -> Result<Option<String>> {
         let output = command(self.root(), ["rev-parse", "--verify", "--quiet", "HEAD"])?;
         if output.status.code() == Some(1) {
-            return Ok(false);
+            return Ok(None);
         }
-        finish(output, false)?;
-        Ok(true)
+        Ok(Some(text(&finish(output, false)?).trim_end().to_owned()))
     }
 
     fn run(&self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Result<Vec<u8>> {
@@ -404,7 +612,6 @@ fn parse_history(bytes: &[u8]) -> Result<Vec<CommitSummary>> {
             Some(tree_id),
             Some(parents),
             Some(date),
-            Some(time),
             Some(author),
             Some(author_email),
             Some(subject),
@@ -432,8 +639,8 @@ fn parse_history(bytes: &[u8]) -> Result<Vec<CommitSummary>> {
                 .split_whitespace()
                 .map(str::to_owned)
                 .collect(),
-            date: text(date),
-            time: text(time),
+            authored_at: DateTime::parse_from_rfc3339(&text(date))
+                .context("Invalid Git author date")?,
             author: text(author),
             author_email: text(author_email),
             subject: text(subject),
@@ -444,21 +651,34 @@ fn parse_history(bytes: &[u8]) -> Result<Vec<CommitSummary>> {
 }
 
 fn parse_numstat(bytes: &[u8]) -> HashMap<PathBuf, LineStats> {
-    bytes
-        .split(|&byte| byte == 0)
-        .filter_map(|field| {
-            let mut fields = field.splitn(3, |&byte| byte == b'\t');
-            let additions = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
-            let deletions = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
-            Some((
-                git_path(fields.next()?),
+    let number = |bytes| std::str::from_utf8(bytes).ok()?.parse().ok();
+    let mut records = bytes.split(|&byte| byte == 0);
+    let mut stats = HashMap::new();
+    while let Some(record) = records.next() {
+        let mut fields = record.splitn(3, |&byte| byte == b'\t');
+        let (Some(additions), Some(deletions), Some(mut path)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        // A no-index diff emits an empty path followed by the old and new paths.
+        if path.is_empty() {
+            let Some(new_path) = records.nth(1) else {
+                break;
+            };
+            path = new_path;
+        }
+        if let (Some(additions), Some(deletions)) = (number(additions), number(deletions)) {
+            stats.insert(
+                git_path(path),
                 LineStats {
                     additions,
                     deletions,
                 },
-            ))
-        })
-        .collect()
+            );
+        }
+    }
+    stats
 }
 
 fn git_path(bytes: &[u8]) -> PathBuf {
@@ -470,13 +690,19 @@ fn text(bytes: &[u8]) -> String {
 }
 
 fn command(directory: &Path, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Result<Output> {
-    Command::new("git")
-        .current_dir(directory)
-        .args(["--no-pager", "--literal-pathspecs"])
+    git_command(directory)
         .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
         .output()
         .context("Could not run Git")
+}
+
+fn git_command(directory: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .current_dir(directory)
+        .args(["--no-pager", "--literal-pathspecs"])
+        .env("GIT_TERMINAL_PROMPT", "0");
+    command
 }
 
 fn finish(output: Output, allow_diff: bool) -> Result<Vec<u8>> {

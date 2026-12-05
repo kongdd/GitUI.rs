@@ -1,4 +1,3 @@
-use gitui_rs::patch::Preview;
 use gpui::Context;
 
 use super::{Tab, Workspace};
@@ -9,7 +8,7 @@ impl Tab {
     fn needs_preview(&self, index: usize) -> bool {
         self.preview_jobs.len() < MAX_JOBS
             && !self.preview_jobs.contains_key(&index)
-            && matches!(self.tree.previews.get(index), Some(Preview::Loading))
+            && self.tree.previews.needs_load(index)
     }
 }
 

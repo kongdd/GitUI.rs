@@ -1,0 +1,80 @@
+use std::{
+    collections::HashSet,
+    io::{Seek, Write},
+    os::unix::ffi::OsStrExt,
+};
+
+use anyhow::{Context, Result, ensure};
+
+use super::{Change, IndexAction, Repository, finish, git_command};
+
+impl Repository {
+    pub fn change_index(&self, change: &Change) -> Result<()> {
+        self.change_index_batch(std::slice::from_ref(change))
+    }
+
+    pub fn change_index_batch(&self, changes: &[Change]) -> Result<()> {
+        let action = changes
+            .first()
+            .and_then(Change::action)
+            .context("No eligible index changes")?;
+        ensure!(
+            changes.iter().all(|change| change.action() == Some(action)),
+            "Select changes with the same index action"
+        );
+        let args: &[&str] = match action {
+            IndexAction::Stage => &["add"],
+            IndexAction::Unstage if self.has_head()? => &["restore", "--staged"],
+            IndexAction::Unstage => &["rm", "--cached", "-f"],
+        };
+        self.run_on_changes(args, changes)
+    }
+
+    pub fn discard_changes(&self, changes: &[Change]) -> Result<()> {
+        let working: HashSet<_> = self
+            .changes()?
+            .into_iter()
+            .filter(|change| change.area.can_discard())
+            .map(|change| change.file.path)
+            .collect();
+        for change in changes {
+            let path = &change.file.path;
+            ensure!(
+                change.area.can_discard() && working.contains(path),
+                "{} is no longer an unstaged tracked change. Refresh and try again.",
+                path.display()
+            );
+            ensure!(
+                !self
+                    .root()
+                    .join(path)
+                    .symlink_metadata()
+                    .is_ok_and(|meta| meta.is_dir()),
+                "Refusing to discard a directory: {}",
+                path.display()
+            );
+        }
+        self.run_on_changes(
+            &["restore", "--worktree", "--no-recurse-submodules"],
+            changes,
+        )
+    }
+
+    fn run_on_changes(&self, args: &[&str], changes: &[Change]) -> Result<()> {
+        ensure!(!changes.is_empty(), "No files selected");
+        let mut paths = tempfile::tempfile()?;
+        for change in changes {
+            paths.write_all(change.file.path.as_os_str().as_bytes())?;
+            paths.write_all(b"\0")?;
+        }
+        paths.rewind()?;
+        let output = git_command(self.root())
+            .args(args)
+            .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
+            .stdin(paths)
+            .output()
+            .context("Could not run Git")?;
+        finish(output, false)?;
+        Ok(())
+    }
+}

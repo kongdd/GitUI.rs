@@ -1,12 +1,9 @@
-use std::{
-    fs,
-    io::{self, Write},
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use tempfile::NamedTempFile;
+
+use crate::storage;
 
 #[derive(Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Session {
@@ -23,20 +20,10 @@ impl Session {
     }
 
     pub fn load(path: &Path) -> Result<Self> {
-        match fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).context("Invalid session file"),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(error.into()),
-        }
+        storage::load(path)
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        let dir = path.parent().context("Missing session directory")?;
-        fs::create_dir_all(dir)?;
-        let mut file = NamedTempFile::new_in(dir)?;
-        serde_json::to_writer_pretty(&mut file, self)?;
-        file.write_all(b"\n")?;
-        file.persist(path)?;
-        Ok(())
+        storage::save(path, self)
     }
 }

@@ -1,36 +1,73 @@
 use std::ops::Range;
 
-use gitui_rs::patch::{self, Kind, Line};
-use gpui::{Div, HighlightStyle, IntoElement, StyledText, div, prelude::*, px, rgb};
+use gitui_rs::patch::{self, Kind, Line, SplitRow};
+use gpui::{Div, HighlightStyle, IntoElement, Stateful, StyledText, div, prelude::*, px, rgb};
 
 use super::{BORDER, MUTED, PAPER, column, notice, row};
 
-pub(super) fn view(patch: &str) -> impl IntoElement {
+pub(super) fn view(patch: &str, split: bool) -> impl IntoElement {
     const LIMIT: usize = 800;
     let mut lines = patch::lines(patch);
     let visible: Vec<_> = lines.by_ref().take(LIMIT).collect();
     let spans = patch::replacement_spans(&visible);
-    column().id("patch").overflow_x_scroll().child(
-        column()
-            .min_w_full()
-            .flex_shrink_0()
-            .font_family("Menlo")
-            .text_size(px(11.))
-            .line_height(px(17.))
-            .whitespace_nowrap()
-            .children(
-                visible
-                    .into_iter()
-                    .zip(spans)
-                    .map(|(line, span)| code_row(line, span)),
-            )
-            .when(lines.next().is_some(), |body| {
-                body.child(notice("Preview truncated"))
-            }),
+    let body = if split {
+        split_view(&visible, &spans).into_any_element()
+    } else {
+        let rows = visible
+            .iter()
+            .zip(&spans)
+            .map(|(line, span)| match line.kind {
+                Kind::Note => hunk(line.text),
+                _ => code_row(line, span.clone(), [line.old, line.new]),
+            });
+        diff_pane("patch", rows).into_any_element()
+    };
+    column()
+        .font_family("Menlo")
+        .text_size(px(11.))
+        .line_height(px(17.))
+        .whitespace_nowrap()
+        .child(body)
+        .when(lines.next().is_some(), |body| {
+            body.child(notice("Preview truncated"))
+        })
+}
+
+fn split_view(lines: &[Line<'_>], spans: &[Range<usize>]) -> Div {
+    let rows = patch::split_rows(lines);
+    row().items_start().gap_x(px(1.)).bg(rgb(BORDER)).children(
+        [("patch-old", true), ("patch-new", false)].map(|(id, old)| {
+            let cells = rows.iter().map(|row| match *row {
+                SplitRow::Note(index) => hunk(if old { lines[index].text } else { "" }),
+                SplitRow::Code(left, right) => {
+                    let Some(index) = (if old { left } else { right }) else {
+                        return div().h(px(17.)).bg(rgb(0xf0f3f5));
+                    };
+                    let line = &lines[index];
+                    code_row(
+                        line,
+                        spans[index].clone(),
+                        [if old { line.old } else { line.new }],
+                    )
+                }
+            });
+            diff_pane(id, cells).flex_1().min_w_0()
+        }),
     )
 }
 
-fn code_row(line: Line<'_>, span: Range<usize>) -> Div {
+fn diff_pane(id: &'static str, rows: impl IntoIterator<Item = Div>) -> Stateful<Div> {
+    column()
+        .id(id)
+        .overflow_x_scroll()
+        .child(column().min_w_full().flex_shrink_0().children(rows))
+}
+
+fn code_row<const N: usize>(
+    line: &Line<'_>,
+    span: Range<usize>,
+    numbers: [Option<usize>; N],
+) -> Div {
     let (background, gutter, ink, highlight, marker) = match line.kind {
         Kind::Added => (0xe4f4e7, 0xd9eedd, 0x24653c, 0xb6e2be, "+"),
         Kind::Removed => (0xfce9e8, 0xf4dddb, 0x993f39, 0xf2bfba, "−"),
@@ -41,7 +78,7 @@ fn code_row(line: Line<'_>, span: Range<usize>) -> Div {
         .h(px(17.))
         .flex_shrink_0()
         .bg(rgb(background))
-        .children([line.old, line.new].into_iter().map(|number| {
+        .children(numbers.into_iter().map(|number| {
             div()
                 .w(px(32.))
                 .h_full()

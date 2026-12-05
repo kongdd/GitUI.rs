@@ -95,11 +95,12 @@ impl Workspace {
                     .h_full()
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_scroll)
-                    .children(self.tabs.iter().enumerate().map(|(index, tab)| {
-                        let name = repo_name(tab.tree.repo.root()).into_owned();
-                        let path = tab.tree.repo.root().display().to_string();
-                        self.repo_tab(index, name, path, cx)
-                    })),
+                    .children(
+                        self.tabs
+                            .iter()
+                            .enumerate()
+                            .map(|(index, tab)| self.repo_tab(index, &tab.tree, cx)),
+                    ),
             )
             .child(
                 row()
@@ -117,24 +118,21 @@ impl Workspace {
             )
     }
 
-    fn repo_tab(
-        &self,
-        index: usize,
-        name: String,
-        path: String,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    fn repo_tab(&self, index: usize, tree: &Worktree, cx: &Context<Self>) -> Stateful<Div> {
+        let root = tree.repo.root();
+        let name = repo_name(root).into_owned();
+        let path = root.display().to_string();
         let active = self.active == index;
         row()
             .id(("repository", index))
             .h_full()
             .max_w(px(208.))
-            .min_w(px(116.))
             .flex_shrink_0()
             .pr_1()
             .border_r_1()
             .border_color(rgb(if active { TOOLBAR } else { 0x98a3ac }))
             .bg(rgb(if active { TOOLBAR } else { TAB_STRIP }))
+            .when(!active, |tab| tab.hover(|style| style.bg(rgb(0xb5bec5))))
             .child(
                 row()
                     .id("select")
@@ -148,7 +146,6 @@ impl Workspace {
                     .pr_1()
                     .gap_2()
                     .cursor_pointer()
-                    .when(!active, |tab| tab.hover(|style| style.bg(rgb(0xb5bec5))))
                     .child(icon(FOLDER, 16., if active { 0x48525a } else { 0x707d87 }))
                     .child(
                         div()
@@ -157,6 +154,10 @@ impl Workspace {
                             .when(active, |name| name.font_weight(FontWeight::SEMIBOLD))
                             .child(name.clone()),
                     )
+                    .when(tree.catalog.status.has_changes(), |tab| {
+                        tab.aria_description("Uncommitted changes")
+                            .child(change_dot())
+                    })
                     .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.switch_tab(index, window, cx)),
@@ -164,7 +165,7 @@ impl Workspace {
             )
             .child(
                 icon_button("close", &format!("Close {name}"), CLOSE, !self.busy)
-                    .ghost()
+                    .text()
                     .w(px(21.))
                     .h(px(21.))
                     .on_click(
@@ -183,16 +184,13 @@ impl Workspace {
                     .gap_1()
                     .child(
                         icon_button("locations", "Toggle Locations", SIDEBAR, true)
-                            .selected(self.show_locations)
-                            .bg(rgb(if self.show_locations {
+                            .selected(self.settings.show_locations)
+                            .bg(rgb(if self.settings.show_locations {
                                 0xd1d8de
                             } else {
                                 CONTROL
                             }))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_locations = !this.show_locations;
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_locations(cx))),
                     )
                     .child(
                         icon_button("refresh", "Refresh", REFRESH, !self.busy)
@@ -349,6 +347,7 @@ impl Workspace {
 }
 
 fn branch_field(tree: &Worktree) -> Div {
+    let status = &tree.catalog.status;
     row()
         .h(px(26.))
         .w(relative(0.42))
@@ -365,20 +364,23 @@ fn branch_field(tree: &Worktree) -> Div {
                 .text_center()
                 .text_ellipsis()
                 .text_size(px(13.))
-                .child(tree.catalog.status.branch.clone()),
+                .child(status.branch.clone()),
         )
         .child(
             div()
-                .size(px(6.))
+                .w(px(6.))
                 .mr_1()
                 .flex_shrink_0()
-                .rounded_full()
-                .bg(rgb(if tree.catalog.status.changes.is_empty() {
-                    0x438b5f
-                } else {
-                    0xa4762a
-                })),
+                .children(status.has_changes().then(change_dot)),
         )
+}
+
+fn change_dot() -> Div {
+    div()
+        .size(px(6.))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(rgb(0xa4762a))
 }
 
 fn detail_tab(

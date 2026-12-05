@@ -32,7 +32,9 @@ impl Workspace {
                 ))
             },
             |this, (restored, active, added, warning), window, cx| {
-                this.error = warning;
+                if warning.is_some() {
+                    this.error = warning;
+                }
                 let last = this.insert_tabs(restored, window, cx);
                 let restored = active
                     .as_deref()
@@ -114,7 +116,7 @@ impl Workspace {
         let message = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("Commit Message")
-                .auto_grow(1, 5)
+                .auto_grow(2, 5)
         });
         cx.observe(&message, |_, _, cx| cx.notify()).detach();
         let index = self.tabs.len();
@@ -126,6 +128,7 @@ impl Workspace {
             preview_jobs: Default::default(),
             message,
             open_groups: HashSet::from(["Branches"]),
+            split_diffs: HashSet::new(),
         });
         index
     }

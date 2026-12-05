@@ -20,6 +20,55 @@ fn expand_all_preserves_loaded_diffs_and_leaves_other_files_pending() {
 }
 
 #[test]
+fn toggling_a_group_leaves_other_previews_unchanged() {
+    let mut previews = Previews::default();
+    previews.expand(1);
+    previews.finish(1, Ok("other group".into()));
+    previews.toggle_group(&[0, 2]);
+    assert!(previews.all_expanded_in(&[0, 2]));
+    previews.toggle_group(&[0, 2]);
+    assert!(!previews.all_expanded_in(&[0, 2]));
+    assert!(previews.get(0).is_none());
+    assert!(previews.get(2).is_none());
+    assert!(matches!(previews.get(1), Some(Preview::Ready(Ok(_)))));
+}
+
+#[test]
+fn remap_preserves_expansion_and_loaded_diffs_by_file() {
+    let mut previews = Previews::default();
+    previews.toggle_all(3);
+    previews.toggle(1);
+    previews.finish(0, Ok("old diff".into()));
+
+    previews.remap(&[Some(1), None, Some(0)]);
+    assert!(previews.get(0).is_none());
+    assert!(matches!(previews.get(1), Some(Preview::Loading)));
+    assert!(matches!(previews.get(2), Some(Preview::Ready(Ok(patch))) if patch == "old diff"));
+    assert!(!previews.needs_load(2));
+}
+
+#[test]
+fn invalidation_keeps_old_diff_visible_and_reloads_only_the_dirty_file() {
+    let mut previews = Previews::default();
+    previews.toggle_all(2);
+    previews.finish(0, Ok("old diff".into()));
+    previews.finish(1, Ok("untouched".into()));
+
+    assert!(!previews.invalidate(|_| false));
+    assert!(previews.invalidate(|index| index == 0));
+    assert!(matches!(previews.get(0), Some(Preview::Ready(Ok(patch))) if patch == "old diff"));
+    assert!(previews.needs_load(0));
+    assert!(!previews.needs_load(1));
+
+    assert!(!previews.finish(0, Ok("old diff".into())));
+    assert!(!previews.needs_load(0));
+    assert!(previews.invalidate(|index| index == 0));
+    assert!(previews.finish(0, Ok("new diff".into())));
+    assert!(matches!(previews.get(0), Some(Preview::Ready(Ok(patch))) if patch == "new diff"));
+    assert!(matches!(previews.get(1), Some(Preview::Ready(Ok(patch))) if patch == "untouched"));
+}
+
+#[test]
 fn collapse_all_discards_ready_and_late_diffs() {
     let mut previews = Previews::default();
     previews.toggle_all(0);

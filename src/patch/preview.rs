@@ -11,7 +11,12 @@ pub enum Preview<'a> {
 pub struct Previews {
     all: bool,
     exceptions: HashSet<usize>,
-    ready: HashMap<usize, Result<String>>,
+    ready: HashMap<usize, Cached>,
+}
+
+struct Cached {
+    patch: Result<String>,
+    stale: bool,
 }
 
 impl Previews {
@@ -23,8 +28,12 @@ impl Previews {
         self.is_expanded(index).then(|| {
             self.ready
                 .get(&index)
-                .map_or(Preview::Loading, Preview::Ready)
+                .map_or(Preview::Loading, |cached| Preview::Ready(&cached.patch))
         })
+    }
+
+    pub fn needs_load(&self, index: usize) -> bool {
+        self.is_expanded(index) && self.ready.get(&index).is_none_or(|cached| cached.stale)
     }
 
     pub fn expand(&mut self, index: usize) {
@@ -59,11 +68,61 @@ impl Previews {
         }
     }
 
+    pub fn all_expanded_in(&self, indices: &[usize]) -> bool {
+        !indices.is_empty() && indices.iter().all(|&index| self.is_expanded(index))
+    }
+
+    pub fn toggle_group(&mut self, indices: &[usize]) {
+        let expanded = !self.all_expanded_in(indices);
+        for &index in indices {
+            if self.is_expanded(index) != expanded {
+                self.toggle(index);
+            }
+        }
+    }
+
+    pub fn remap(&mut self, previous_rows: &[Option<usize>]) {
+        let mut exceptions = std::mem::take(&mut self.exceptions);
+        let mut ready = std::mem::take(&mut self.ready);
+        for (index, &old) in previous_rows.iter().enumerate() {
+            let Some(old) = old else { continue };
+            if exceptions.remove(&old) {
+                self.exceptions.insert(index);
+            }
+            if let Some(cached) = ready.remove(&old) {
+                self.ready.insert(index, cached);
+            }
+        }
+    }
+
+    /// Keep the visible patch until its replacement is ready.
+    pub fn invalidate(&mut self, dirty: impl Fn(usize) -> bool) -> bool {
+        let mut reload = false;
+        for (&index, cached) in &mut self.ready {
+            if dirty(index) {
+                cached.stale = true;
+                reload = true;
+            }
+        }
+        reload
+    }
+
+    /// Returns whether the visible patch changed.
     pub fn finish(&mut self, index: usize, patch: Result<String>) -> bool {
         if !self.is_expanded(index) {
             return false;
         }
-        self.ready.insert(index, patch);
-        true
+        let changed = !matches!(
+            (self.ready.get(&index), &patch),
+            (Some(Cached { patch: Ok(old), .. }), Ok(new)) if old == new
+        );
+        self.ready.insert(
+            index,
+            Cached {
+                patch,
+                stale: false,
+            },
+        );
+        changed
     }
 }

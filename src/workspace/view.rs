@@ -1,42 +1,44 @@
 use std::path::Path;
 
+mod changes;
 mod chrome;
 mod diff;
+mod history_graph;
 mod summary;
 
 pub(super) use summary::Summary;
 
-use gitui_rs::chrome::FileDirection;
-use gitui_rs::git::{Area, Change, CommitState, CommitSummary, IndexAction, LineStats};
+use chrono::{DateTime, Local};
+use gitui_rs::chrome::{ChangeSelection, FileDirection, Sidebar, history_time};
+use gitui_rs::git::{Area, CommitSummary, LineStats};
 use gitui_rs::patch::Preview;
 use gpui::{
-    AnyElement, Context, Div, ElementId, FontWeight, SharedString, Stateful, Svg, Window, div,
-    prelude::*, px, relative, rgb, svg,
+    AnyElement, Axis, Context, Div, DragMoveEvent, ElementId, FontWeight, MouseButton,
+    MouseUpEvent, SharedString, Stateful, Svg, Window, div, prelude::*, px, rgb, svg,
 };
 use gpui_component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
-    input::Textarea,
-    tooltip::Tooltip,
+    resizable::{HandleEdge, resize_handle},
 };
 
 use super::{Page, Update, Workspace, Worktree, repo_name};
 use crate::{CloseRepository, NextFile, OpenRepository, PreviousFile, Refresh};
 
 const PAPER: u32 = 0xf9fafb;
+const UNTRACKED: u32 = 0xdde1e4;
 const PANEL: u32 = 0xeceff1;
 const SIDEBAR: u32 = 0xe2e6e8;
 const BORDER: u32 = 0xc9d0d6;
 const SELECTED: u32 = 0xc8dff1;
 const HOVER: u32 = 0xe0ebf3;
-const ACCENT: u32 = 0x167dc2;
 const INK: u32 = 0x222c34;
 const MUTED: u32 = 0x54616b;
 const PANE_HEADER_HEIGHT: f32 = 32.;
 const EXPAND_CONTROL_HEIGHT: f32 = 29.;
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         column()
             .size_full()
             .bg(rgb(PAPER))
@@ -45,6 +47,8 @@ impl Render for Workspace {
             .line_height(px(18.))
             .track_focus(&self.focus)
             .key_context("GitUI")
+            .capture_any_mouse_up(cx.listener(Self::finish_resize))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_resize))
             .on_action(cx.listener(|this, _: &PreviousFile, window, cx| {
                 this.step_file(FileDirection::Previous, window, cx)
             }))
@@ -71,11 +75,11 @@ impl Render for Workspace {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(self.show_locations, |body| {
-                        body.child(self.locations(tree, cx))
+                    .when(self.settings.show_locations, |body| {
+                        body.child(self.locations(tree, window, cx))
                     })
-                    .child(self.history(tree, cx))
-                    .child(self.detail(tree, cx)),
+                    .child(self.history(tree, window, cx))
+                    .child(self.detail(tree, window, cx)),
                 None => div()
                     .flex()
                     .flex_1()
@@ -103,57 +107,43 @@ impl Render for Workspace {
 }
 
 impl Workspace {
-    fn history(&self, tree: &Worktree, cx: &Context<Self>) -> Div {
-        sidebar(324., PANEL, "Commits").max_w(relative(0.33)).child(
-            scroll("commits")
-                .child(self.history_row(tree, Page::Working, cx))
-                .children(
-                    (0..tree.catalog.commits.len())
-                        .map(|index| self.history_row(tree, Page::Commit(index), cx)),
-                ),
-        )
+    fn history(&self, tree: &Worktree, window: &Window, cx: &Context<Self>) -> Div {
+        let now = Local::now();
+        let content = scroll("commits")
+            .child(self.history_row(tree, Page::Working, &now, cx))
+            .children(
+                (0..tree.catalog.commits.len())
+                    .map(|index| self.history_row(tree, Page::Commit(index), &now, cx)),
+            );
+        self.sidebar(Sidebar::Commits, content, window, cx)
     }
 
-    fn history_row(&self, tree: &Worktree, page: Page, cx: &Context<Self>) -> Stateful<Div> {
+    fn history_row(
+        &self,
+        tree: &Worktree,
+        page: Page,
+        now: &DateTime<Local>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let (id, title, metadata, count) = match page {
-            Page::Working => {
-                let count = tree.catalog.status.changes.len();
-                let title = match count {
-                    0 => "No changes".into(),
-                    1 => "1 pending change".into(),
-                    _ => format!("{count} pending changes"),
-                };
-                (
-                    0,
-                    SharedString::from(title),
-                    metadata("Working Directory"),
-                    None,
-                )
-            }
+            Page::Working => (
+                0,
+                SharedString::from(tree.catalog.pending_stats.title()),
+                metadata("Commit Changes"),
+                None,
+            ),
             Page::Commit(index) => {
                 let commit = &tree.catalog.commits[index];
-                let mut refs = tree.catalog.commit_refs(index).peekable();
-                let meta = if refs.peek().is_none() {
-                    metadata(&commit.author).child(div().flex_shrink_0().child(commit.time.clone()))
-                } else {
-                    metadata(&commit.author).children(refs.take(2).map(|(group, reference)| {
-                        chip(reference.name.clone())
-                            .max_w(px(100.))
-                            .text_ellipsis()
-                            .when(group.title == "Branches", |chip| {
-                                chip.bg(rgb(0x1177b7)).text_color(rgb(0xffffff))
-                            })
-                    }))
-                };
                 (
                     index + 1,
                     commit.subject.clone().into(),
-                    meta,
+                    commit_metadata(tree, index, now),
                     Some(commit.files.len()),
                 )
             }
         };
         let selected = tree.page == page;
+        let is_head = tree.catalog.graph.head.map(Page::Commit) == Some(page);
         row()
             .id(("commit", id))
             .role(gpui::Role::Button)
@@ -163,27 +153,31 @@ impl Workspace {
             .cursor_pointer()
             .when(selected, |row| row.bg(rgb(SELECTED)))
             .when(!selected, |row| row.hover(|style| style.bg(rgb(HOVER))))
-            .child(timeline_dot(page))
+            .child(history_graph::row(&tree.catalog.graph, id))
             .child(
                 column()
                     .flex_1()
                     .min_w_0()
-                    .pr_3()
+                    .pr_1()
                     .child(
                         row()
-                            .gap_2()
+                            .gap_1()
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_ellipsis()
-                                    .when(selected || page == Page::Commit(0), |text| {
-                                        text.font_weight(FontWeight::SEMIBOLD)
-                                    })
+                                    .truncate()
+                                    .text_color(rgb(0x141414))
+                                    .when(is_head, |text| text.font_weight(FontWeight::BOLD))
                                     .child(title),
                             )
                             .when_some(count, |header, count| {
-                                header.child(chip(count.to_string()))
+                                header.child(
+                                    chip(count.to_string())
+                                        .bg(rgb(0xcccdcf))
+                                        .text_color(rgb(0x141414))
+                                        .text_size(px(12.)),
+                                )
                             }),
                     )
                     .child(metadata),
@@ -191,7 +185,14 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, window, cx| this.navigate(page, window, cx)))
     }
 
-    fn detail(&self, tree: &Worktree, cx: &mut Context<Self>) -> Div {
+    fn detail(&self, tree: &Worktree, window: &Window, cx: &mut Context<Self>) -> Div {
+        let viewport = window.viewport_size().width.into();
+        let locations = if self.settings.show_locations {
+            self.sidebar_width(Sidebar::Locations, viewport)
+        } else {
+            0.
+        };
+        let compact = viewport - locations - self.sidebar_width(Sidebar::Commits, viewport) < 520.;
         column()
             .flex_1()
             .min_w_0()
@@ -205,25 +206,28 @@ impl Workspace {
                     .when(tree.page == Page::Working, |detail| {
                         detail.child(self.composer(tree, cx))
                     })
-                    .child(self.summary(cx))
+                    .child(self.summary(compact, cx))
                     .into_any_element(),
             })
     }
 
-    fn focused_file(&self, tree: &Worktree, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (file, change) = tree.file(index);
-        scroll(("focused-file", index))
+    fn focused_file(&self, tree: &Worktree, index: usize, cx: &mut Context<Self>) -> Div {
+        let (file, _) = tree.file(index);
+        column()
+            .flex_1()
+            .min_h_0()
             .child(
                 row()
                     .h(px(38.))
+                    .flex_shrink_0()
                     .px_3()
                     .gap_2()
                     .bg(rgb(0xd8e9f5))
                     .child(div().flex_1().min_w_0().child(file_path(&file.path)))
                     .when_some(file.stats, |row, stats| row.child(line_counts(stats)))
-                    .children(self.index_button(change, cx)),
+                    .children(self.change_actions(ChangeSelection::File(index), cx)),
             )
-            .children(self.patch_preview(tree, index, cx))
+            .child(scroll(("focused-file", index)).children(self.patch_preview(tree, index, cx)))
     }
 
     fn expand_control(&self, tree: &Worktree, cx: &Context<Self>) -> Stateful<Div> {
@@ -251,63 +255,86 @@ impl Workspace {
     }
 
     fn file(&self, tree: &Worktree, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        column()
+            .id(("file", index))
+            .child(self.file_header(tree, index, None, cx))
+            .children(self.patch_preview(tree, index, cx))
+    }
+
+    fn file_header(
+        &self,
+        tree: &Worktree,
+        index: usize,
+        pin: Option<gpui::Pixels>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let (file, change) = tree.file(index);
         let path = &file.path;
         let expanded = tree.previews.is_expanded(index);
-        column()
-            .id(("file", index))
+        let working = change.is_some();
+        let area = change.map(|change| change.area);
+        let untracked = area == Some(Area::Untracked);
+        let background = match (area, expanded) {
+            (Some(Area::Untracked | Area::Working), _) => UNTRACKED,
+            (_, true) => 0xa7cce7,
+            (_, false) => 0xb2d3ea,
+        };
+        row()
+            .id(("file-header", index))
+            .h(px(file_header_height(working)))
             .border_t_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(PAPER))
+            .block_mouse_except_scroll()
+            .flex_shrink_0()
+            .px(if working { px(4.) } else { px(8.) })
+            .bg(rgb(background))
+            .gap_2()
             .child(
                 row()
-                    .id("file-header")
-                    .h(px(32.))
-                    .flex_shrink_0()
-                    .px_2()
-                    .bg(rgb(if expanded { 0xb8d7ee } else { 0xd8e9f5 }))
-                    .when(!expanded, |row| row.hover(|style| style.bg(rgb(HOVER))))
+                    .id("show-diff")
+                    .role(gpui::Role::Button)
+                    .aria_label(if file.code == 'D' {
+                        format!("Deleted: {}", path.display())
+                    } else {
+                        path.to_string_lossy().into_owned()
+                    })
+                    .aria_expanded(expanded)
+                    .h_full()
+                    .flex_1()
+                    .min_w_0()
                     .gap_2()
-                    .child(
-                        row()
-                            .id("show-diff")
-                            .role(gpui::Role::Button)
-                            .aria_label(if file.code == 'D' {
-                                format!("Deleted: {}", path.display())
-                            } else {
-                                path.to_string_lossy().into_owned()
+                    .cursor_pointer()
+                    .when(untracked, |label| label.pl_4())
+                    .child(disclosure(expanded, 0x758da0))
+                    .map(|label| {
+                        if file.code == 'D' {
+                            label.child(trash_icon())
+                        } else {
+                            label.when(change.is_some(), |label| {
+                                label.child(
+                                    div()
+                                        .w(px(17.))
+                                        .flex_shrink_0()
+                                        .text_center()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(0x507dab))
+                                        .child(file.code.to_string()),
+                                )
                             })
-                            .aria_expanded(expanded)
-                            .h_full()
-                            .flex_1()
+                        }
+                    })
+                    .child(if working {
+                        div()
                             .min_w_0()
-                            .gap_2()
-                            .cursor_pointer()
-                            .child(disclosure(expanded, 0x758da0))
-                            .map(|label| {
-                                if file.code == 'D' {
-                                    label.child(trash_icon())
-                                } else {
-                                    label.when(change.is_some(), |label| {
-                                        label.child(
-                                            chip(file.code.to_string())
-                                                .w(px(17.))
-                                                .text_center()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(0x245f87))
-                                                .bg(rgb(0xc8dfef)),
-                                        )
-                                    })
-                                }
-                            })
-                            .child(file_path(path))
-                            .when_some(file.stats, |label, stats| label.child(line_counts(stats)))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.select_file(index, cx)),
-                            ),
-                    )
-                    .children(self.index_button(change, cx)),
+                            .text_ellipsis()
+                            .child(path.to_string_lossy().into_owned())
+                    } else {
+                        file_path(path)
+                    })
+                    .when_some(file.stats, |label, stats| label.child(line_counts(stats)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_file(index, pin, cx))),
             )
-            .children(self.patch_preview(tree, index, cx))
+            .children(self.change_actions(ChangeSelection::File(index), cx))
     }
 
     fn patch_preview(
@@ -316,122 +343,27 @@ impl Workspace {
         index: usize,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        Some(match tree.previews.get(index)? {
-            Preview::Loading => {
-                self.request_preview(index, cx);
-                notice("Loading diff…").into_any_element()
+        let preview = tree.previews.get(index)?;
+        self.request_preview(index, cx);
+        Some(match preview {
+            Preview::Loading => notice("Loading diff…").into_any_element(),
+            Preview::Ready(Ok(patch)) if !patch.is_empty() => {
+                let split = tree.file(index).1.is_some_and(|change| {
+                    self.tabs[self.active].split_diffs.contains(&change.area)
+                });
+                diff::view(patch, split).into_any_element()
             }
-            Preview::Ready(Ok(patch)) if !patch.is_empty() => diff::view(patch).into_any_element(),
             Preview::Ready(Ok(_)) => notice("No textual changes").into_any_element(),
             Preview::Ready(Err(error)) => notice(error.to_string()).into_any_element(),
         })
     }
-
-    fn index_button(&self, change: Option<&Change>, cx: &Context<Self>) -> Option<Button> {
-        let change = change?;
-        let label = match change.action()? {
-            IndexAction::Stage => "Stage",
-            IndexAction::Unstage => "Unstage",
-        };
-        let change = change.clone();
-        Some(
-            button("index", label, !self.busy)
-                .secondary()
-                .w(px(72.))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.update(Update::Index(change.clone()), window, cx)
-                })),
-        )
-    }
-
-    fn composer(&self, tree: &Worktree, cx: &Context<Self>) -> Div {
-        column()
-            .w_full()
-            .flex_shrink_0()
-            .px_3()
-            .py(px(5.))
-            .gap_1()
-            .bg(rgb(PAPER))
-            .when(!tree.catalog.status.changes.is_empty(), |composer| {
-                composer.border_b_1().border_color(rgb(BORDER))
-            })
-            .child(
-                Textarea::new(&self.tabs[self.active].message)
-                    .aria_label("Commit message")
-                    .appearance(false)
-                    .bordered(false)
-                    .small()
-                    .w_full()
-                    .px_0()
-                    .font_family("Menlo")
-                    .disabled(self.busy),
-            )
-            .child(self.composer_footer(tree, cx))
-    }
-
-    fn composer_footer(&self, tree: &Worktree, cx: &Context<Self>) -> Div {
-        let status = &tree.catalog.status;
-        let state = status.commit_state();
-        let label = match state {
-            CommitState::Empty if status.changes.is_empty() => "Nothing to commit",
-            CommitState::Empty => "Nothing staged",
-            CommitState::Conflicted => "Resolve conflicts",
-            CommitState::Ready => "Commit",
-        };
-        let enabled = state == CommitState::Ready
-            && !self.busy
-            && !self.tabs[self.active]
-                .message
-                .read(cx)
-                .value()
-                .trim()
-                .is_empty();
-        let staged = status
-            .changes
-            .iter()
-            .filter(|change| change.area == Area::Staged)
-            .count();
-        row()
-            .w_full()
-            .gap_2()
-            .h(px(27.))
-            .child(author_label(tree.catalog.author.as_deref()))
-            .when(staged > 0, |footer| {
-                footer.child(chip(format!("{staged} staged")))
-            })
-            .child(
-                button("commit", label, enabled)
-                    .flex_shrink_0()
-                    .w(relative(0.27))
-                    .min_w(px(132.))
-                    .max_w(px(224.))
-                    .h(px(27.))
-                    .rounded(px(2.))
-                    .map(|button| {
-                        if enabled {
-                            button.primary()
-                        } else {
-                            button
-                                .secondary()
-                                .bg(rgb(0xcbd2d7))
-                                .text_color(rgb(0x4d575f))
-                                .border_color(rgb(0xcbd2d7))
-                        }
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(tab) = this.tab() {
-                            let message = tab.message.read(cx).value();
-                            this.update(Update::Commit(message), window, cx);
-                        }
-                    })),
-            )
-    }
 }
 
 impl Workspace {
-    fn locations(&self, tree: &Worktree, cx: &Context<Self>) -> Div {
-        sidebar(158., SIDEBAR, "Locations").child(scroll("refs").pt_1().children(
-            tree.catalog.locations.iter().map(|group| {
+    fn locations(&self, tree: &Worktree, window: &Window, cx: &Context<Self>) -> Div {
+        let content = scroll("refs")
+            .pt_1()
+            .children(tree.catalog.locations.iter().map(|group| {
                 let title = group.title;
                 let expanded =
                     self.tabs[self.active].open_groups.contains(title) && !group.refs.is_empty();
@@ -476,21 +408,9 @@ impl Workspace {
                                 .child(name.clone())
                         }))
                     })
-            }),
-        ))
+            }));
+        self.sidebar(Sidebar::Locations, content, window, cx)
     }
-}
-
-fn author_label(author: Option<&str>) -> Stateful<Div> {
-    let author = SharedString::from(author.unwrap_or("Git author unavailable").to_owned());
-    div()
-        .id("commit-author")
-        .flex_1()
-        .min_w_0()
-        .text_ellipsis()
-        .text_color(rgb(MUTED))
-        .child(author.clone())
-        .tooltip(move |window, cx| Tooltip::new(author.clone()).build(window, cx))
 }
 
 fn commit_header(commit: &CommitSummary, tree: &Worktree) -> Div {
@@ -514,7 +434,13 @@ fn commit_header(commit: &CommitSummary, tree: &Worktree) -> Div {
         .child(commit_field("Commit Hash", hash(commit.id())))
         .child(commit_field("Tree", hash(&commit.tree_id)))
         .child(commit_field("Author", div().text_ellipsis().child(author)))
-        .child(commit_field("Date", commit.date.replace('T', " ")))
+        .child(commit_field(
+            "Date",
+            commit
+                .authored_at
+                .format("%Y-%m-%d %H:%M:%S%:z")
+                .to_string(),
+        ))
         .child(commit_field(
             if commit.parents.len() > 1 {
                 "Parents"
@@ -525,16 +451,15 @@ fn commit_header(commit: &CommitSummary, tree: &Worktree) -> Div {
         ))
         .child(commit_field(
             "Stats",
-            row()
-                .gap_2()
-                .child(format!("{} files changed", tree.file_count()))
-                .child(line_counts(tree.commit_totals())),
+            change_stats(tree.file_count(), Some(tree.commit_totals()), " changed"),
         ))
         .child(
             div()
-                .pt_3()
-                .pb_2()
-                .px_1()
+                .mt_2()
+                .mb_2()
+                .p_2()
+                .border_1()
+                .border_color(rgb(BORDER))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(15.))
                 .line_height(px(20.))
@@ -559,18 +484,42 @@ fn commit_field(label: &'static str, value: impl IntoElement) -> Div {
         .child(div().min_w_0().child(value))
 }
 
+fn commit_metadata(tree: &Worktree, index: usize, now: &DateTime<Local>) -> Div {
+    let commit = &tree.catalog.commits[index];
+    let mut refs = tree.catalog.commit_refs(index).peekable();
+    let author = metadata(&commit.author);
+    if refs.peek().is_none() {
+        author.child(
+            div()
+                .flex_shrink_0()
+                .italic()
+                .child(history_time(commit.authored_at, now)),
+        )
+    } else {
+        author.children(refs.take(2).map(|(group, reference)| {
+            chip(reference.name.clone())
+                .max_w(px(100.))
+                .truncate()
+                .text_size(px(12.))
+                .when(group.title == "Branches", |chip| {
+                    chip.bg(rgb(0x009df5)).text_color(rgb(0xffffff))
+                })
+        }))
+    }
+}
+
 fn metadata(label: &str) -> Div {
     row()
         .gap_1()
-        .text_size(px(11.))
-        .line_height(px(16.))
-        .text_color(rgb(MUTED))
+        .text_size(px(12.))
+        .line_height(px(18.))
+        .text_color(rgb(0x707070))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .italic()
-                .text_ellipsis()
+                .truncate()
                 .child(label.to_owned()),
         )
 }
@@ -606,48 +555,28 @@ fn trash_icon() -> Div {
         )
 }
 
+fn change_stats(files: usize, lines: Option<LineStats>, suffix: &str) -> Div {
+    let unit = if files == 1 { "file" } else { "files" };
+    row()
+        .gap_2()
+        .child(format!("{files} {unit}{suffix}"))
+        .children(lines.map(line_counts))
+}
+
 fn line_counts(stats: LineStats) -> Div {
+    let text_color = rgb(0x404040);
     row()
         .gap_1()
         .flex_shrink_0()
         .child(
             chip(format!("−{}", stats.deletions))
-                .bg(rgb(0xf3cfcb))
-                .text_color(rgb(0x793832)),
+                .bg(rgb(0xedbebe))
+                .text_color(text_color),
         )
         .child(
             chip(format!("+{}", stats.additions))
-                .bg(rgb(0xcce9cd))
-                .text_color(rgb(0x2e6035)),
-        )
-}
-
-fn timeline_dot(page: Page) -> Div {
-    let working = page == Page::Working;
-    div()
-        .h_full()
-        .w(px(26.))
-        .flex_shrink_0()
-        .relative()
-        .child(
-            div()
-                .absolute()
-                .top(px(if working { 24. } else { 0. }))
-                .bottom_0()
-                .left(px(12.))
-                .w(px(1.))
-                .bg(rgb(0x7aabd0)),
-        )
-        .child(
-            div()
-                .absolute()
-                .top(px(20.))
-                .left(px(9.))
-                .size(px(8.))
-                .rounded(px(2.))
-                .border_1()
-                .border_color(rgb(ACCENT))
-                .bg(rgb(if working { PAPER } else { ACCENT })),
+                .bg(rgb(0xbce4bc))
+                .text_color(text_color),
         )
 }
 
@@ -702,14 +631,74 @@ fn chip(label: impl Into<SharedString>) -> Div {
         .child(label.into())
 }
 
-fn sidebar(width: f32, background: u32, title: &'static str) -> Div {
-    column()
-        .w(px(width))
-        .flex_shrink_0()
-        .bg(rgb(background))
-        .border_r_1()
-        .border_color(rgb(BORDER))
-        .child(pane_header(title, background))
+impl Workspace {
+    fn sidebar_width(&self, pane: Sidebar, viewport: f32) -> f32 {
+        let preferred = match pane {
+            Sidebar::Locations => self.settings.locations_width,
+            Sidebar::Commits => self.settings.commits_width,
+        };
+        pane.fit_width(preferred, viewport)
+    }
+
+    fn sidebar(
+        &self,
+        pane: Sidebar,
+        content: impl IntoElement,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let (title, background) = match pane {
+            Sidebar::Locations => ("Locations", SIDEBAR),
+            Sidebar::Commits => ("Commits", PANEL),
+        };
+        let width = px(self.sidebar_width(pane, window.viewport_size().width.into()));
+        column()
+            .relative()
+            .w(width)
+            .flex_shrink_0()
+            .bg(rgb(background))
+            .child(pane_header(title, background))
+            .child(content)
+            .child(
+                resize_handle(("resize-sidebar", pane as usize), Axis::Horizontal)
+                    .inside(HandleEdge::Trailing)
+                    .on_drag(pane, |_, _, _, cx| cx.new(|_| SidebarDrag))
+                    .on_drag_move(cx.listener(
+                        move |this, event: &DragMoveEvent<Sidebar>, window, cx| {
+                            if *event.drag(cx) != pane {
+                                return;
+                            }
+                            let left = event.bounds.right() - width;
+                            let requested = (event.event.position.x - left).into();
+                            let next =
+                                pane.fit_width(requested, window.viewport_size().width.into());
+                            let preferred = match pane {
+                                Sidebar::Locations => &mut this.settings.locations_width,
+                                Sidebar::Commits => &mut this.settings.commits_width,
+                            };
+                            if *preferred != next {
+                                *preferred = next;
+                                this.settings_dirty = true;
+                                cx.notify();
+                            }
+                        },
+                    )),
+            )
+    }
+
+    fn finish_resize(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.button == MouseButton::Left {
+            self.save_settings(cx);
+        }
+    }
+}
+
+struct SidebarDrag;
+
+impl Render for SidebarDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
 }
 
 fn pane_header(title: &'static str, background: u32) -> Div {
@@ -719,11 +708,15 @@ fn pane_header(title: &'static str, background: u32) -> Div {
         .child(title)
 }
 
+fn file_header_height(working: bool) -> f32 {
+    if working { 36. } else { 33. }
+}
+
 fn scroll(id: impl Into<ElementId>) -> Stateful<Div> {
     column().id(id).flex_1().min_h_0().overflow_y_scroll()
 }
 
-fn button(id: &'static str, label: &'static str, enabled: bool) -> Button {
+fn button(id: &'static str, label: impl Into<SharedString>, enabled: bool) -> Button {
     Button::new(id)
         .small()
         .rounded(px(4.))

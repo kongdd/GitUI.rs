@@ -1,9 +1,13 @@
-use std::{fs, path::Path, process::Command};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
-use gitui_rs::git::{Area, Change, CommitState, IndexAction, LineStats, Repository, SyncAction};
+use gitui_rs::git::{
+    Area, Change, ChangeStats, CommitMode, CommitState, IndexAction, LineStats, PendingStats,
+    Repository, SyncAction,
+};
+use gitui_rs::history_graph::HistoryGraph;
 use tempfile::{TempDir, tempdir};
 
-fn git(path: &Path, args: &[&str]) {
+fn git(path: &Path, args: &[&str]) -> Vec<u8> {
     let output = Command::new("git")
         .current_dir(path)
         .args(args)
@@ -14,6 +18,7 @@ fn git(path: &Path, args: &[&str]) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    output.stdout
 }
 
 fn init() -> TempDir {
@@ -44,9 +49,25 @@ fn stages_and_unstages_literal_paths_before_the_first_commit() {
     let status = repo.status().unwrap();
     assert_eq!(status.branch, "main");
     assert!(status.commit_state() == CommitState::Empty);
+    assert!(status.has_changes());
     assert_eq!(status.changes.len(), 1);
+    let pending = status.pending_stats();
+    assert_eq!(pending.title(), "1 unstaged file");
+    assert_eq!(pending.staged, ChangeStats::default());
+    let stats = Some(LineStats {
+        additions: 1,
+        deletions: 0,
+    });
+    assert_eq!(
+        pending.unstaged,
+        ChangeStats {
+            files: 1,
+            lines: stats
+        }
+    );
 
     let untracked = find(&repo, name, Area::Untracked);
+    assert_eq!(untracked.file.stats, stats);
     assert!(repo.diff(&untracked).unwrap().contains("+first"));
     assert!(repo.commit("  ").is_err());
     repo.change_index(&untracked).unwrap();
@@ -54,7 +75,19 @@ fn stages_and_unstages_literal_paths_before_the_first_commit() {
     let staged = find(&repo, name, Area::Staged);
     assert_eq!(staged.action(), Some(IndexAction::Unstage));
     assert!(repo.diff(&staged).unwrap().contains("+first"));
-    assert!(repo.status().unwrap().commit_state() == CommitState::Ready);
+    let status = repo.status().unwrap();
+    assert_eq!(status.commit_state(), CommitState::Ready(1));
+    let pending = status.pending_stats();
+    assert_eq!(pending.title(), "1 staged file");
+    assert_eq!(
+        pending.staged,
+        ChangeStats {
+            files: 1,
+            lines: stats
+        }
+    );
+    assert_eq!(pending.unstaged, ChangeStats::default());
+    assert!(status.has_changes());
     repo.change_index(&staged).unwrap();
     assert_eq!(
         find(&repo, name, Area::Untracked).action(),
@@ -67,6 +100,200 @@ fn stages_and_unstages_literal_paths_before_the_first_commit() {
 }
 
 #[test]
+fn commit_options_follow_head_index_and_message() {
+    use CommitMode::{Amend, AmendNoVerify, NoVerify, Normal};
+    use CommitState::{Conflicted, Empty, Ready};
+
+    let modes = [Normal, Amend, NoVerify, AmendNoVerify];
+    for (state, has_head, message, available) in [
+        (Ready(1), true, "draft", [true; 4]),
+        (Ready(1), true, "  ", [false, true, false, true]),
+        (Ready(1), false, "draft", [true, false, true, false]),
+        (Ready(1), false, "", [false; 4]),
+        (Empty, true, "draft", [false, true, false, true]),
+        (Empty, true, "", [false; 4]),
+        (Conflicted, true, "draft", [false; 4]),
+    ] {
+        assert_eq!(
+            modes.map(|mode| mode.allows(state, has_head, message)),
+            available,
+            "{state:?}, HEAD present: {has_head}, message: {message:?}"
+        );
+    }
+}
+
+#[test]
+fn amends_with_the_previous_full_message_and_bypasses_hooks_only_on_request() {
+    let dir = init();
+    let root = dir.path();
+    let repo = Repository::open(root).unwrap();
+    let hook = root.join(".git/hooks/pre-commit");
+    git(root, &["config", "core.hooksPath", ".git/hooks"]);
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let original = "Subject\n\nKeep the body.";
+    let file = root.join("note.txt");
+    fs::write(&file, "first\n").unwrap();
+    git(root, &["add", "note.txt"]);
+    assert!(repo.commit(original).is_err());
+    repo.commit_with_mode(CommitMode::NoVerify, original)
+        .unwrap();
+    let head = git(root, &["rev-parse", "HEAD"]);
+
+    fs::write(&file, "amended\n").unwrap();
+    git(root, &["add", "note.txt"]);
+    fs::write(&file, "unstaged\n").unwrap();
+    assert!(repo.commit_with_mode(CommitMode::Amend, "").is_err());
+    assert_eq!(git(root, &["rev-parse", "HEAD"]), head);
+    repo.commit_with_mode(CommitMode::AmendNoVerify, " \n")
+        .unwrap();
+    assert_ne!(git(root, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(root, &["rev-list", "--count", "HEAD"]), b"1\n");
+    assert_eq!(
+        git(root, &["log", "-1", "--format=%B"]),
+        b"Subject\n\nKeep the body.\n\n"
+    );
+    assert_eq!(git(root, &["show", "HEAD:note.txt"]), b"amended\n");
+    assert_eq!(fs::read(&file).unwrap(), b"unstaged\n");
+
+    fs::remove_file(hook).unwrap();
+    repo.commit_with_mode(CommitMode::Amend, "New subject")
+        .unwrap();
+    assert_eq!(git(root, &["rev-list", "--count", "HEAD"]), b"1\n");
+    assert_eq!(git(root, &["log", "-1", "--format=%B"]), b"New subject\n\n");
+}
+
+#[test]
+fn counts_untracked_text_and_empty_files_but_not_binary_files() {
+    let dir = init();
+    let root = dir.path();
+    let name = "-note\t.txt";
+    fs::write(root.join(name), "first\nsecond").unwrap();
+    fs::write(root.join("empty"), []).unwrap();
+    fs::write(root.join("binary"), b"\0not text\n").unwrap();
+
+    let repo = Repository::open(root).unwrap();
+    let status = repo.status().unwrap();
+    assert_eq!(status.changes.len(), 3);
+    assert_eq!(status.commit_state(), CommitState::Empty);
+    let text_stats = Some(LineStats {
+        additions: 2,
+        deletions: 0,
+    });
+    for change in &status.changes {
+        assert!(change.area == Area::Untracked);
+        assert_eq!(
+            change.file.stats,
+            match change.file.path.to_str().unwrap() {
+                path if path == name => text_stats,
+                "empty" => Some(LineStats::default()),
+                "binary" => None,
+                path => panic!("unexpected path: {path}"),
+            }
+        );
+    }
+    assert_eq!(
+        status.pending_stats().unstaged,
+        ChangeStats {
+            files: 3,
+            lines: text_stats
+        }
+    );
+}
+
+#[test]
+fn stages_and_unstages_a_batch_without_touching_unselected_paths() {
+    let dir = init();
+    let repo = Repository::open(dir.path()).unwrap();
+    let names = ["literal*[a]\n.txt", "-second.txt", "three", "four", "five"];
+    for name in names.into_iter().chain(["unselected.txt"]) {
+        fs::write(dir.path().join(name), "contents\n").unwrap();
+    }
+
+    let files = names.map(|name| find(&repo, name, Area::Untracked));
+    repo.change_index_batch(&files).unwrap();
+    fs::write(dir.path().join(names[1]), "unstaged edit\n").unwrap();
+    let status = repo.status().unwrap();
+    assert_eq!(status.commit_state(), CommitState::Ready(5));
+    assert_eq!(
+        status.pending_stats().title(),
+        "5 staged files, 2 unstaged files"
+    );
+    let staged = names.map(|name| find(&repo, name, Area::Staged));
+    let unselected = find(&repo, "unselected.txt", Area::Untracked);
+    assert!(
+        repo.change_index_batch(&[staged[0].clone(), unselected])
+            .is_err()
+    );
+    repo.change_index_batch(&staged).unwrap();
+    assert!(
+        repo.status()
+            .unwrap()
+            .changes
+            .iter()
+            .all(|change| change.area == Area::Untracked)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join(names[0])).unwrap(),
+        "contents\n"
+    );
+}
+
+#[test]
+fn discards_only_selected_unstaged_tracked_changes() {
+    let dir = init();
+    let root = dir.path();
+    let file = "literal*\n.txt";
+    for name in [file, "deleted.txt", "untouched.txt", "replaced"] {
+        fs::write(root.join(name), "original\n").unwrap();
+    }
+    git(root, &["add", "."]);
+    let repo = Repository::open(root).unwrap();
+    repo.commit("Initial commit").unwrap();
+    fs::write(root.join(file), "staged\n").unwrap();
+    repo.change_index(&find(&repo, file, Area::Working))
+        .unwrap();
+    fs::write(root.join(file), "unstaged\n").unwrap();
+    fs::write(root.join("untouched.txt"), "keep this edit\n").unwrap();
+    fs::remove_file(root.join("deleted.txt")).unwrap();
+    fs::remove_file(root.join("replaced")).unwrap();
+    fs::create_dir(root.join("replaced")).unwrap();
+    fs::write(root.join("replaced/keep.txt"), "keep this file\n").unwrap();
+
+    let working = find(&repo, file, Area::Working);
+    let staged = find(&repo, file, Area::Staged);
+    let untracked = find(&repo, "replaced/keep.txt", Area::Untracked);
+    let replaced = find(&repo, "replaced", Area::Working);
+    for rejected in [staged, untracked, replaced] {
+        assert!(repo.discard_changes(&[working.clone(), rejected]).is_err());
+        assert_eq!(fs::read_to_string(root.join(file)).unwrap(), "unstaged\n");
+    }
+
+    let deleted = find(&repo, "deleted.txt", Area::Working);
+    repo.discard_changes(&[working.clone(), deleted]).unwrap();
+    assert_eq!(fs::read_to_string(root.join(file)).unwrap(), "staged\n");
+    assert_eq!(
+        fs::read_to_string(root.join("deleted.txt")).unwrap(),
+        "original\n"
+    );
+    assert!(
+        repo.diff(&find(&repo, file, Area::Staged))
+            .unwrap()
+            .contains("+staged")
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("untouched.txt")).unwrap(),
+        "keep this edit\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("replaced/keep.txt")).unwrap(),
+        "keep this file\n"
+    );
+    assert!(repo.discard_changes(&[working]).is_err());
+}
+
+#[test]
 fn separates_index_and_worktree_and_commits_only_staged_changes() {
     let dir = init();
     let path = dir.path().join("note.txt");
@@ -75,9 +302,14 @@ fn separates_index_and_worktree_and_commits_only_staged_changes() {
     repo.change_index(&find(&repo, "note.txt", Area::Untracked))
         .unwrap();
     repo.commit("Initial commit").unwrap();
-    assert!(repo.status().unwrap().changes.is_empty());
+    let status = repo.status().unwrap();
+    assert!(!status.has_changes());
+    let pending = status.pending_stats();
+    assert_eq!(pending, PendingStats::default());
+    assert_eq!(pending.title(), "No changes");
 
     fs::write(&path, "staged\n").unwrap();
+    assert!(repo.status().unwrap().has_changes());
     repo.change_index(&find(&repo, "note.txt", Area::Working))
         .unwrap();
     fs::write(&path, "working\n").unwrap();
@@ -90,6 +322,57 @@ fn separates_index_and_worktree_and_commits_only_staged_changes() {
     });
     assert_eq!(staged.file.stats, replacement);
     assert_eq!(working.file.stats, replacement);
+    let untracked = dir.path().join("new.txt");
+    fs::write(&untracked, "first\nsecond\n").unwrap();
+    let status = repo.status().unwrap();
+    let groups: Vec<_> = status.groups().collect();
+    assert_eq!(
+        groups
+            .iter()
+            .map(|group| (group.area, group.indices.len(), group.lines))
+            .collect::<Vec<_>>(),
+        [
+            (Area::Working, 1, replacement),
+            (
+                Area::Untracked,
+                1,
+                Some(LineStats {
+                    additions: 2,
+                    deletions: 0
+                })
+            ),
+            (Area::Staged, 1, replacement),
+        ]
+    );
+    let stats = status.pending_stats();
+    assert_eq!(
+        stats.staged,
+        ChangeStats {
+            files: 1,
+            lines: replacement
+        }
+    );
+    assert_eq!(
+        stats.unstaged,
+        ChangeStats {
+            files: 2,
+            lines: Some(LineStats {
+                additions: 3,
+                deletions: 1
+            }),
+        }
+    );
+    assert_eq!(
+        stats.total,
+        ChangeStats {
+            files: 2,
+            lines: Some(LineStats {
+                additions: 4,
+                deletions: 2
+            }),
+        }
+    );
+    fs::remove_file(untracked).unwrap();
     assert!(repo.diff(&staged).unwrap().contains("-original\n+staged"));
     assert!(repo.diff(&working).unwrap().contains("-staged\n+working"));
 
@@ -147,7 +430,11 @@ fn conflicts_are_reported_without_exposing_index_actions() {
 fn browses_recent_commits_and_file_diffs_in_a_clean_repository() {
     let dir = init();
     let repo = Repository::open(dir.path()).unwrap();
-    assert!(repo.recent_commits().unwrap().is_empty());
+    let empty = repo.recent_commits().unwrap();
+    assert!(empty.is_empty());
+    let graph = HistoryGraph::new(&empty, None);
+    assert_eq!(graph.rows.len(), 1);
+    assert!(graph.rows[0].outgoing.is_empty());
 
     let path = Path::new("a file.txt");
     fs::write(dir.path().join(path), "one\n").unwrap();
@@ -164,6 +451,20 @@ fn browses_recent_commits_and_file_diffs_in_a_clean_repository() {
     assert_eq!(commits[0].author_email, "test@example.com");
     assert_eq!(commits[0].parents, [commits[1].id()]);
     assert!(commits[1].parents.is_empty());
+    let head = Some(commits[0].id());
+    let graph = HistoryGraph::new(&commits, head);
+    assert_eq!(graph.lanes, 1);
+    assert_eq!(graph.rows[0].outgoing, [0]);
+    assert_eq!(graph.rows[1].incoming, [0]);
+    assert_eq!(graph.rows[1].outgoing, [0]);
+    assert_eq!(graph.rows[2].incoming, [0]);
+    assert!(graph.rows[2].outgoing.is_empty());
+    assert_eq!(HistoryGraph::new(&commits[..1], head).rows[1].outgoing, [0]);
+    assert!(
+        HistoryGraph::new(&commits[..1], Some(commits[1].id())).rows[0]
+            .outgoing
+            .is_empty()
+    );
     assert_eq!(commits[0].tree_id.len(), commits[0].id().len());
     let locations = repo.locations().unwrap();
     let branch = &locations[0].refs[0];
@@ -193,6 +494,67 @@ fn browses_recent_commits_and_file_diffs_in_a_clean_repository() {
             .contains("+one")
     );
     assert!(repo.status().unwrap().changes.is_empty());
+}
+
+#[test]
+fn history_graph_joins_branches_only_at_their_common_parent() {
+    let dir = init();
+    let root = dir.path();
+    git(root, &["commit", "--allow-empty", "-m", "Root"]);
+    git(root, &["switch", "-c", "side"]);
+    git(root, &["commit", "--allow-empty", "-m", "Side"]);
+    git(root, &["switch", "main"]);
+    git(root, &["commit", "--allow-empty", "-m", "Main"]);
+    git(root, &["merge", "--no-ff", "-m", "Merge", "side"]);
+
+    let commits = Repository::open(root).unwrap().recent_commits().unwrap();
+    assert_eq!(commits.first().unwrap().subject, "Merge");
+    assert_eq!(commits.last().unwrap().subject, "Root");
+    let graph = HistoryGraph::new(&commits, Some(commits[0].id()));
+    let row = |subject| {
+        let index = commits
+            .iter()
+            .position(|commit| commit.subject == subject)
+            .unwrap();
+        &graph.rows[index + 1]
+    };
+    assert_eq!(graph.lanes, 2);
+    assert_eq!(row("Merge").outgoing, [0, 1]);
+    assert_eq!(row("Main").node, 0);
+    assert_eq!(row("Main").through, [1]);
+    assert_eq!(row("Side").node, 1);
+    assert_eq!(row("Side").through, [0]);
+    assert_eq!(row("Root").incoming, [0, 1]);
+    assert!(row("Root").outgoing.is_empty());
+}
+
+#[test]
+fn history_graph_keeps_local_and_remote_branches_connected_to_head() {
+    let dir = init();
+    let root = dir.path();
+    git(root, &["commit", "--allow-empty", "-m", "Head"]);
+    for tip in 1..=8 {
+        let branch = format!("tip-{tip}");
+        git(root, &["switch", "-c", &branch, "main"]);
+        git(root, &["commit", "--allow-empty", "-m", &branch]);
+    }
+    git(root, &["switch", "main"]);
+    git(root, &["update-ref", "refs/remotes/origin/tip-8", "tip-8"]);
+    git(root, &["branch", "-D", "tip-8"]);
+
+    let (commits, head) = Repository::open(root).unwrap().branch_history().unwrap();
+    let graph = HistoryGraph::new(&commits, head.as_deref());
+    assert_eq!(commits.len(), 9);
+    assert_eq!(graph.head, Some(8));
+    assert_eq!(commits[8].subject, "Head");
+    assert_eq!(graph.rows[0].outgoing, [0]);
+    for row in &graph.rows[1..9] {
+        assert!(row.through.contains(&0));
+        assert_ne!(row.node, 0);
+    }
+    assert_eq!(graph.lanes, 9);
+    assert_eq!(graph.rows[9].incoming, (0..9).collect::<Vec<_>>());
+    assert!(graph.rows[9].outgoing.is_empty());
 }
 
 #[test]

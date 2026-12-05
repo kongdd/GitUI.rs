@@ -10,6 +10,7 @@ pub enum SyncAction {
     CheckPush,
 }
 
+#[derive(PartialEq, Eq)]
 pub struct SyncTargets {
     has_remotes: bool,
     upstream: Option<Upstream>,

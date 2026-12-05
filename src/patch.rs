@@ -60,12 +60,41 @@ pub fn lines(patch: &str) -> impl Iterator<Item = Line<'_>> {
     })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum SplitRow {
+    Note(usize),
+    Code(Option<usize>, Option<usize>),
+}
+
+pub fn split_rows(lines: &[Line<'_>]) -> Vec<SplitRow> {
+    let mut rows = Vec::with_capacity(lines.len());
+    let mut index = 0;
+    while let Some(line) = lines.get(index) {
+        match line.kind {
+            Kind::Note => rows.push(SplitRow::Note(index)),
+            Kind::Context => rows.push(SplitRow::Code(Some(index), Some(index))),
+            Kind::Added | Kind::Removed => {
+                let (deleted, inserted) = change_run(&lines[index..]);
+                rows.extend((0..deleted.max(inserted)).map(|offset| {
+                    SplitRow::Code(
+                        (offset < deleted).then_some(index + offset),
+                        (offset < inserted).then_some(index + deleted + offset),
+                    )
+                }));
+                index += deleted + inserted;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    rows
+}
+
 pub fn replacement_spans(lines: &[Line<'_>]) -> Vec<Range<usize>> {
     let mut spans = vec![0..0; lines.len()];
     let mut index = 0;
     while index < lines.len() {
-        let deleted = run_len(&lines[index..], Kind::Removed);
-        let inserted = run_len(&lines[index + deleted..], Kind::Added);
+        let (deleted, inserted) = change_run(&lines[index..]);
         if deleted == inserted {
             for old in index..index + deleted {
                 let new = old + deleted;
@@ -75,6 +104,11 @@ pub fn replacement_spans(lines: &[Line<'_>]) -> Vec<Range<usize>> {
         index += (deleted + inserted).max(1);
     }
     spans
+}
+
+fn change_run(lines: &[Line<'_>]) -> (usize, usize) {
+    let deleted = run_len(lines, Kind::Removed);
+    (deleted, run_len(&lines[deleted..], Kind::Added))
 }
 
 fn run_len(lines: &[Line<'_>], kind: Kind) -> usize {

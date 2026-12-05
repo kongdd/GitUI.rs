@@ -1,6 +1,7 @@
 mod preview;
 mod projects;
 mod view;
+mod watch;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -9,12 +10,16 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-use gitui_rs::chrome::{FileDirection, repo_name, step_detail_file};
-use gitui_rs::git::{
-    Change, ChangedFile, CommitSummary, LineStats, RefGroup, Reference, Repository, Status,
-    SyncAction, SyncTargets,
+use gitui_rs::chrome::{
+    ChangeSelection, DiscardConfirmation, FileDirection, repo_name, step_detail_file,
 };
+use gitui_rs::git::{
+    Area, Change, ChangedFile, CommitMode, CommitSummary, LineStats, PendingStats, RefGroup,
+    Reference, Repository, Status, SyncAction, SyncTargets,
+};
+use gitui_rs::history_graph::HistoryGraph;
 use gitui_rs::patch::Previews;
+use gitui_rs::settings::Settings;
 use gpui::{
     Context, Entity, FocusHandle, PathPromptOptions, PromptLevel, ScrollHandle, SharedString, Task,
     Window,
@@ -26,13 +31,16 @@ use view::Summary;
 pub struct Workspace {
     tabs: Vec<Tab>,
     active: usize,
+    watch: Option<Task<()>>,
     tab_scroll: ScrollHandle,
     pending_paths: Vec<PathBuf>,
     focus: FocusHandle,
+    discard: DiscardConfirmation,
     busy: bool,
     error: Option<String>,
     sync_status: Option<&'static str>,
-    show_locations: bool,
+    settings: Settings,
+    settings_dirty: bool,
 }
 
 struct Tab {
@@ -42,17 +50,50 @@ struct Tab {
     preview_jobs: HashMap<usize, Task<()>>,
     message: Entity<TextareaState>,
     open_groups: HashSet<&'static str>,
+    split_diffs: HashSet<Area>,
 }
 
+#[derive(PartialEq, Eq)]
 struct Catalog {
     status: Status,
-    locations: Vec<RefGroup>,
-    commits: Vec<CommitSummary>,
+    pending_stats: PendingStats,
+    locations: Arc<[RefGroup]>,
+    commits: Arc<[CommitSummary]>,
+    graph: Arc<HistoryGraph>,
+    has_head: bool,
     author: Option<String>,
-    sync: SyncTargets,
+    sync: Arc<SyncTargets>,
 }
 
 impl Catalog {
+    fn load(repo: &Repository) -> Result<Self> {
+        let status = repo.status()?;
+        let (commits, head) = repo.branch_history()?;
+        Ok(Self {
+            graph: Arc::new(HistoryGraph::new(&commits, head.as_deref())),
+            pending_stats: status.pending_stats(),
+            status,
+            locations: repo.locations()?.into(),
+            commits: commits.into(),
+            has_head: head.is_some(),
+            author: repo.author_identity().ok(),
+            sync: Arc::new(repo.sync_targets()?),
+        })
+    }
+
+    fn with_status(&self, status: Status) -> Self {
+        Self {
+            pending_stats: status.pending_stats(),
+            status,
+            locations: self.locations.clone(),
+            commits: self.commits.clone(),
+            graph: self.graph.clone(),
+            has_head: self.has_head,
+            author: self.author.clone(),
+            sync: self.sync.clone(),
+        }
+    }
+
     fn commit_refs(&self, index: usize) -> impl Iterator<Item = (&RefGroup, &Reference)> {
         let commit = &self.commits[index];
         self.locations.iter().flat_map(move |group| {
@@ -82,8 +123,9 @@ struct Worktree {
 
 enum Update {
     Refresh,
-    Index(Change),
-    Commit(SharedString),
+    Index(Vec<Change>),
+    Discard(Vec<Change>),
+    Commit(CommitMode, SharedString),
 }
 
 enum SyncResult {
@@ -93,17 +135,11 @@ enum SyncResult {
 
 impl Worktree {
     fn load(repo: Repository, preferred: Option<&Change>) -> Result<Self> {
-        let catalog = Arc::new(Catalog {
-            status: repo.status()?,
-            locations: repo.locations()?,
-            commits: repo.recent_commits()?,
-            author: repo.author_identity().ok(),
-            sync: repo.sync_targets()?,
-        });
-        let page = if catalog.status.changes.is_empty() && !catalog.commits.is_empty() {
-            Page::Commit(0)
-        } else {
+        let catalog = Arc::new(Catalog::load(&repo)?);
+        let page = if catalog.status.has_changes() {
             Page::Working
+        } else {
+            catalog.graph.head.map_or(Page::Working, Page::Commit)
         };
         let mut tree = Self::show(repo, catalog, page)?;
         if let Some(file) = preferred {
@@ -139,16 +175,7 @@ impl Worktree {
     }
 
     fn commit_totals(&self) -> LineStats {
-        self.commit_files.iter().filter_map(|file| file.stats).fold(
-            LineStats {
-                additions: 0,
-                deletions: 0,
-            },
-            |total, file| LineStats {
-                additions: total.additions + file.additions,
-                deletions: total.deletions + file.deletions,
-            },
-        )
+        LineStats::total(self.commit_files.iter()).unwrap_or_default()
     }
 
     fn file_count(&self) -> usize {
@@ -185,19 +212,48 @@ impl Workspace {
         window.set_window_title("GitUI");
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        let (settings, error) = match Settings::path().as_deref().map(Settings::load).transpose() {
+            Ok(settings) => (settings.unwrap_or_default(), None),
+            Err(error) => (
+                Settings::default(),
+                Some(format!("Could not load settings: {error:#}")),
+            ),
+        };
         let mut workspace = Self {
             tabs: Vec::new(),
             active: 0,
+            watch: None,
             tab_scroll: ScrollHandle::new(),
             pending_paths: Vec::new(),
             focus,
+            discard: DiscardConfirmation::default(),
             busy: false,
-            error: None,
+            error,
             sync_status: None,
-            show_locations: true,
+            settings,
+            settings_dirty: false,
         };
         workspace.restore(paths, window, cx);
         workspace
+    }
+
+    fn toggle_locations(&mut self, cx: &mut Context<Self>) {
+        self.settings.show_locations = !self.settings.show_locations;
+        self.settings_dirty = true;
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    fn save_settings(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.settings_dirty) {
+            return;
+        }
+        if let Some(path) = Settings::path()
+            && let Err(error) = self.settings.save(&path)
+        {
+            self.error = Some(format!("Could not save settings: {error:#}"));
+            cx.notify();
+        }
     }
 
     fn tab(&self) -> Option<&Tab> {
@@ -216,7 +272,9 @@ impl Workspace {
     }
 
     fn activate_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.discard.cancel();
         self.active = index;
+        self.watch_active(cx);
         self.sync_status = None;
         self.update_title(window);
         self.tab_scroll.scroll_to_item(index);
@@ -240,6 +298,7 @@ impl Workspace {
             self.remove_tab(index, window, cx);
             return;
         }
+        self.discard.cancel();
         self.busy = true;
         cx.notify();
         let answer = window.prompt(
@@ -277,6 +336,7 @@ impl Workspace {
         if self.busy {
             return;
         }
+        self.discard.cancel();
         self.busy = true;
         cx.notify();
         let prompt = cx.prompt_for_paths(PathPromptOptions {
@@ -323,10 +383,13 @@ impl Workspace {
         cx.notify();
     }
 
-    fn select_file(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn select_file(&mut self, index: usize, pin: Option<gpui::Pixels>, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return;
         };
+        if let Some(top) = pin {
+            tab.summary.align_file(index, top);
+        }
         tab.tree.previews.toggle(index);
         tab.summary.remeasure_file(index);
         cx.notify();
@@ -349,6 +412,7 @@ impl Workspace {
             tab.detail_scroll.scroll_to_item(index);
         }
         tab.tree.detail_file = file;
+        self.discard.cancel();
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -371,23 +435,62 @@ impl Workspace {
         cx.notify();
     }
 
+    fn commit(&mut self, mode: CommitMode, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab() else { return };
+        let catalog = &tab.tree.catalog;
+        let message = tab.message.read(cx).value();
+        if mode.allows(catalog.status.commit_state(), catalog.has_head, &message) {
+            self.update(Update::Commit(mode, message), window, cx);
+        }
+    }
+
     fn update(&mut self, action: Update, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree() else { return };
         let repo = tree.repo.clone();
-        self.replace(window, cx, matches!(action, Update::Commit(_)), move || {
+        let clear_message = matches!(action, Update::Commit(..));
+        self.replace(window, cx, clear_message, move || {
             let preferred = match action {
                 Update::Refresh => None,
-                Update::Index(file) => {
-                    repo.change_index(&file)?;
-                    Some(file)
+                Update::Index(files) => {
+                    repo.change_index_batch(&files)?;
+                    match files.as_slice() {
+                        [file] => Some(file.clone()),
+                        _ => None,
+                    }
                 }
-                Update::Commit(message) => {
-                    repo.commit(&message)?;
+                Update::Discard(files) => {
+                    repo.discard_changes(&files)?;
+                    None
+                }
+                Update::Commit(mode, message) => {
+                    repo.commit_with_mode(mode, &message)?;
                     None
                 }
             };
             Worktree::load(repo, preferred.as_ref()).context("Refresh failed; use ⌘R to reload.")
         });
+    }
+
+    fn press_discard(
+        &mut self,
+        selection: ChangeSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        if self.busy || tab.tree.page != Page::Working {
+            return;
+        }
+        if let Some(files) = self
+            .discard
+            .press(selection, &tab.tree.catalog.status.changes)
+        {
+            self.update(Update::Discard(files), window, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn sync(&mut self, action: SyncAction, window: &Window, cx: &mut Context<Self>) {
@@ -466,6 +569,7 @@ impl Workspace {
         if self.busy {
             return;
         }
+        self.discard.cancel();
         self.busy = true;
         self.error = None;
         self.sync_status = None;

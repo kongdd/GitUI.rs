@@ -1,4 +1,21 @@
-use gitui_rs::patch::{Kind, lines, replacement_spans};
+use gitui_rs::patch::{Kind, SplitRow::*, lines, replacement_spans, split_rows};
+
+#[test]
+fn split_diff_aligns_context_and_replacements_and_keeps_hunks_separate() {
+    let patch = "@@ -1,3 +1,2 @@\n same\n-old\n-extra\n+new\n@@ -8,0 +9,1 @@\n+added\n";
+    let lines: Vec<_> = lines(patch).collect();
+    assert_eq!(
+        split_rows(&lines),
+        [
+            Note(0),
+            Code(Some(1), Some(1)),
+            Code(Some(2), Some(4)),
+            Code(Some(3), None),
+            Note(5),
+            Code(None, Some(6)),
+        ]
+    );
+}
 
 #[test]
 fn numbers_unified_diff_lines_on_each_side() {

@@ -1,5 +1,19 @@
 use std::{borrow::Cow, path::Path};
 
+use chrono::{DateTime, FixedOffset, TimeZone};
+
+pub fn history_time<Tz: TimeZone>(at: DateTime<FixedOffset>, now: &DateTime<Tz>) -> String {
+    let local = at.with_timezone(&now.timezone()).naive_local();
+    let format = if local.date() == now.date_naive() {
+        "%H:%M"
+    } else {
+        "%b %-d, %H:%M"
+    };
+    local.format(format).to_string()
+}
+
+use crate::git::{Area, Change};
+
 pub fn repo_name(path: &Path) -> Cow<'_, str> {
     path.file_name()
         .unwrap_or(path.as_os_str())
@@ -16,6 +30,79 @@ pub fn display_path(path: &Path, home: Option<&Path>) -> String {
 
 pub fn tab_after_close(active: usize, closed: usize, remaining: usize) -> usize {
     (active - usize::from(closed < active)).min(remaining.saturating_sub(1))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Sidebar {
+    Locations,
+    Commits,
+}
+
+impl Sidebar {
+    pub fn fit_width(self, width: f32, viewport: f32) -> f32 {
+        let (min, share) = match self {
+            Self::Locations => (120., 0.25),
+            Self::Commits => (200., 0.40),
+        };
+        width.clamp(min, (viewport * share).max(min))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ChangeSelection {
+    File(usize),
+    Group(Area),
+}
+
+impl ChangeSelection {
+    pub fn area(self, changes: &[Change]) -> Option<Area> {
+        match self {
+            Self::File(index) => changes.get(index).map(|change| change.area),
+            Self::Group(area) => Some(area),
+        }
+    }
+
+    pub fn files(self, changes: &[Change]) -> Vec<Change> {
+        match self {
+            Self::File(index) => changes.get(index).cloned().into_iter().collect(),
+            Self::Group(area) => changes
+                .iter()
+                .filter(|change| change.area == area)
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct DiscardConfirmation(Option<ChangeSelection>);
+
+impl DiscardConfirmation {
+    pub fn is_armed(&self, selection: ChangeSelection) -> bool {
+        self.0 == Some(selection)
+    }
+
+    pub fn press(&mut self, selection: ChangeSelection, changes: &[Change]) -> Option<Vec<Change>> {
+        let files = selection.files(changes);
+        if files.is_empty() || !files.iter().all(|change| change.area.can_discard()) {
+            self.cancel();
+            return None;
+        }
+        if self.0.replace(selection) != Some(selection) {
+            return None;
+        }
+        self.cancel();
+        Some(files)
+    }
+
+    pub fn cancel(&mut self) -> bool {
+        self.0.take().is_some()
+    }
+}
+
+/// Pin a header only after its inline row crosses the pin line.
+pub fn pinned_file_top(top: f32, bottom: f32, pin: f32, height: f32) -> Option<f32> {
+    (top < pin && pin < bottom).then(|| pin.min(bottom - height))
 }
 
 pub enum FileDirection {
