@@ -1,0 +1,108 @@
+mod workspace;
+
+use std::path::PathBuf;
+
+use gpui::{
+    App, AppContext, Bounds, KeyBinding, Menu, MenuItem, WindowBounds, WindowOptions, actions, px,
+    rgb, size,
+};
+use gpui_component::{Root, Theme, TitleBar};
+use workspace::Workspace;
+
+actions!(
+    gitui,
+    [
+        OpenRepository,
+        CloseRepository,
+        Refresh,
+        Quit,
+        PreviousFile,
+        NextFile
+    ]
+);
+
+fn main() {
+    let paths = std::env::args_os().skip(1).map(Into::into).collect();
+    let (incoming, requests) = async_channel::unbounded();
+    let app = gpui_platform::application();
+    app.on_open_urls(move |urls| {
+        let paths: Vec<_> = urls
+            .into_iter()
+            .filter_map(|url| url::Url::parse(&url).ok()?.to_file_path().ok())
+            .collect();
+        if !paths.is_empty() {
+            let _ = incoming.try_send(paths);
+        }
+    });
+    app.on_reopen(|cx| open_workspace(Vec::new(), cx));
+    app.run(move |cx| {
+        gpui_component::init(cx);
+        let theme = Theme::global_mut(cx);
+        theme.primary = rgb(0x176fbd).into();
+        theme.primary_hover = rgb(0x1563a8).into();
+        theme.primary_active = rgb(0x12548e).into();
+        theme.primary_foreground = rgb(0xffffff).into();
+        cx.bind_keys([
+            KeyBinding::new("cmd-o", OpenRepository, None),
+            KeyBinding::new("cmd-w", CloseRepository, None),
+            KeyBinding::new("cmd-r", Refresh, None),
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("left", PreviousFile, Some("GitUI && !Input")),
+            KeyBinding::new("right", NextFile, Some("GitUI && !Input")),
+        ]);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.set_menus(vec![
+            Menu {
+                name: "GitUI".into(),
+                disabled: false,
+                items: vec![MenuItem::action("Quit GitUI", Quit)],
+            },
+            Menu {
+                name: "File".into(),
+                disabled: false,
+                items: vec![
+                    MenuItem::action("Open Repository…", OpenRepository),
+                    MenuItem::action("Close Repository Tab", CloseRepository),
+                    MenuItem::action("Refresh", Refresh),
+                ],
+            },
+        ]);
+        open_workspace(paths, cx);
+        cx.spawn(async move |cx| {
+            while let Ok(paths) = requests.recv().await {
+                cx.update(|cx| open_workspace(paths, cx));
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+}
+
+fn open_workspace(paths: Vec<PathBuf>, cx: &mut App) {
+    if let Some(window) = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<Root>())
+    {
+        let _ = window.update(cx, |root, window, cx| {
+            window.activate_window();
+            if let Ok(view) = root.view().clone().downcast::<Workspace>() {
+                view.update(cx, |workspace, cx| workspace.open(paths, window, cx));
+            }
+        });
+        return;
+    }
+    let bounds = Bounds::centered(None, size(px(1280.), px(780.)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(800.), px(460.))),
+            ..TitleBar::window_options()
+        },
+        |window, cx| {
+            let view = cx.new(|cx| Workspace::new(paths, window, cx));
+            cx.new(|cx| Root::new(view, window, cx))
+        },
+    )
+    .expect("Open GitUI window");
+}

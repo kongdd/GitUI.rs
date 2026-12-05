@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="body" x2="82%" y2="100%">
+      <stop stop-color="#385773"/>
+      <stop offset="0.55" stop-color="#21364d"/>
+      <stop offset="1" stop-color="#142338"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="0" y2="100%">
+      <stop stop-color="#86acc8" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#0b1624"/>
+    </linearGradient>
+    <linearGradient id="branch" gradientUnits="userSpaceOnUse" x1="0" y1="280" x2="0" y2="730">
+      <stop stop-color="#f3faff"/>
+      <stop offset="1" stop-color="#a9d3f1"/>
+    </linearGradient>
+  </defs>
+  <rect x="98" y="108" width="828" height="828" rx="183" fill="#061426" opacity="0.23"/>
+  <rect x="100" y="96" width="824" height="824" rx="181" fill="url(#body)" stroke="url(#rim)" stroke-width="4"/>
+  <g fill="none" stroke="url(#branch)" stroke-width="46" stroke-linecap="round">
+    <path d="M347 335v342"/>
+    <path d="M601 335v59c0 140-254 102-254 235"/>
+  </g>
+  <g fill="url(#branch)">
+    <circle cx="347" cy="335" r="53"/>
+    <circle cx="601" cy="335" r="53"/>
+    <circle cx="347" cy="677" r="53"/>
+  </g>
+  <g fill="none" stroke-width="39" stroke-linecap="round">
+    <path d="M618 560h106" stroke="#f3a499"/>
+    <path d="M618 683h106m-53-53v106" stroke="#83e1b1"/>
+  </g>
+</svg>

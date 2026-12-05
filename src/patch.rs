@@ -1,0 +1,110 @@
+mod preview;
+
+pub use preview::{Preview, Previews};
+
+use std::ops::Range;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Note,
+    Context,
+    Added,
+    Removed,
+}
+
+pub struct Line<'a> {
+    pub kind: Kind,
+    pub old: Option<usize>,
+    pub new: Option<usize>,
+    pub text: &'a str,
+}
+
+pub fn lines(patch: &str) -> impl Iterator<Item = Line<'_>> {
+    let mut counters = None;
+    patch.lines().filter_map(move |text| {
+        let mut line = Line {
+            kind: Kind::Note,
+            old: None,
+            new: None,
+            text,
+        };
+        if let Some(starts) = hunk_starts(text) {
+            counters = Some(starts);
+        } else if let Some((old, new)) = &mut counters {
+            match text.as_bytes().first() {
+                Some(b' ') => {
+                    line.kind = Kind::Context;
+                    line.old = Some(advance(old));
+                    line.new = Some(advance(new));
+                }
+                Some(b'+') => {
+                    line.kind = Kind::Added;
+                    line.new = Some(advance(new));
+                }
+                Some(b'-') => {
+                    line.kind = Kind::Removed;
+                    line.old = Some(advance(old));
+                }
+                _ => {}
+            }
+        } else if ["diff --git ", "index ", "--- ", "+++ "]
+            .iter()
+            .any(|prefix| text.starts_with(prefix))
+        {
+            return None;
+        }
+        if line.kind != Kind::Note {
+            line.text = &text[1..];
+        }
+        Some(line)
+    })
+}
+
+pub fn replacement_spans(lines: &[Line<'_>]) -> Vec<Range<usize>> {
+    let mut spans = vec![0..0; lines.len()];
+    let mut index = 0;
+    while index < lines.len() {
+        let deleted = run_len(&lines[index..], Kind::Removed);
+        let inserted = run_len(&lines[index + deleted..], Kind::Added);
+        if deleted == inserted {
+            for old in index..index + deleted {
+                let new = old + deleted;
+                (spans[old], spans[new]) = changed_spans(lines[old].text, lines[new].text);
+            }
+        }
+        index += (deleted + inserted).max(1);
+    }
+    spans
+}
+
+fn run_len(lines: &[Line<'_>], kind: Kind) -> usize {
+    lines.iter().take_while(|line| line.kind == kind).count()
+}
+
+fn changed_spans(old: &str, new: &str) -> (Range<usize>, Range<usize>) {
+    let prefix = matching_bytes(old.chars(), new.chars());
+    let suffix = matching_bytes(old[prefix..].chars().rev(), new[prefix..].chars().rev());
+    if prefix + suffix == 0 {
+        return (0..0, 0..0);
+    }
+    (prefix..old.len() - suffix, prefix..new.len() - suffix)
+}
+
+fn matching_bytes(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {
+    a.zip(b)
+        .take_while(|(a, b)| a == b)
+        .map(|(ch, _)| ch.len_utf8())
+        .sum()
+}
+
+fn hunk_starts(header: &str) -> Option<(usize, usize)> {
+    let mut fields = header.strip_prefix("@@ ")?.split_whitespace();
+    let start = |range: &str, sign| range.strip_prefix(sign)?.split(',').next()?.parse().ok();
+    Some((start(fields.next()?, '-')?, start(fields.next()?, '+')?))
+}
+
+fn advance(line: &mut usize) -> usize {
+    let number = *line;
+    *line += 1;
+    number
+}

@@ -1,0 +1,36 @@
+use gitui_rs::patch::{Kind, lines, replacement_spans};
+
+#[test]
+fn numbers_unified_diff_lines_on_each_side() {
+    let patch = "diff --git a/f b/f\nindex aaa..bbb\n--- a/f\n+++ b/f\n@@ -3,2 +4,2 @@\n-old\n+new\n same\n@@ -10 +11 @@\n-previous\n+next\n";
+    let lines: Vec<_> = lines(patch).collect();
+    assert_eq!(lines.len(), 7);
+    assert!(lines[0].kind == Kind::Note);
+    assert!(lines[1].kind == Kind::Removed);
+    assert_eq!((lines[1].old, lines[1].new), (Some(3), None));
+    assert!(lines[2].kind == Kind::Added);
+    assert_eq!((lines[2].old, lines[2].new), (None, Some(4)));
+    assert_eq!((lines[3].old, lines[3].new), (Some(4), Some(5)));
+    assert_eq!((lines[5].old, lines[6].new), (Some(10), Some(11)));
+    assert_eq!(lines[3].text, "same");
+}
+
+#[test]
+fn highlights_only_the_changed_bytes_of_balanced_replacements() {
+    let patch =
+        "@@ -1,2 +1,2 @@\n-\t状态: 旧版!\n-unchanged suffix\n+\t状态: 新版!\n+edited suffix\n";
+    let lines: Vec<_> = lines(patch).collect();
+    let spans = replacement_spans(&lines);
+    assert_eq!(&lines[1].text[spans[1].clone()], "旧");
+    assert_eq!(&lines[3].text[spans[3].clone()], "新");
+    assert_eq!(&lines[2].text[spans[2].clone()], "unchang");
+    assert_eq!(&lines[4].text[spans[4].clone()], "edit");
+    assert!(spans[0].is_empty());
+}
+
+#[test]
+fn does_not_pair_insertions_and_deletions_across_context_or_unequal_runs() {
+    let patch = "@@ -1,4 +1,3 @@\n-use a;\n use b;\n+use c;\n-use d;\n-use e;\n+use f;\n";
+    let lines: Vec<_> = lines(patch).collect();
+    assert!(replacement_spans(&lines).iter().all(|span| span.is_empty()));
+}

@@ -1,0 +1,6 @@
+/target/
+/.codebase-memory/
+~$*
+*.png
+dev
+*lock*

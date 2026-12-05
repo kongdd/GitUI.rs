@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+app=/Applications/GitUI.app
+[ "$#" -gt 0 ] || exec open -a "$app"
+
+for path do
+    shift
+    case $path in
+        /*) set -- "$@" "$path" ;;
+        *)  set -- "$@" "$PWD/$path" ;;
+    esac
+done
+exec open -a "$app" -- "$@"
