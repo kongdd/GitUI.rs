@@ -17,7 +17,9 @@ mod watch;
 
 pub use diff::{ChangedFile, LineStats};
 pub use history::read::{CommitSummary, RefGroup, Reference};
-pub use status::{Area, Change, ChangeGroup, ChangeStats, IndexAction, PendingStats, Status};
+pub use status::{
+    Area, Change, ChangeGroup, ChangeStats, IndexAction, PendingStats, RemovalAction, Status,
+};
 pub use sync::{SyncAction, SyncTargets};
 pub use watch::{RefreshScope, Watch};
 

@@ -1,6 +1,6 @@
 use std::sync::{Arc, LazyLock};
 
-use gitui_rs::git::{Area, ChangeGroup, CommitMode, CommitState, IndexAction};
+use gitui_rs::git::{Area, ChangeGroup, CommitMode, CommitState, IndexAction, RemovalAction};
 use gpui::{
     Anchor, Context, Div, FontWeight, Image, Pixels, Role, SharedString, Stateful, div, img,
     prelude::*, px, relative, rgb,
@@ -97,7 +97,8 @@ impl Workspace {
             (IndexAction::Unstage, false) => "Unstage",
             (IndexAction::Unstage, true) => "Unstage All",
         };
-        let discard = area.can_discard().then(|| self.discard_button(selection, bulk, cx));
+        let removal =
+            area.removal_action().map(|action| self.removal_button(action, selection, bulk, cx));
         let index = change_button(label, !self.busy, bulk).on_click(cx.listener(
             move |this, _, window, cx| {
                 if let Some(tree) = this.tree() {
@@ -108,20 +109,26 @@ impl Workspace {
         ));
         Some(
             action_lane()
-                .child(div().flex_1().min_w_0().children(discard))
+                .child(div().flex_1().min_w_0().children(removal))
                 .child(div().flex_1().min_w_0().child(index)),
         )
     }
 
-    fn discard_button(&self, selection: ChangeSelection, bulk: bool, cx: &Context<Self>) -> Button {
-        let armed = self.discard.is_armed(selection);
-        let label = match (bulk, armed) {
-            (false, false) => "Discard",
-            (false, true) => "Discard!",
-            (true, false) => "Discard All",
-            (true, true) => "Discard All!",
-        };
-        change_button("discard", !self.busy, bulk)
+    fn removal_button(
+        &self,
+        action: RemovalAction,
+        selection: ChangeSelection,
+        bulk: bool,
+        cx: &Context<Self>,
+    ) -> Button {
+        let armed = self.removal.is_armed(selection);
+        let label = match (action, bulk) {
+            (RemovalAction::Discard, false) => ["Discard", "Discard!"],
+            (RemovalAction::Discard, true) => ["Discard All", "Discard All!"],
+            (RemovalAction::Delete, false) => ["Delete", "Delete!"],
+            (RemovalAction::Delete, true) => ["Delete All", "Delete All!"],
+        }[usize::from(armed)];
+        change_button("remove-change", !self.busy, bulk)
             .label(label)
             .when(armed, |button| {
                 button
@@ -130,13 +137,13 @@ impl Workspace {
                     .border_color(rgb(0xe84f59))
                     .text_color(rgb(0xffffff))
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                        if this.discard.cancel() {
+                        if this.removal.cancel() {
                             cx.notify();
                         }
                     }))
             })
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.press_discard(selection, window, cx);
+                this.press_removal(selection, window, cx);
             }))
     }
 

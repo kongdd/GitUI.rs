@@ -4,6 +4,7 @@ mod history;
 mod preferences;
 mod preview;
 mod projects;
+mod trash;
 mod view;
 mod watch;
 
@@ -19,11 +20,11 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-use gitui_rs::chrome::{ChangeSelection, DiscardConfirmation, FileDirection, step_detail_file};
+use gitui_rs::chrome::{ChangeSelection, FileDirection, RemovalConfirmation, step_detail_file};
 use gitui_rs::git::history::HistoryFilter;
 use gitui_rs::git::{
     Change, ChangedFile, CommitMode, CommitSummary, LineStats, PendingStats, RefGroup, Reference,
-    Repository, Status, SyncAction, SyncTargets,
+    RemovalAction, Repository, Status, SyncAction, SyncTargets,
 };
 use gitui_rs::history_graph::HistoryGraph;
 use gitui_rs::patch::{Patch, Previews};
@@ -50,7 +51,7 @@ pub struct Workspace {
     render_count: usize,
     pending_paths: Vec<PathBuf>,
     focus: FocusHandle,
-    discard: DiscardConfirmation,
+    removal: RemovalConfirmation,
     busy: bool,
     error: Option<String>,
     sync_status: Option<&'static str>,
@@ -157,7 +158,7 @@ struct Worktree {
 enum Update {
     Refresh,
     Index(Vec<Change>),
-    Discard(Vec<Change>),
+    Remove(RemovalAction, Vec<Change>),
     Commit(CommitMode, SharedString),
 }
 
@@ -274,7 +275,7 @@ impl Workspace {
             render_count: 0,
             pending_paths: Vec::new(),
             focus,
-            discard: DiscardConfirmation::default(),
+            removal: RemovalConfirmation::default(),
             busy: false,
             error,
             sync_status: None,
@@ -340,7 +341,7 @@ impl Workspace {
             Page::Commit(index) => tree.catalog.commits[index].files.clone(),
         };
         let tree = Worktree::new(tree.repo.clone(), tree.catalog.clone(), page, files);
-        self.discard.cancel();
+        self.removal.cancel();
         self.focus.focus(window, cx);
         self.replace_tree(tree).load_commit_stats(cx);
         cx.notify();
@@ -385,7 +386,7 @@ impl Workspace {
             tab.detail_scroll.scroll_to_item(index);
         }
         tab.tree.detail_file = file;
-        self.discard.cancel();
+        self.removal.cancel();
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -447,8 +448,11 @@ impl Workspace {
                         _ => None,
                     }
                 }
-                Update::Discard(files) => {
-                    repo.discard_changes(&files)?;
+                Update::Remove(action, files) => {
+                    match action {
+                        RemovalAction::Discard => repo.discard_changes(&files)?,
+                        RemovalAction::Delete => repo.delete_untracked(&files, trash::put)?,
+                    }
                     None
                 }
                 Update::Commit(mode, message) => {
@@ -461,7 +465,7 @@ impl Workspace {
         });
     }
 
-    fn press_discard(
+    fn press_removal(
         &mut self,
         selection: ChangeSelection,
         window: &mut Window,
@@ -473,8 +477,10 @@ impl Workspace {
         if self.busy || tab.tree.page != Page::Working {
             return;
         }
-        if let Some(files) = self.discard.press(selection, &tab.tree.catalog.status.changes) {
-            self.update(Update::Discard(files), window, cx);
+        if let Some((action, files)) =
+            self.removal.press(selection, &tab.tree.catalog.status.changes)
+        {
+            self.update(Update::Remove(action, files), window, cx);
         } else {
             cx.notify();
         }
@@ -547,7 +553,7 @@ impl Workspace {
     }
 
     fn begin_busy(&mut self, cx: &mut Context<Self>) {
-        self.discard.cancel();
+        self.removal.cancel();
         self.busy = true;
         cx.notify();
     }

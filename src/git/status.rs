@@ -157,6 +157,12 @@ pub enum IndexAction {
     Unstage,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemovalAction {
+    Discard,
+    Delete,
+}
+
 impl Area {
     pub fn index_action(self) -> Option<IndexAction> {
         match self {
@@ -166,8 +172,12 @@ impl Area {
         }
     }
 
-    pub fn can_discard(self) -> bool {
-        self == Self::Working
+    pub fn removal_action(self) -> Option<RemovalAction> {
+        match self {
+            Self::Working => Some(RemovalAction::Discard),
+            Self::Untracked => Some(RemovalAction::Delete),
+            Self::Staged | Self::Conflicted => None,
+        }
     }
 }
 

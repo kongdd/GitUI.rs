@@ -187,9 +187,9 @@ fn refresh_and_discard_keep_the_staged_version() {
         let index = tree.catalog.status.changes.iter().position(|c| c.area == Area::Working);
         ChangeSelection::File(index.unwrap())
     });
-    update(&mut window, |this, window, cx| this.press_discard(unstaged, window, cx));
+    update(&mut window, |this, window, cx| this.press_removal(unstaged, window, cx));
     assert_eq!(fs::read_to_string(&file).unwrap(), "unsaved changes\n");
-    update(&mut window, |this, window, cx| this.press_discard(unstaged, window, cx));
+    update(&mut window, |this, window, cx| this.press_removal(unstaged, window, cx));
     assert_eq!(fs::read_to_string(&file).unwrap(), "staged\n");
     assert_eq!(git(&repo, &["show", ":file.txt"]), "staged\n");
     inspect(&window, |this, _| {

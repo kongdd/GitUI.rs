@@ -2,11 +2,12 @@ use std::{
     collections::HashSet,
     io::{Seek, Write},
     os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
 
-use super::{Change, IndexAction, Repository, finish, git_command};
+use super::{Area, Change, IndexAction, Repository, finish, git_command};
 
 impl Repository {
     pub fn change_index(&self, change: &Change) -> Result<()> {
@@ -29,16 +30,11 @@ impl Repository {
     }
 
     pub fn discard_changes(&self, changes: &[Change]) -> Result<()> {
-        let working: HashSet<_> = self
-            .changes()?
-            .into_iter()
-            .filter(|change| change.area.can_discard())
-            .map(|change| change.file.path)
-            .collect();
+        let working = self.paths_in(Area::Working)?;
         for change in changes {
             let path = &change.file.path;
             ensure!(
-                change.area.can_discard() && working.contains(path),
+                change.area == Area::Working && working.contains(path),
                 "{} is no longer an unstaged tracked change. Refresh and try again.",
                 path.display()
             );
@@ -49,6 +45,43 @@ impl Repository {
             );
         }
         self.run_on_changes(&["restore", "--worktree", "--no-recurse-submodules"], changes)
+    }
+
+    pub fn delete_untracked(
+        &self,
+        changes: &[Change],
+        trash: impl Fn(&Path) -> Result<()>,
+    ) -> Result<()> {
+        ensure!(!changes.is_empty(), "No files selected");
+        let untracked = self.paths_in(Area::Untracked)?;
+        let mut paths = Vec::with_capacity(changes.len());
+        for change in changes {
+            let path = &change.file.path;
+            ensure!(
+                change.area == Area::Untracked && untracked.contains(path),
+                "{} is no longer untracked. Refresh and try again.",
+                path.display()
+            );
+            let path = self.root().join(path);
+            let metadata = path
+                .symlink_metadata()
+                .with_context(|| format!("Inspecting {}", path.display()))?;
+            ensure!(!metadata.is_dir(), "Refusing to delete a directory: {}", path.display());
+            paths.push(path);
+        }
+        for path in paths {
+            trash(&path).with_context(|| format!("Could not move {} to Trash", path.display()))?;
+        }
+        Ok(())
+    }
+
+    fn paths_in(&self, area: Area) -> Result<HashSet<PathBuf>> {
+        Ok(self
+            .changes()?
+            .into_iter()
+            .filter(|change| change.area == area)
+            .map(|change| change.file.path)
+            .collect())
     }
 
     fn run_on_changes(&self, args: &[&str], changes: &[Change]) -> Result<()> {

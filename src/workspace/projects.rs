@@ -72,7 +72,7 @@ impl Workspace {
     }
 
     fn activate_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.discard.cancel();
+        self.removal.cancel();
         self.active = index;
         self.watch_active(cx);
         self.sync_status = None;

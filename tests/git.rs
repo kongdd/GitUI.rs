@@ -221,6 +221,42 @@ fn discards_only_selected_unstaged_tracked_changes() {
 }
 
 #[test]
+fn deletes_only_selected_untracked_files_and_symlinks() {
+    let dir = init();
+    let root = dir.path();
+    let trash = tempdir().unwrap();
+    let name = "-literal*[a]\n.txt";
+    fs::write(root.join(".gitignore"), "ignored\n").unwrap();
+    git(root, &["add", ".gitignore"]);
+    for file in [name, "remaining", "ignored", "stale"] {
+        fs::write(root.join(file), "keep contents\n").unwrap();
+    }
+    std::os::unix::fs::symlink("remaining", root.join("link")).unwrap();
+
+    let repo = Repository::open(root).unwrap();
+    let selected = [find(&repo, name, Area::Untracked), find(&repo, "link", Area::Untracked)];
+    let stale = find(&repo, "stale", Area::Untracked);
+    repo.change_index(&stale).unwrap();
+    let move_to_trash = |path: &Path| {
+        fs::rename(path, trash.path().join(path.file_name().unwrap()))?;
+        Ok(())
+    };
+
+    assert!(repo.delete_untracked(&[selected[0].clone(), stale], move_to_trash).is_err());
+    assert!(root.join(name).exists());
+    assert!(root.join("stale").exists());
+    repo.delete_untracked(&selected, move_to_trash).unwrap();
+
+    assert!(!root.join(name).exists());
+    assert!(!root.join("link").exists());
+    assert_eq!(fs::read(trash.path().join(name)).unwrap(), b"keep contents\n");
+    assert_eq!(fs::read_link(trash.path().join("link")).unwrap(), Path::new("remaining"));
+    assert_eq!(fs::read(root.join("remaining")).unwrap(), b"keep contents\n");
+    assert!(root.join("ignored").exists());
+    assert!(root.join(".gitignore").exists());
+}
+
+#[test]
 fn separates_index_and_worktree_and_commits_only_staged_changes() {
     let dir = init();
     let path = dir.path().join("note.txt");

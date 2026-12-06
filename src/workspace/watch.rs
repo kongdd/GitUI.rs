@@ -86,10 +86,10 @@ async fn reload(
                 }
                 if let Ok(catalog) = catalog {
                     let changes = &catalog.status.changes;
-                    let discard = changes != &before.status.changes
+                    let selection_changed = changes != &before.status.changes
                         || changes.iter().any(|change| scope.affects(change));
                     let refreshed = tab.apply_refresh(catalog, &scope);
-                    let disarmed = discard && this.discard.cancel();
+                    let disarmed = selection_changed && this.removal.cancel();
                     if refreshed || disarmed {
                         cx.notify();
                     }

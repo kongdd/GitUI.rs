@@ -8,7 +8,7 @@ pub fn history_time<Tz: TimeZone>(at: DateTime<FixedOffset>, now: &DateTime<Tz>)
     local.format(format).to_string()
 }
 
-use crate::git::{Area, Change};
+use crate::git::{Area, Change, RemovalAction};
 
 pub fn repo_name(path: &Path) -> Cow<'_, str> {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()
@@ -67,24 +67,28 @@ impl ChangeSelection {
 }
 
 #[derive(Default)]
-pub struct DiscardConfirmation(Option<ChangeSelection>);
+pub struct RemovalConfirmation(Option<ChangeSelection>);
 
-impl DiscardConfirmation {
+impl RemovalConfirmation {
     pub fn is_armed(&self, selection: ChangeSelection) -> bool {
         self.0 == Some(selection)
     }
 
-    pub fn press(&mut self, selection: ChangeSelection, changes: &[Change]) -> Option<Vec<Change>> {
+    pub fn press(
+        &mut self,
+        selection: ChangeSelection,
+        changes: &[Change],
+    ) -> Option<(RemovalAction, Vec<Change>)> {
         let files = selection.files(changes);
-        if files.is_empty() || !files.iter().all(|change| change.area.can_discard()) {
+        let Some(action) = files.first().and_then(|file| file.area.removal_action()) else {
             self.cancel();
             return None;
-        }
+        };
         if self.0.replace(selection) != Some(selection) {
             return None;
         }
         self.cancel();
-        Some(files)
+        Some((action, files))
     }
 
     pub fn cancel(&mut self) -> bool {
