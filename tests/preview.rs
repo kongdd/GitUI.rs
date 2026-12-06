@@ -2,7 +2,7 @@ use gitui_rs::patch::{Preview, Previews};
 
 #[test]
 fn expand_all_preserves_loaded_diffs_and_leaves_other_files_pending() {
-    let mut previews = Previews::default();
+    let mut previews = Previews::<String>::default();
     previews.expand(0);
     assert!(previews.finish(0, Ok("patch".into())));
     assert!(!previews.all_expanded(10_000));
@@ -21,7 +21,7 @@ fn expand_all_preserves_loaded_diffs_and_leaves_other_files_pending() {
 
 #[test]
 fn toggling_a_group_leaves_other_previews_unchanged() {
-    let mut previews = Previews::default();
+    let mut previews = Previews::<String>::default();
     previews.expand(1);
     previews.finish(1, Ok("other group".into()));
     previews.toggle_group(&[0, 2]);
@@ -35,7 +35,7 @@ fn toggling_a_group_leaves_other_previews_unchanged() {
 
 #[test]
 fn remap_preserves_expansion_and_loaded_diffs_by_file() {
-    let mut previews = Previews::default();
+    let mut previews = Previews::<String>::default();
     previews.toggle_all(3);
     previews.toggle(1);
     previews.finish(0, Ok("old diff".into()));
@@ -49,7 +49,7 @@ fn remap_preserves_expansion_and_loaded_diffs_by_file() {
 
 #[test]
 fn invalidation_keeps_old_diff_visible_and_reloads_only_the_dirty_file() {
-    let mut previews = Previews::default();
+    let mut previews = Previews::<String>::default();
     previews.toggle_all(2);
     previews.finish(0, Ok("old diff".into()));
     previews.finish(1, Ok("untouched".into()));
@@ -70,7 +70,7 @@ fn invalidation_keeps_old_diff_visible_and_reloads_only_the_dirty_file() {
 
 #[test]
 fn collapse_all_discards_ready_and_late_diffs() {
-    let mut previews = Previews::default();
+    let mut previews = Previews::<String>::default();
     previews.toggle_all(0);
     assert!(!previews.all_expanded(0));
     assert!(previews.get(0).is_none());

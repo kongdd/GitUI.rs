@@ -2,29 +2,34 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 
-pub enum Preview<'a> {
+pub enum Preview<'a, T> {
     Loading,
-    Ready(&'a Result<String>),
+    Ready(&'a Result<T>),
 }
 
-#[derive(Default)]
-pub struct Previews {
+pub struct Previews<T> {
     all: bool,
     exceptions: HashSet<usize>,
-    ready: HashMap<usize, Cached>,
+    ready: HashMap<usize, Cached<T>>,
 }
 
-struct Cached {
-    patch: Result<String>,
+struct Cached<T> {
+    patch: Result<T>,
     stale: bool,
 }
 
-impl Previews {
+impl<T> Default for Previews<T> {
+    fn default() -> Self {
+        Self { all: false, exceptions: HashSet::new(), ready: HashMap::new() }
+    }
+}
+
+impl<T> Previews<T> {
     pub fn is_expanded(&self, index: usize) -> bool {
         self.all ^ self.exceptions.contains(&index)
     }
 
-    pub fn get(&self, index: usize) -> Option<Preview<'_>> {
+    pub fn get(&self, index: usize) -> Option<Preview<'_, T>> {
         self.is_expanded(index).then(|| {
             self.ready.get(&index).map_or(Preview::Loading, |cached| Preview::Ready(&cached.patch))
         })
@@ -102,7 +107,10 @@ impl Previews {
     }
 
     /// Returns whether the visible patch changed.
-    pub fn finish(&mut self, index: usize, patch: Result<String>) -> bool {
+    pub fn finish(&mut self, index: usize, patch: Result<T>) -> bool
+    where
+        T: PartialEq,
+    {
         if !self.is_expanded(index) {
             return false;
         }

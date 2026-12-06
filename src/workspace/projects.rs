@@ -16,18 +16,18 @@ use super::{Summary, Tab, Workspace, Worktree};
 
 impl Workspace {
     pub(super) fn restore(&mut self, paths: Vec<PathBuf>, window: &Window, cx: &mut Context<Self>) {
+        let session_path = self.session_path.clone();
         self.run(
             window,
             cx,
             move || {
-                let (saved, warning) =
-                    match Session::path().as_deref().map(Session::load).transpose() {
-                        Ok(saved) => (saved.unwrap_or_default(), None),
-                        Err(error) => (
-                            Session::default(),
-                            Some(format!("Could not restore session: {error:#}")),
-                        ),
-                    };
+                let (saved, warning) = match session_path.as_deref().map(Session::load).transpose()
+                {
+                    Ok(saved) => (saved.unwrap_or_default(), None),
+                    Err(error) => {
+                        (Session::default(), Some(format!("Could not restore session: {error:#}")))
+                    }
+                };
                 Ok((load_projects(saved.projects), saved.active, load_projects(paths), warning))
             },
             |this, (restored, active, added, warning), window, cx| {
@@ -143,12 +143,12 @@ impl Workspace {
     }
 
     pub(super) fn save_session(&mut self) {
-        let Some(path) = Session::path() else { return };
+        let Some(path) = self.session_path.as_deref() else { return };
         let session = Session {
             projects: self.tabs.iter().map(|tab| tab.tree.repo.root().to_owned()).collect(),
             active: self.tree().map(|tree| tree.repo.root().to_owned()),
         };
-        if let Err(error) = session.save(&path) {
+        if let Err(error) = session.save(path) {
             self.error = Some(format!("Could not save session: {error:#}"));
         }
     }
@@ -189,8 +189,11 @@ impl Workspace {
             preview_jobs: Default::default(),
             commit_stats_job: None,
             message,
+            ai_job: None,
+            ai_error: None,
             open_groups: HashSet::from(["Branches"]),
             split_diff: false,
+            markdown_previews: HashSet::new(),
         });
         index
     }

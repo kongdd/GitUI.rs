@@ -11,11 +11,13 @@ mod summary;
 
 pub(super) use summary::Summary;
 
+use std::sync::Arc;
+
 use gitui_rs::chrome::{ChangeSelection, FileDirection, Sidebar};
 use gitui_rs::git::LineStats;
 use gpui::{
-    Context, Div, ElementId, MouseButton, Pixels, SharedString, Stateful, Svg, Window, div,
-    prelude::*, px, rgb, svg,
+    Context, Div, ElementId, Image, ImageFormat, MouseButton, Pixels, SharedString, Stateful, Svg,
+    Window, div, prelude::*, px, rgb, svg,
 };
 use gpui_component::{
     Disableable, Sizable,
@@ -190,6 +192,10 @@ fn band(height: f32, background: u32) -> Div {
 
 fn notice(message: impl Into<gpui::SharedString>) -> Div {
     div().p_3().text_color(rgb(MUTED)).child(message.into())
+}
+
+fn svg_image(bytes: &[u8]) -> Arc<Image> {
+    Arc::new(Image::from_bytes(ImageFormat::Svg, bytes.to_vec()))
 }
 
 fn row() -> Div {

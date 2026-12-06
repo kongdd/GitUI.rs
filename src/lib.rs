@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod chrome;
 pub mod git;
 pub mod history_graph;

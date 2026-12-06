@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use crate::{repository_app::RepositoryApps, storage};
+use crate::{ai::AiSettings, repository_app::RepositoryApps, storage};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
@@ -12,6 +12,7 @@ pub struct Settings {
     pub commits_width: f32,
     pub show_locations: bool,
     pub repository_apps: RepositoryApps,
+    pub ai: AiSettings,
 }
 
 impl Default for Settings {
@@ -21,6 +22,7 @@ impl Default for Settings {
             commits_width: 324.,
             show_locations: true,
             repository_apps: RepositoryApps::default(),
+            ai: AiSettings::default(),
         }
     }
 }

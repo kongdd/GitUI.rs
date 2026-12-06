@@ -1,10 +1,13 @@
+mod ai;
+
+use ai::AiPreferences;
 use anyhow::{Context as _, Result};
 use gitui_rs::{
     repository_app::{AppEdit, AppPlacement, RepositoryApp, RepositoryApps},
     settings::Settings,
 };
 use gpui::{
-    App, Bounds, Context, Div, FocusHandle, FontWeight, Stateful, WeakEntity, Window, WindowBounds,
+    App, Bounds, Context, Div, FocusHandle, Stateful, WeakEntity, Window, WindowBounds,
     WindowHandle, WindowOptions, div, prelude::*, px, size,
 };
 use gpui_component::{
@@ -19,6 +22,10 @@ use crate::CloseRepository;
 
 impl Workspace {
     pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.open_preferences(false, cx);
+    }
+
+    pub(super) fn open_preferences(&mut self, show_ai: bool, cx: &mut Context<Self>) {
         let workspace = cx.weak_entity();
         // Opening a window draws it immediately. Let Settings read Workspace after this action.
         App::defer(cx, move |cx| {
@@ -26,11 +33,19 @@ impl Workspace {
                 return;
             };
             if let Some(handle) = entity.read(cx).preferences
-                && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
+                && handle
+                    .update(cx, |root, window, cx| {
+                        if show_ai && let Ok(view) = root.view().clone().downcast::<Preferences>() {
+                            view.update(cx, |view, cx| view.select_tab(true, cx));
+                        }
+                        window.activate_window();
+                    })
+                    .is_ok()
             {
                 return;
             }
-            let result = settings_window(workspace, cx);
+            let ai = entity.read(cx).settings.ai.clone();
+            let result = settings_window(workspace, ai, show_ai, cx);
             entity.update(cx, |this, cx| match result {
                 Ok(handle) => this.preferences = Some(handle),
                 Err(error) => {
@@ -50,12 +65,16 @@ impl Workspace {
         if !edit(&mut settings.repository_apps)? {
             return Ok(());
         }
+        self.store_preferences(settings, cx)?;
+        let apps = &self.settings.repository_apps;
+        self.app_icons.get_mut().retain(|id, _| apps.all().iter().any(|app| &app.bundle_id == id));
+        Ok(())
+    }
+
+    fn store_preferences(&mut self, settings: Settings, cx: &mut Context<Self>) -> Result<()> {
         settings
-            .save(&Settings::path().context("No settings directory")?)
+            .save(self.settings_path.as_deref().context("No settings directory")?)
             .context("Could not save Settings")?;
-        self.app_icons
-            .get_mut()
-            .retain(|id, _| settings.repository_apps.all().iter().any(|app| &app.bundle_id == id));
         self.settings = settings;
         self.settings_dirty = false;
         cx.notify();
@@ -63,8 +82,13 @@ impl Workspace {
     }
 }
 
-fn settings_window(workspace: WeakEntity<Workspace>, cx: &mut App) -> Result<WindowHandle<Root>> {
-    let bounds = Bounds::centered(None, size(px(560.), px(420.)), cx);
+fn settings_window(
+    workspace: WeakEntity<Workspace>,
+    settings: gitui_rs::ai::AiSettings,
+    show_ai: bool,
+    cx: &mut App,
+) -> Result<WindowHandle<Root>> {
+    let bounds = Bounds::centered(None, size(px(560.), px(480.)), cx);
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -76,7 +100,8 @@ fn settings_window(workspace: WeakEntity<Workspace>, cx: &mut App) -> Result<Win
             let view = cx.new(|cx| {
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
-                Preferences { workspace, focus, choosing: false, error: None }
+                let ai = AiPreferences::new(settings, window, cx);
+                Preferences { workspace, focus, ai, show_ai, choosing: false, error: None }
             });
             cx.new(|cx| Root::new(view, window, cx))
         },
@@ -86,11 +111,31 @@ fn settings_window(workspace: WeakEntity<Workspace>, cx: &mut App) -> Result<Win
 struct Preferences {
     workspace: WeakEntity<Workspace>,
     focus: FocusHandle,
+    ai: AiPreferences,
+    show_ai: bool,
     choosing: bool,
     error: Option<String>,
 }
 
 impl Preferences {
+    fn select_tab(&mut self, show_ai: bool, cx: &mut Context<Self>) {
+        if self.show_ai != show_ai {
+            self.show_ai = show_ai;
+            self.error = None;
+            cx.notify();
+        }
+    }
+
+    fn tabs(&self, cx: &Context<Self>) -> Div {
+        div().flex().gap_2().children([("Applications", false), ("AI", true)].map(
+            |(label, show_ai)| {
+                let tab = Button::new(label).small().label(label);
+                let tab = if show_ai == self.show_ai { tab.secondary() } else { tab.ghost() };
+                tab.on_click(cx.listener(move |this, _, _, cx| this.select_tab(show_ai, cx)))
+            },
+        ))
+    }
+
     fn update_apps(
         &mut self,
         cx: &mut Context<Self>,
@@ -206,7 +251,7 @@ impl Preferences {
             })
     }
 
-    fn footer(&self, enabled: bool, cx: &Context<Self>) -> Div {
+    fn app_footer(&self, enabled: bool, cx: &Context<Self>) -> Div {
         div()
             .flex()
             .justify_between()
@@ -249,13 +294,22 @@ impl Render for Preferences {
                     .min_h_0()
                     .p_5()
                     .gap_3()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Applications"))
-                    .child(div().text_sm().text_color(theme.muted_foreground).child(description))
-                    .child(self.app_list(workspace.as_ref().map(|entity| entity.read(cx)), cx))
+                    .child(self.tabs(cx))
+                    .when(self.show_ai, |body| body.child(self.ai.form(cx)))
+                    .when(!self.show_ai, |body| {
+                        body.child(
+                            div().text_sm().text_color(theme.muted_foreground).child(description),
+                        )
+                        .child(self.app_list(workspace.as_ref().map(|entity| entity.read(cx)), cx))
+                    })
                     .when_some(self.error.clone(), |body, error| {
                         body.child(div().text_sm().text_color(theme.danger).child(error))
                     })
-                    .child(self.footer(workspace.is_some() && !self.choosing, cx)),
+                    .child(if self.show_ai {
+                        self.ai.footer(workspace.is_some(), cx)
+                    } else {
+                        self.app_footer(workspace.is_some() && !self.choosing, cx)
+                    }),
             )
     }
 }

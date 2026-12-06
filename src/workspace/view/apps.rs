@@ -2,8 +2,7 @@ use std::sync::{Arc, LazyLock};
 
 use gitui_rs::repository_app::{REX_BUNDLE_ID, RepositoryApp, VSCODE_BUNDLE_ID, ZED_BUNDLE_ID};
 use gpui::{
-    Context, Div, Image, ImageFormat, SharedString, StyledImage, WeakEntity, div, img, prelude::*,
-    px, rgb,
+    Context, Div, Image, SharedString, StyledImage, WeakEntity, div, img, prelude::*, px, rgb,
 };
 use gpui_component::{
     Icon, IconName,
@@ -14,7 +13,7 @@ use gpui_component::{
 use super::{
     Workspace,
     chrome::{CONTROL, compact_button},
-    row,
+    row, svg_image,
 };
 
 static VSCODE: LazyLock<Arc<Image>> =
@@ -116,13 +115,9 @@ fn app_icon(asset: Option<Arc<Image>>, size: f32, muted: bool) -> Div {
     })
 }
 
-fn svg_image(bytes: &[u8]) -> Arc<Image> {
-    Arc::new(Image::from_bytes(ImageFormat::Svg, bytes.to_vec()))
-}
-
 fn native_image(_app: &RepositoryApp) -> Option<Arc<Image>> {
     #[cfg(target_os = "macos")]
-    return _app.icon_png().map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png)));
+    return _app.icon_png().map(|png| Arc::new(Image::from_bytes(gpui::ImageFormat::Png, png)));
     #[cfg(not(target_os = "macos"))]
     None
 }

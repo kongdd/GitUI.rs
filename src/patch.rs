@@ -1,6 +1,12 @@
+mod markdown;
 mod preview;
+mod render;
+mod syntax;
 
+pub use markdown::{MarkdownLine, MarkdownStyle};
 pub use preview::{Preview, Previews};
+pub use render::{Patch, VISIBLE_LINES};
+pub use syntax::Token;
 
 use std::ops::Range;
 

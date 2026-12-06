@@ -1,3 +1,4 @@
+mod ai;
 mod github;
 mod history;
 mod preferences;
@@ -5,6 +6,10 @@ mod preview;
 mod projects;
 mod view;
 mod watch;
+
+#[cfg(test)]
+#[path = "../tests/workspace/flows.rs"]
+mod tests;
 
 use std::{
     cell::RefCell,
@@ -21,12 +26,13 @@ use gitui_rs::git::{
     Repository, Status, SyncAction, SyncTargets,
 };
 use gitui_rs::history_graph::HistoryGraph;
-use gitui_rs::patch::Previews;
+use gitui_rs::patch::{Patch, Previews};
 use gitui_rs::repository_app::RepositoryApp;
+use gitui_rs::session::Session;
 use gitui_rs::settings::Settings;
 use gpui::{
-    Context, Entity, FocusHandle, Image, PromptLevel, ScrollHandle, SharedString, Task, Window,
-    WindowHandle,
+    Context, Entity, EntityId, FocusHandle, Image, PromptLevel, ScrollHandle, SharedString, Task,
+    Window, WindowHandle,
 };
 use gpui_component::input::TextareaState;
 
@@ -44,6 +50,8 @@ pub struct Workspace {
     error: Option<String>,
     sync_status: Option<&'static str>,
     settings: Settings,
+    settings_path: Option<PathBuf>,
+    session_path: Option<PathBuf>,
     settings_dirty: bool,
     preferences: Option<WindowHandle<gpui_component::Root>>,
     app_icons: RefCell<HashMap<String, Option<Arc<Image>>>>,
@@ -56,8 +64,11 @@ struct Tab {
     preview_jobs: HashMap<usize, Task<()>>,
     commit_stats_job: Option<Task<()>>,
     message: Entity<TextareaState>,
+    ai_job: Option<Task<()>>,
+    ai_error: Option<String>,
     open_groups: HashSet<&'static str>,
     split_diff: bool,
+    markdown_previews: HashSet<PathBuf>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -134,7 +145,7 @@ struct Worktree {
     catalog: Arc<Catalog>,
     page: Page,
     commit_files: Arc<[ChangedFile]>,
-    previews: Previews,
+    previews: Previews<Patch>,
     detail_file: Option<usize>,
 }
 
@@ -210,24 +221,37 @@ impl Worktree {
         }
     }
 
-    fn patch_job(&self, index: usize) -> impl FnOnce() -> Result<String> + Send + 'static {
+    fn patch_job(&self, index: usize) -> impl FnOnce() -> Result<Patch> + Send + 'static {
         let repo = self.repo.clone();
         let catalog = self.catalog.clone();
-        let files = self.commit_files.clone();
+        let path = self.file(index).0.path.clone();
         let page = self.page;
-        move || match page {
-            Page::Working => repo.diff(&catalog.status.changes[index]),
-            Page::Commit(commit) => repo.commit_diff(&catalog.commits[commit], &files[index].path),
+        move || {
+            let text = match page {
+                Page::Working => repo.diff(&catalog.status.changes[index]),
+                Page::Commit(commit) => repo.commit_diff(&catalog.commits[commit], &path),
+            }?;
+            Ok(Patch::new(&path, text))
         }
     }
 }
 
 impl Workspace {
     pub fn new(paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_paths(paths, Settings::path(), Session::path(), window, cx)
+    }
+
+    fn with_paths(
+        paths: Vec<PathBuf>,
+        settings_path: Option<PathBuf>,
+        session_path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         window.set_window_title("GitUI");
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let (settings, error) = match Settings::path().as_deref().map(Settings::load).transpose() {
+        let (settings, error) = match settings_path.as_deref().map(Settings::load).transpose() {
             Ok(settings) => (settings.unwrap_or_default(), None),
             Err(error) => {
                 (Settings::default(), Some(format!("Could not load settings: {error:#}")))
@@ -245,6 +269,8 @@ impl Workspace {
             error,
             sync_status: None,
             settings,
+            settings_path,
+            session_path,
             settings_dirty: false,
             preferences: None,
             app_icons: RefCell::default(),
@@ -264,8 +290,8 @@ impl Workspace {
         if !std::mem::take(&mut self.settings_dirty) {
             return;
         }
-        if let Some(path) = Settings::path()
-            && let Err(error) = self.settings.save(&path)
+        if let Some(path) = self.settings_path.as_deref()
+            && let Err(error) = self.settings.save(path)
         {
             self.error = Some(format!("Could not save settings: {error:#}"));
             cx.notify();
@@ -274,6 +300,10 @@ impl Workspace {
 
     fn tab(&self) -> Option<&Tab> {
         self.tabs.get(self.active)
+    }
+
+    fn tab_by_id(&mut self, id: EntityId) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|tab| tab.message.entity_id() == id)
     }
 
     fn tree(&self) -> Option<&Worktree> {

@@ -1,12 +1,16 @@
 use std::{
     collections::HashMap,
     ffi::OsStr,
+    io::Read,
     path::{Path, PathBuf},
+    process::Stdio,
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
-use super::{Area, Change, CommitSummary, Repository, command, finish, git_path, text};
+use super::{
+    Area, Change, CommitSummary, Repository, command, finish, git_command, git_path, text,
+};
 
 const COMMIT_SHOW: [&str; 5] =
     ["show", "--diff-merges=first-parent", "--format=", "--no-notes", "--no-show-signature"];
@@ -84,6 +88,28 @@ impl Repository {
             .map(OsStr::new)
             .chain([path.as_os_str()]);
         Ok(text(&self.run(args)?))
+    }
+
+    pub(crate) fn staged_diff(&self, limit: u64) -> Result<Vec<u8>> {
+        let mut git = git_command(self.root())
+            .args(["--no-optional-locks", "diff", "--cached", "--submodule=short"])
+            .args(DIFF_OPTIONS)
+            .arg("--")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("Could not run Git")?;
+        let mut diff = Vec::new();
+        let read = git.stdout.take().unwrap().take(limit + 1).read_to_end(&mut diff);
+        let oversized = diff.len() as u64 > limit;
+        if read.is_err() || oversized {
+            let _ = git.kill();
+        }
+        let status = git.wait()?;
+        read?;
+        ensure!(!oversized, "Staged diff exceeds {limit} bytes. Stage fewer changes and retry.");
+        ensure!(status.success(), "Could not read staged changes: {status}");
+        Ok(diff)
     }
 
     pub fn diff(&self, change: &Change) -> Result<String> {
