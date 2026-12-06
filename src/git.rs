@@ -9,6 +9,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, FixedOffset};
 
+pub mod github;
 mod index;
 mod sync;
 mod watch;
@@ -59,6 +60,14 @@ impl Reference {
         self.target == commit.id
     }
 }
+
+const COMMIT_SHOW: [&str; 5] = [
+    "show",
+    "--diff-merges=first-parent",
+    "--format=",
+    "--no-notes",
+    "--no-show-signature",
+];
 
 const DIFF_OPTIONS: [&str; 8] = [
     "--no-ext-diff",
@@ -450,14 +459,7 @@ impl Repository {
     }
 
     pub fn commit_files(&self, commit: &CommitSummary) -> Result<Vec<ChangedFile>> {
-        let stats = self.numstat([
-            "show",
-            "--diff-merges=first-parent",
-            "--format=",
-            "--no-notes",
-            "--no-show-signature",
-            &commit.id,
-        ])?;
+        let stats = self.numstat(COMMIT_SHOW.into_iter().chain([commit.id()]))?;
         Ok(commit
             .files
             .iter()
@@ -491,18 +493,12 @@ impl Repository {
     }
 
     pub fn commit_diff(&self, commit: &CommitSummary, path: &Path) -> Result<String> {
-        let args = [
-            "show",
-            "--diff-merges=first-parent",
-            "--format=",
-            "--no-notes",
-            "--no-show-signature",
-        ]
-        .into_iter()
-        .chain(DIFF_OPTIONS)
-        .chain([&commit.id, "--"])
-        .map(OsStr::new)
-        .chain([path.as_os_str()]);
+        let args = COMMIT_SHOW
+            .into_iter()
+            .chain(DIFF_OPTIONS)
+            .chain([commit.id(), "--"])
+            .map(OsStr::new)
+            .chain([path.as_os_str()]);
         Ok(text(&self.run(args)?))
     }
 

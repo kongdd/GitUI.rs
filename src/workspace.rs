@@ -1,3 +1,4 @@
+mod github;
 mod preview;
 mod projects;
 mod view;
@@ -14,8 +15,8 @@ use gitui_rs::chrome::{
     ChangeSelection, DiscardConfirmation, FileDirection, repo_name, step_detail_file,
 };
 use gitui_rs::git::{
-    Area, Change, ChangedFile, CommitMode, CommitSummary, LineStats, PendingStats, RefGroup,
-    Reference, Repository, Status, SyncAction, SyncTargets,
+    Change, ChangedFile, CommitMode, CommitSummary, LineStats, PendingStats, RefGroup, Reference,
+    Repository, Status, SyncAction, SyncTargets,
 };
 use gitui_rs::history_graph::HistoryGraph;
 use gitui_rs::patch::Previews;
@@ -50,7 +51,7 @@ struct Tab {
     preview_jobs: HashMap<usize, Task<()>>,
     message: Entity<TextareaState>,
     open_groups: HashSet<&'static str>,
-    split_diffs: HashSet<Area>,
+    split_diff: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -422,6 +423,15 @@ impl Workspace {
         let file = step_detail_file(tree.detail_file, tree.file_count(), direction);
         if !self.busy && file != tree.detail_file {
             self.show_detail_file(file, window, cx);
+        }
+    }
+
+    fn set_diff_layout(&mut self, split: bool, cx: &mut Context<Self>) {
+        let tab = &mut self.tabs[self.active];
+        if tab.split_diff != split {
+            tab.split_diff = split;
+            tab.summary.remeasure();
+            cx.notify();
         }
     }
 

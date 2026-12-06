@@ -128,7 +128,7 @@ impl Workspace {
             preview_jobs: Default::default(),
             message,
             open_groups: HashSet::from(["Branches"]),
-            split_diffs: HashSet::new(),
+            split_diff: false,
         });
         index
     }

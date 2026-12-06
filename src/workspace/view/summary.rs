@@ -1,13 +1,16 @@
 use gitui_rs::{chrome::pinned_file_top, git::ChangeGroup};
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, Canvas, Context, Div, ListAlignment, ListState,
-    Pixels, Stateful, canvas, div, list, point, prelude::*, px,
+    AnyElement, App, AvailableSpace, Bounds, Canvas, Context, Div, FontWeight, ListAlignment,
+    ListState, Pixels, Stateful, canvas, div, list, point, prelude::*, px,
 };
 
-use super::changes::group_height;
 use super::{
-    EXPAND_CONTROL_HEIGHT, Page, Workspace, Worktree, column, commit_header, file_header_height,
-    section,
+    Page, Workspace, Worktree,
+    changes::group_height,
+    chip, column,
+    files::{EXPAND_CONTROL_HEIGHT, file_header_height},
+    history::commit_header,
+    row,
 };
 
 pub(in crate::workspace) struct Summary {
@@ -23,6 +26,20 @@ enum Row {
     Group(ChangeGroup),
     Expand,
     File(usize),
+}
+
+fn section(title: &'static str, count: usize) -> Div {
+    row()
+        .h(px(30.))
+        .px_5()
+        .gap_2()
+        .child(
+            div()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(chip(count.to_string()))
 }
 
 impl Row {
@@ -116,6 +133,17 @@ impl Summary {
         self.state.remeasure();
     }
 
+    fn max_group_line_count(&self) -> Option<usize> {
+        self.sticky_rows
+            .iter()
+            .filter_map(|&row| match &self.rows[row] {
+                Row::Group(group) => group.lines,
+                _ => None,
+            })
+            .map(|lines| lines.deletions.max(lines.additions))
+            .max()
+    }
+
     pub(in crate::workspace) fn remeasure_file(&self, index: usize) {
         let row = self.file_rows[index];
         self.state.remeasure_items(row..row + 1);
@@ -126,6 +154,7 @@ impl Workspace {
     pub(super) fn summary(&self, compact: bool, cx: &Context<Self>) -> Div {
         let tab = &self.tabs[self.active];
         let summary = &tab.summary;
+        let max_lines = summary.max_group_line_count();
         let workspace = cx.weak_entity();
         let pinned = sticky_layer(move |bounds, cx| {
             workspace
@@ -151,7 +180,7 @@ impl Workspace {
             .child(pinned)
             .children(summary.sticky_rows.iter().enumerate().map(|(index, &row)| {
                 let control = match &summary.rows[row] {
-                    Row::Group(group) => self.change_header(group, row, compact, cx),
+                    Row::Group(group) => self.change_header(group, row, compact, max_lines, cx),
                     _ => self.expand_control(&tab.tree, cx),
                 };
                 sticky_row(

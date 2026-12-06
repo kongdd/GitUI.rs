@@ -1,7 +1,7 @@
 use gitui_rs::git::{Area, ChangeGroup, CommitMode, CommitState, IndexAction};
 use gpui::{
     Anchor, Context, Div, FontWeight, Role, SharedString, Stateful, div, prelude::*, px, relative,
-    rgb, svg,
+    rgb,
 };
 use gpui_component::{
     Disableable, Sizable,
@@ -12,8 +12,8 @@ use gpui_component::{
 };
 
 use super::{
-    ChangeSelection, MUTED, PAPER, Page, SELECTED, UNTRACKED, Update, Workspace, Worktree,
-    change_stats, column, disclosure, row,
+    BORDER, ChangeSelection, MUTED, PAPER, Page, Update, Workspace, Worktree, change_stats, column,
+    disclosure, line_count_chips, row,
 };
 
 pub(super) fn group_height(area: Area, compact: bool) -> f32 {
@@ -25,8 +25,6 @@ pub(super) fn group_height(area: Area, compact: bool) -> f32 {
 }
 
 const ACTION_RADIUS: f32 = 1.5;
-const UNIFIED_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="4" rx="1"/><rect x="2" y="9" width="12" height="4" rx="1"/></svg>"#;
-const SPLIT_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="12" rx="1"/><rect x="9" y="2" width="5" height="12" rx="1"/></svg>"#;
 const COMMIT_OPTIONS: [(CommitMode, &str); 3] = [
     (CommitMode::Amend, "Amend Previous Commit (--amend)"),
     (
@@ -45,27 +43,26 @@ impl Workspace {
         group: &ChangeGroup,
         index: usize,
         compact: bool,
+        max_lines: Option<usize>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let area = group.area;
         let compact = compact && area != Area::Conflicted;
-        let expanded = self.tabs[self.active]
-            .tree
-            .previews
-            .all_expanded_in(&group.indices);
-        let stats = change_stats(group.indices.len(), group.lines, "")
-            .flex_shrink_0()
-            .text_size(px(12.))
-            .text_color(rgb(MUTED));
-        let modes = (area != Area::Conflicted).then(|| self.diff_modes(area, cx));
+        let tree = &self.tabs[self.active].tree;
+        let expanded = tree.previews.all_expanded_in(&group.indices);
+        let stats = group_stats(group, tree.catalog.pending_stats.total.files, max_lines);
         let actions = self
             .change_actions(ChangeSelection::Group(area), cx)
             .map(|actions| actions.block_mouse_except_scroll());
-        let top = row()
-            .gap_2()
-            .child(disclosure(expanded, 0x94999c))
-            .children(modes)
-            .child(div().flex_1().min_w_0().truncate().child(area.title()));
+        let top = row().gap_2().child(disclosure(expanded, 0x94999c)).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(12.))
+                .font_weight(FontWeight::BOLD)
+                .truncate()
+                .child(area.title()),
+        );
         column()
             .id(("change-group", index))
             .role(Role::Group)
@@ -76,11 +73,7 @@ impl Workspace {
             .h(px(group_height(area, compact)))
             .px_1()
             .justify_center()
-            .bg(rgb(if area == Area::Untracked {
-                UNTRACKED
-            } else {
-                PAPER
-            }))
+            .bg(rgb(PAPER))
             .block_mouse_except_scroll()
             .child(if compact {
                 column()
@@ -90,50 +83,6 @@ impl Workspace {
             } else {
                 top.h_full().child(stats).children(actions)
             })
-    }
-
-    fn diff_modes(&self, area: Area, cx: &Context<Self>) -> Div {
-        let split = self.tabs[self.active].split_diffs.contains(&area);
-        row()
-            .block_mouse_except_scroll()
-            .flex_shrink_0()
-            .gap_0p5()
-            .children(
-                [
-                    (false, "Unified diff", UNIFIED_ICON),
-                    (true, "Side-by-side diff", SPLIT_ICON),
-                ]
-                .map(|(layout, label, icon)| {
-                    let active = layout == split;
-                    Button::new(label)
-                        .ghost()
-                        .xsmall()
-                        .size(px(23.))
-                        .p_0()
-                        .rounded(px(3.))
-                        .when(active, |button| button.bg(rgb(SELECTED)))
-                        .accessibility_label(label)
-                        .tooltip(label)
-                        .child(
-                            svg()
-                                .data(icon.as_bytes())
-                                .size(px(14.))
-                                .text_color(rgb(if active { 0x1875b6 } else { MUTED })),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let tab = &mut this.tabs[this.active];
-                            let changed = if layout {
-                                tab.split_diffs.insert(area)
-                            } else {
-                                tab.split_diffs.remove(&area)
-                            };
-                            if changed {
-                                tab.summary.remeasure();
-                                cx.notify();
-                            }
-                        }))
-                }),
-            )
     }
 
     pub(super) fn change_actions(
@@ -210,7 +159,11 @@ impl Workspace {
                     .appearance(false)
                     .bordered(false)
                     .small()
+                    .text_size(px(13.))
                     .w_full()
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .rounded(px(3.))
                     .px_0()
                     .disabled(self.busy),
             )
@@ -278,6 +231,34 @@ fn commit_menu(allows: impl Fn(CommitMode) -> bool, cx: &Context<Workspace>) -> 
                 ));
             }
             menu
+        })
+}
+
+fn group_stats(group: &ChangeGroup, total_files: usize, max_lines: Option<usize>) -> Div {
+    let digits = |count: usize| count.max(1).ilog10() + 1;
+    let files = group.indices.len();
+    let (removed, added) = group.lines.map(line_count_chips).unzip();
+    row()
+        .flex_shrink_0()
+        .gap_2()
+        .text_size(px(12.))
+        .text_color(rgb(MUTED))
+        .child(
+            row()
+                .gap_1()
+                .child(
+                    div()
+                        .w(px(8. * digits(total_files) as f32))
+                        .text_right()
+                        .child(files.to_string()),
+                )
+                .child(div().w(px(24.)).child("files")),
+        )
+        .when_some(max_lines, |stats, count| {
+            let characters = (digits(count) + 1).max(4);
+            let width = px(8. + 7. * characters as f32);
+            let slot = |chip: Option<Div>| div().w(width).children(chip.map(|chip| chip.w_full()));
+            stats.child(row().gap_1().child(slot(removed)).child(slot(added)))
         })
 }
 

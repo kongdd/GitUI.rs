@@ -1,0 +1,176 @@
+use std::{
+    env,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use url::Url;
+
+use super::{Repository, finish, git_command, text};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum GitHubTarget {
+    Open(String),
+    Publish,
+    Unavailable,
+}
+
+#[derive(Clone, Copy)]
+pub enum Visibility {
+    Private,
+    Public,
+}
+
+#[derive(Clone)]
+pub struct GitHub {
+    gh: PathBuf,
+    owner: String,
+}
+
+impl Repository {
+    pub fn github_target(&self) -> Result<GitHubTarget> {
+        let remotes = text(&self.run(["remote"])?);
+        if remotes.is_empty() {
+            return Ok(GitHubTarget::Publish);
+        }
+        let ordered = remotes
+            .lines()
+            .filter(|&name| name == "origin")
+            .chain(remotes.lines().filter(|&name| name != "origin"));
+        for name in ordered {
+            let urls = text(&self.run(["remote", "get-url", "--all", "--", name])?);
+            if let Some(url) = urls.lines().find_map(github_url) {
+                return Ok(GitHubTarget::Open(url));
+            }
+        }
+        Ok(GitHubTarget::Unavailable)
+    }
+}
+
+impl GitHub {
+    pub fn discover() -> Result<Self> {
+        // Finder-launched apps do not inherit the shell's Homebrew PATH.
+        let gh = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+            .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("gh"))
+            .find(|path| {
+                path.metadata()
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            })
+            .context("Install GitHub CLI (gh), then run `gh auth login` in Terminal.")?;
+        Self::authenticate(gh)
+    }
+
+    pub fn authenticate(gh: PathBuf) -> Result<Self> {
+        let owner = gh_output(&gh, ["api", "user", "--jq", ".login"])
+            .context("Could not authenticate with GitHub. Run `gh auth login --hostname github.com` in Terminal.")?;
+        ensure!(valid_name(&owner), "Invalid GitHub account name.");
+        Ok(Self { gh, owner })
+    }
+
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+
+    pub fn publish(&self, repo: &Repository, name: &str, visibility: Visibility) -> Result<String> {
+        ensure!(valid_name(name), "Invalid GitHub repository name.");
+        ensure!(
+            repo.github_target()? == GitHubTarget::Publish,
+            "A remote is already configured. No repository was created."
+        );
+        let branch = text(&repo.run(["branch", "--show-current"])?);
+        let branch = branch.trim_end();
+        let has_head = repo.has_head()?;
+        ensure!(!branch.is_empty(), "Check out a branch before publishing.");
+
+        let slug = format!("{}/{name}", self.owner);
+        let visibility = match visibility {
+            Visibility::Private => "--private",
+            Visibility::Public => "--public",
+        };
+        gh_output(&self.gh, ["repo", "create", &slug, visibility])
+            .context("Could not create the GitHub repository")?;
+
+        let url = format!("https://github.com/{slug}");
+        repo.run(["remote", "add", "origin", &format!("{url}.git")])
+            .with_context(|| format!("Created {url}, but could not add origin"))?;
+        if has_head {
+            self.push(repo, branch)
+                .with_context(|| format!("Created {url}, but could not push {branch}"))?;
+        }
+        Ok(url)
+    }
+
+    fn push(&self, repo: &Repository, branch: &str) -> Result<()> {
+        let branch = format!("refs/heads/{branch}");
+        let output = git_command(repo.root())
+            .env("GITUI_GH", &self.gh)
+            .env("GH_PROMPT_DISABLED", "1")
+            .args([
+                "-c",
+                "credential.https://github.com.helper=",
+                "-c",
+                r#"credential.https://github.com.helper=!"$GITUI_GH" auth git-credential"#,
+                "push",
+                "--no-mirror",
+                "--no-follow-tags",
+                "--recurse-submodules=no",
+                "--set-upstream",
+                "--",
+                "origin",
+                &format!("{branch}:{branch}"),
+            ])
+            .output()
+            .context("Could not run Git push")?;
+        finish(output, false)?;
+        Ok(())
+    }
+}
+
+fn gh_output<const N: usize>(gh: &Path, args: [&str; N]) -> Result<String> {
+    let output = Command::new(gh)
+        .args(args)
+        .env("GH_HOST", "github.com")
+        .env("GH_PROMPT_DISABLED", "1")
+        .env_remove("GH_DEBUG")
+        .stdin(Stdio::null())
+        .output()
+        .context("Could not run GitHub CLI")?;
+    if !output.status.success() {
+        let detail = text(&output.stderr);
+        bail!(
+            "GitHub CLI exited with {}: {}",
+            output.status,
+            detail.trim()
+        );
+    }
+    Ok(text(&output.stdout).trim().to_owned())
+}
+
+pub fn valid_name(name: &str) -> bool {
+    (1..=100).contains(&name.len())
+        && !matches!(name, "." | "..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+fn github_url(remote: &str) -> Option<String> {
+    let url = if remote.contains("://") {
+        Url::parse(remote).ok()?
+    } else {
+        let (host, path) = remote.split_once(':')?;
+        Url::parse(&format!("ssh://{host}/{path}")).ok()?
+    };
+    match (url.scheme(), url.host_str()?) {
+        ("http" | "https" | "ssh" | "git", host) if host.eq_ignore_ascii_case("github.com") => {}
+        ("ssh", host) if host.eq_ignore_ascii_case("ssh.github.com") => {}
+        _ => return None,
+    }
+    let (owner, name) = url.path().trim_matches('/').split_once('/')?;
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    (valid_name(owner) && valid_name(name)).then(|| format!("https://github.com/{owner}/{name}"))
+}
