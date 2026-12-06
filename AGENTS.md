@@ -6,6 +6,7 @@
 - 检查代码修改影响时，使用 `codebase-memory-mcp` 分析调用关系和影响范围
 - 右键菜单按当前位置和选中项显示。每个命令都应有明确用途；测试同时覆盖应显示和应隐藏的场景。
 - 测试放到tests文件夹
-- 功能改完并通过测试后，运行 `./scripts/deploy-app.sh` 签名安装并重启应用。
+- 功能改完并通过测试后，运行 `SIGN_IDENTITY=C55E3DD5B11F4C85BC2EB19BE408E19E69F2E90C ./scripts/deploy-app.sh` 签名安装并重启应用。
+- 该指纹对应已确认的长期签名证书 `Mac Helper Local Signing`，无需重复询问。若证书不可用，先询问，不要擅自换签。
 - 签名安装使用 `./scripts/build-app.sh`；后台签名遇到钥匙串交互错误时，在 macOS Terminal 执行并授权，不要改用临时签名覆盖正式版。
 - local -> nas, nas -> local, 以及local -> local, nas -> local，都需要支持
