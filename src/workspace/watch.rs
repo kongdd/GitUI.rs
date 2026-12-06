@@ -64,9 +64,7 @@ async fn reload(
     let load_history = matches!(scope, RefreshScope::Repository);
     loop {
         let before = this.read_with(cx, |this, _| {
-            this.tree()
-                .filter(|_| !this.busy)
-                .map(|tree| tree.catalog.clone())
+            this.tree().filter(|_| !this.busy).map(|tree| tree.catalog.clone())
         })?;
         if let Some(before) = before {
             let catalog = executor
@@ -109,7 +107,7 @@ async fn reload(
 impl Catalog {
     fn refresh(&self, repo: &Repository, load_history: bool) -> Result<Self> {
         if load_history {
-            Self::load(repo)
+            Self::load(repo, self.filter.clone())
         } else {
             Ok(self.with_status(repo.status()?))
         }
@@ -146,15 +144,11 @@ impl Tab {
         self.preview_jobs
             .retain(|&index, _| rows.get(index) == Some(&Some(index)) && !dirty(index));
         if rows.len() != before.status.changes.len()
-            || rows
-                .iter()
-                .enumerate()
-                .any(|(index, &old)| old != Some(index))
+            || rows.iter().enumerate().any(|(index, &old)| old != Some(index))
         {
             tree.previews.remap(&rows);
-            tree.detail_file = tree
-                .detail_file
-                .and_then(|old| rows.iter().position(|&row| row == Some(old)));
+            tree.detail_file =
+                tree.detail_file.and_then(|old| rows.iter().position(|&row| row == Some(old)));
             self.summary = Summary::new(tree);
         }
         tree.previews.invalidate(dirty) || self.preview_jobs.len() != jobs
@@ -177,6 +171,7 @@ impl Tab {
             tree.previews = Default::default();
             tree.detail_file = None;
             self.preview_jobs.clear();
+            self.commit_stats_job.take();
         }
         tree.page = page;
         self.summary = Summary::new(tree);

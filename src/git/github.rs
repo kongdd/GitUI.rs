@@ -141,11 +141,7 @@ fn gh_output<const N: usize>(gh: &Path, args: [&str; N]) -> Result<String> {
         .context("Could not run GitHub CLI")?;
     if !output.status.success() {
         let detail = text(&output.stderr);
-        bail!(
-            "GitHub CLI exited with {}: {}",
-            output.status,
-            detail.trim()
-        );
+        bail!("GitHub CLI exited with {}: {}", output.status, detail.trim());
     }
     Ok(text(&output.stdout).trim().to_owned())
 }
@@ -153,9 +149,7 @@ fn gh_output<const N: usize>(gh: &Path, args: [&str; N]) -> Result<String> {
 pub fn valid_name(name: &str) -> bool {
     (1..=100).contains(&name.len())
         && !matches!(name, "." | "..")
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
 fn github_url(remote: &str) -> Option<String> {

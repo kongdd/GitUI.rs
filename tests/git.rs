@@ -8,16 +8,8 @@ use gitui_rs::history_graph::HistoryGraph;
 use tempfile::{TempDir, tempdir};
 
 fn git(path: &Path, args: &[&str]) -> Vec<u8> {
-    let output = Command::new("git")
-        .current_dir(path)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let output = Command::new("git").current_dir(path).args(args).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     output.stdout
 }
 
@@ -54,17 +46,8 @@ fn stages_and_unstages_literal_paths_before_the_first_commit() {
     let pending = status.pending_stats();
     assert_eq!(pending.title(), "1 unstaged file");
     assert_eq!(pending.staged, ChangeStats::default());
-    let stats = Some(LineStats {
-        additions: 1,
-        deletions: 0,
-    });
-    assert_eq!(
-        pending.unstaged,
-        ChangeStats {
-            files: 1,
-            lines: stats
-        }
-    );
+    let stats = Some(LineStats { additions: 1, deletions: 0 });
+    assert_eq!(pending.unstaged, ChangeStats { files: 1, lines: stats });
 
     let untracked = find(&repo, name, Area::Untracked);
     assert_eq!(untracked.file.stats, stats);
@@ -79,24 +62,12 @@ fn stages_and_unstages_literal_paths_before_the_first_commit() {
     assert_eq!(status.commit_state(), CommitState::Ready(1));
     let pending = status.pending_stats();
     assert_eq!(pending.title(), "1 staged file");
-    assert_eq!(
-        pending.staged,
-        ChangeStats {
-            files: 1,
-            lines: stats
-        }
-    );
+    assert_eq!(pending.staged, ChangeStats { files: 1, lines: stats });
     assert_eq!(pending.unstaged, ChangeStats::default());
     assert!(status.has_changes());
     repo.change_index(&staged).unwrap();
-    assert_eq!(
-        find(&repo, name, Area::Untracked).action(),
-        Some(IndexAction::Stage)
-    );
-    assert_eq!(
-        fs::read_to_string(dir.path().join(name)).unwrap(),
-        "first\n"
-    );
+    assert_eq!(find(&repo, name, Area::Untracked).action(), Some(IndexAction::Stage));
+    assert_eq!(fs::read_to_string(dir.path().join(name)).unwrap(), "first\n");
 }
 
 #[test]
@@ -137,8 +108,7 @@ fn amends_with_the_previous_full_message_and_bypasses_hooks_only_on_request() {
     fs::write(&file, "first\n").unwrap();
     git(root, &["add", "note.txt"]);
     assert!(repo.commit(original).is_err());
-    repo.commit_with_mode(CommitMode::NoVerify, original)
-        .unwrap();
+    repo.commit_with_mode(CommitMode::NoVerify, original).unwrap();
     let head = git(root, &["rev-parse", "HEAD"]);
 
     fs::write(&file, "amended\n").unwrap();
@@ -146,20 +116,15 @@ fn amends_with_the_previous_full_message_and_bypasses_hooks_only_on_request() {
     fs::write(&file, "unstaged\n").unwrap();
     assert!(repo.commit_with_mode(CommitMode::Amend, "").is_err());
     assert_eq!(git(root, &["rev-parse", "HEAD"]), head);
-    repo.commit_with_mode(CommitMode::AmendNoVerify, " \n")
-        .unwrap();
+    repo.commit_with_mode(CommitMode::AmendNoVerify, " \n").unwrap();
     assert_ne!(git(root, &["rev-parse", "HEAD"]), head);
     assert_eq!(git(root, &["rev-list", "--count", "HEAD"]), b"1\n");
-    assert_eq!(
-        git(root, &["log", "-1", "--format=%B"]),
-        b"Subject\n\nKeep the body.\n\n"
-    );
+    assert_eq!(git(root, &["log", "-1", "--format=%B"]), b"Subject\n\nKeep the body.\n\n");
     assert_eq!(git(root, &["show", "HEAD:note.txt"]), b"amended\n");
     assert_eq!(fs::read(&file).unwrap(), b"unstaged\n");
 
     fs::remove_file(hook).unwrap();
-    repo.commit_with_mode(CommitMode::Amend, "New subject")
-        .unwrap();
+    repo.commit_with_mode(CommitMode::Amend, "New subject").unwrap();
     assert_eq!(git(root, &["rev-list", "--count", "HEAD"]), b"1\n");
     assert_eq!(git(root, &["log", "-1", "--format=%B"]), b"New subject\n\n");
 }
@@ -177,10 +142,7 @@ fn counts_untracked_text_and_empty_files_but_not_binary_files() {
     let status = repo.status().unwrap();
     assert_eq!(status.changes.len(), 3);
     assert_eq!(status.commit_state(), CommitState::Empty);
-    let text_stats = Some(LineStats {
-        additions: 2,
-        deletions: 0,
-    });
+    let text_stats = Some(LineStats { additions: 2, deletions: 0 });
     for change in &status.changes {
         assert!(change.area == Area::Untracked);
         assert_eq!(
@@ -193,13 +155,7 @@ fn counts_untracked_text_and_empty_files_but_not_binary_files() {
             }
         );
     }
-    assert_eq!(
-        status.pending_stats().unstaged,
-        ChangeStats {
-            files: 3,
-            lines: text_stats
-        }
-    );
+    assert_eq!(status.pending_stats().unstaged, ChangeStats { files: 3, lines: text_stats });
 }
 
 #[test]
@@ -216,28 +172,13 @@ fn stages_and_unstages_a_batch_without_touching_unselected_paths() {
     fs::write(dir.path().join(names[1]), "unstaged edit\n").unwrap();
     let status = repo.status().unwrap();
     assert_eq!(status.commit_state(), CommitState::Ready(5));
-    assert_eq!(
-        status.pending_stats().title(),
-        "5 staged files, 2 unstaged files"
-    );
+    assert_eq!(status.pending_stats().title(), "5 staged files, 2 unstaged files");
     let staged = names.map(|name| find(&repo, name, Area::Staged));
     let unselected = find(&repo, "unselected.txt", Area::Untracked);
-    assert!(
-        repo.change_index_batch(&[staged[0].clone(), unselected])
-            .is_err()
-    );
+    assert!(repo.change_index_batch(&[staged[0].clone(), unselected]).is_err());
     repo.change_index_batch(&staged).unwrap();
-    assert!(
-        repo.status()
-            .unwrap()
-            .changes
-            .iter()
-            .all(|change| change.area == Area::Untracked)
-    );
-    assert_eq!(
-        fs::read_to_string(dir.path().join(names[0])).unwrap(),
-        "contents\n"
-    );
+    assert!(repo.status().unwrap().changes.iter().all(|change| change.area == Area::Untracked));
+    assert_eq!(fs::read_to_string(dir.path().join(names[0])).unwrap(), "contents\n");
 }
 
 #[test]
@@ -252,8 +193,7 @@ fn discards_only_selected_unstaged_tracked_changes() {
     let repo = Repository::open(root).unwrap();
     repo.commit("Initial commit").unwrap();
     fs::write(root.join(file), "staged\n").unwrap();
-    repo.change_index(&find(&repo, file, Area::Working))
-        .unwrap();
+    repo.change_index(&find(&repo, file, Area::Working)).unwrap();
     fs::write(root.join(file), "unstaged\n").unwrap();
     fs::write(root.join("untouched.txt"), "keep this edit\n").unwrap();
     fs::remove_file(root.join("deleted.txt")).unwrap();
@@ -273,23 +213,10 @@ fn discards_only_selected_unstaged_tracked_changes() {
     let deleted = find(&repo, "deleted.txt", Area::Working);
     repo.discard_changes(&[working.clone(), deleted]).unwrap();
     assert_eq!(fs::read_to_string(root.join(file)).unwrap(), "staged\n");
-    assert_eq!(
-        fs::read_to_string(root.join("deleted.txt")).unwrap(),
-        "original\n"
-    );
-    assert!(
-        repo.diff(&find(&repo, file, Area::Staged))
-            .unwrap()
-            .contains("+staged")
-    );
-    assert_eq!(
-        fs::read_to_string(root.join("untouched.txt")).unwrap(),
-        "keep this edit\n"
-    );
-    assert_eq!(
-        fs::read_to_string(root.join("replaced/keep.txt")).unwrap(),
-        "keep this file\n"
-    );
+    assert_eq!(fs::read_to_string(root.join("deleted.txt")).unwrap(), "original\n");
+    assert!(repo.diff(&find(&repo, file, Area::Staged)).unwrap().contains("+staged"));
+    assert_eq!(fs::read_to_string(root.join("untouched.txt")).unwrap(), "keep this edit\n");
+    assert_eq!(fs::read_to_string(root.join("replaced/keep.txt")).unwrap(), "keep this file\n");
     assert!(repo.discard_changes(&[working]).is_err());
 }
 
@@ -299,8 +226,7 @@ fn separates_index_and_worktree_and_commits_only_staged_changes() {
     let path = dir.path().join("note.txt");
     fs::write(&path, "original\n").unwrap();
     let repo = Repository::open(dir.path()).unwrap();
-    repo.change_index(&find(&repo, "note.txt", Area::Untracked))
-        .unwrap();
+    repo.change_index(&find(&repo, "note.txt", Area::Untracked)).unwrap();
     repo.commit("Initial commit").unwrap();
     let status = repo.status().unwrap();
     assert!(!status.has_changes());
@@ -310,16 +236,12 @@ fn separates_index_and_worktree_and_commits_only_staged_changes() {
 
     fs::write(&path, "staged\n").unwrap();
     assert!(repo.status().unwrap().has_changes());
-    repo.change_index(&find(&repo, "note.txt", Area::Working))
-        .unwrap();
+    repo.change_index(&find(&repo, "note.txt", Area::Working)).unwrap();
     fs::write(&path, "working\n").unwrap();
 
     let staged = find(&repo, "note.txt", Area::Staged);
     let working = find(&repo, "note.txt", Area::Working);
-    let replacement = Some(LineStats {
-        additions: 1,
-        deletions: 1,
-    });
+    let replacement = Some(LineStats { additions: 1, deletions: 1 });
     assert_eq!(staged.file.stats, replacement);
     assert_eq!(working.file.stats, replacement);
     let untracked = dir.path().join("new.txt");
@@ -333,44 +255,19 @@ fn separates_index_and_worktree_and_commits_only_staged_changes() {
             .collect::<Vec<_>>(),
         [
             (Area::Working, 1, replacement),
-            (
-                Area::Untracked,
-                1,
-                Some(LineStats {
-                    additions: 2,
-                    deletions: 0
-                })
-            ),
+            (Area::Untracked, 1, Some(LineStats { additions: 2, deletions: 0 })),
             (Area::Staged, 1, replacement),
         ]
     );
     let stats = status.pending_stats();
-    assert_eq!(
-        stats.staged,
-        ChangeStats {
-            files: 1,
-            lines: replacement
-        }
-    );
+    assert_eq!(stats.staged, ChangeStats { files: 1, lines: replacement });
     assert_eq!(
         stats.unstaged,
-        ChangeStats {
-            files: 2,
-            lines: Some(LineStats {
-                additions: 3,
-                deletions: 1
-            }),
-        }
+        ChangeStats { files: 2, lines: Some(LineStats { additions: 3, deletions: 1 }) }
     );
     assert_eq!(
         stats.total,
-        ChangeStats {
-            files: 2,
-            lines: Some(LineStats {
-                additions: 4,
-                deletions: 2
-            }),
-        }
+        ChangeStats { files: 2, lines: Some(LineStats { additions: 4, deletions: 2 }) }
     );
     fs::remove_file(untracked).unwrap();
     assert!(repo.diff(&staged).unwrap().contains("-original\n+staged"));
@@ -379,18 +276,13 @@ fn separates_index_and_worktree_and_commits_only_staged_changes() {
     repo.change_index(&staged).unwrap();
     assert_eq!(repo.status().unwrap().changes.len(), 1);
     assert_eq!(fs::read_to_string(&path).unwrap(), "working\n");
-    repo.change_index(&find(&repo, "note.txt", Area::Working))
-        .unwrap();
+    repo.change_index(&find(&repo, "note.txt", Area::Working)).unwrap();
     fs::write(&path, "another edit\n").unwrap();
     repo.commit("Follow-up").unwrap();
 
     let changes = repo.status().unwrap().changes;
     assert_eq!(changes.len(), 1);
-    assert!(
-        repo.diff(&changes[0])
-            .unwrap()
-            .contains("-working\n+another edit")
-    );
+    assert!(repo.diff(&changes[0]).unwrap().contains("-working\n+another edit"));
 }
 
 #[test]
@@ -408,11 +300,7 @@ fn conflicts_are_reported_without_exposing_index_actions() {
     fs::write(&path, "main\n").unwrap();
     git(root, &["commit", "-am", "main"]);
 
-    let result = Command::new("git")
-        .current_dir(root)
-        .args(["merge", "side"])
-        .output()
-        .unwrap();
+    let result = Command::new("git").current_dir(root).args(["merge", "side"]).output().unwrap();
     assert!(!result.status.success());
 
     let repo = Repository::open(root).unwrap();
@@ -442,11 +330,14 @@ fn browses_recent_commits_and_file_diffs_in_a_clean_repository() {
     repo.commit("Initial commit").unwrap();
     fs::write(dir.path().join(path), "two\n").unwrap();
     git(dir.path(), &["add", "--", "a file.txt"]);
-    repo.commit("Update the file").unwrap();
+    let body = "更新内容：\n- Replace the first line.\n\n    two";
+    repo.commit(&format!("Update the file\n\n{body}")).unwrap();
 
     let commits = repo.recent_commits().unwrap();
     assert_eq!(commits.len(), 2);
     assert_eq!(commits[0].subject, "Update the file");
+    assert_eq!(commits[0].body, body);
+    assert!(commits[1].body.is_empty());
     assert_eq!(commits[0].author, "GitUI Test");
     assert_eq!(commits[0].author_email, "test@example.com");
     assert_eq!(commits[0].parents, [commits[1].id()]);
@@ -460,11 +351,7 @@ fn browses_recent_commits_and_file_diffs_in_a_clean_repository() {
     assert_eq!(graph.rows[2].incoming, [0]);
     assert!(graph.rows[2].outgoing.is_empty());
     assert_eq!(HistoryGraph::new(&commits[..1], head).rows[1].outgoing, [0]);
-    assert!(
-        HistoryGraph::new(&commits[..1], Some(commits[1].id())).rows[0]
-            .outgoing
-            .is_empty()
-    );
+    assert!(HistoryGraph::new(&commits[..1], Some(commits[1].id())).rows[0].outgoing.is_empty());
     assert_eq!(commits[0].tree_id.len(), commits[0].id().len());
     let locations = repo.locations().unwrap();
     let branch = &locations[0].refs[0];
@@ -475,24 +362,10 @@ fn browses_recent_commits_and_file_diffs_in_a_clean_repository() {
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].path, path);
     assert_eq!(files[0].code, 'M');
-    assert_eq!(
-        files[0].stats,
-        Some(LineStats {
-            additions: 1,
-            deletions: 1
-        })
-    );
-    assert!(
-        repo.commit_diff(&commits[0], path)
-            .unwrap()
-            .contains("-one\n+two")
-    );
+    assert_eq!(files[0].stats, Some(LineStats { additions: 1, deletions: 1 }));
+    assert!(repo.commit_diff(&commits[0], path).unwrap().contains("-one\n+two"));
     assert_eq!(commits[1].files[0].path, path);
-    assert!(
-        repo.commit_diff(&commits[1], path)
-            .unwrap()
-            .contains("+one")
-    );
+    assert!(repo.commit_diff(&commits[1], path).unwrap().contains("+one"));
     assert!(repo.status().unwrap().changes.is_empty());
 }
 
@@ -512,10 +385,7 @@ fn history_graph_joins_branches_only_at_their_common_parent() {
     assert_eq!(commits.last().unwrap().subject, "Root");
     let graph = HistoryGraph::new(&commits, Some(commits[0].id()));
     let row = |subject| {
-        let index = commits
-            .iter()
-            .position(|commit| commit.subject == subject)
-            .unwrap();
+        let index = commits.iter().position(|commit| commit.subject == subject).unwrap();
         &graph.rows[index + 1]
     };
     assert_eq!(graph.lanes, 2);
@@ -569,19 +439,9 @@ fn history_retains_empty_commits_and_counts_deleted_text_and_binary_files() {
     git(root, &["branch", "before-delete"]);
     git(root, &["rm", "--", name, "binary"]);
     git(root, &["commit", "-m", "Delete files"]);
-    git(
-        root,
-        &["commit", "--allow-empty", "--allow-empty-message", "-m", ""],
-    );
+    git(root, &["commit", "--allow-empty", "--allow-empty-message", "-m", ""]);
     git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    git(
-        root,
-        &[
-            "symbolic-ref",
-            "refs/remotes/origin/HEAD",
-            "refs/remotes/origin/main",
-        ],
-    );
+    git(root, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
 
     let repo = Repository::open(root).unwrap();
     let commits = repo.recent_commits().unwrap();
@@ -591,13 +451,7 @@ fn history_retains_empty_commits_and_counts_deleted_text_and_binary_files() {
     assert_eq!(files.len(), 2);
     assert!(files.iter().all(|file| file.code == 'D'));
     assert_eq!(files[0].path, Path::new(name));
-    assert_eq!(
-        files[0].stats,
-        Some(LineStats {
-            additions: 0,
-            deletions: 2
-        })
-    );
+    assert_eq!(files[0].stats, Some(LineStats { additions: 0, deletions: 2 }));
     assert_eq!(files[1].path, Path::new("binary"));
     assert_eq!(files[1].stats, None);
     let locations = repo.locations().unwrap();
@@ -611,35 +465,20 @@ fn history_retains_empty_commits_and_counts_deleted_text_and_binary_files() {
 fn reads_commit_author_from_current_repository_configuration() {
     let dir = init();
     let repo = Repository::open(dir.path()).unwrap();
-    assert_eq!(
-        repo.author_identity().unwrap(),
-        "GitUI Test <test@example.com>"
-    );
+    assert_eq!(repo.author_identity().unwrap(), "GitUI Test <test@example.com>");
     git(dir.path(), &["config", "author.name", "Personal Author"]);
-    git(
-        dir.path(),
-        &["config", "author.email", "author@example.com"],
-    );
-    assert_eq!(
-        repo.author_identity().unwrap(),
-        "Personal Author <author@example.com>"
-    );
+    git(dir.path(), &["config", "author.email", "author@example.com"]);
+    assert_eq!(repo.author_identity().unwrap(), "Personal Author <author@example.com>");
     git(dir.path(), &["config", "--unset", "author.name"]);
     git(dir.path(), &["config", "--unset", "author.email"]);
-    assert_eq!(
-        repo.author_identity().unwrap(),
-        "GitUI Test <test@example.com>"
-    );
+    assert_eq!(repo.author_identity().unwrap(), "GitUI Test <test@example.com>");
 }
 
 fn repository_with_remote() -> (TempDir, TempDir) {
     let local = init();
     let remote = tempdir().unwrap();
     git(remote.path(), &["init", "--bare", "-b", "main"]);
-    git(
-        local.path(),
-        &["remote", "add", "origin", remote.path().to_str().unwrap()],
-    );
+    git(local.path(), &["remote", "add", "origin", remote.path().to_str().unwrap()]);
     git(local.path(), &["commit", "--allow-empty", "-m", "Initial"]);
     git(local.path(), &["push", "-u", "origin", "main"]);
     (local, remote)
@@ -647,15 +486,9 @@ fn repository_with_remote() -> (TempDir, TempDir) {
 
 fn tracking_clone(remote: &Path) -> TempDir {
     let clone = init();
-    git(
-        clone.path(),
-        &["remote", "add", "origin", remote.to_str().unwrap()],
-    );
+    git(clone.path(), &["remote", "add", "origin", remote.to_str().unwrap()]);
     git(clone.path(), &["fetch", "origin"]);
-    git(
-        clone.path(),
-        &["switch", "-c", "topic", "--track", "origin/main"],
-    );
+    git(clone.path(), &["switch", "-c", "topic", "--track", "origin/main"]);
     clone
 }
 
@@ -665,20 +498,12 @@ fn fetches_pulls_and_pushes_only_the_tracked_branch() {
     let target = tracking_clone(remote.path());
     let repo = Repository::open(target.path()).unwrap();
     let tracking = repo.sync_targets().unwrap();
-    for action in [
-        SyncAction::Fetch,
-        SyncAction::Pull,
-        SyncAction::Push,
-        SyncAction::CheckPush,
-    ] {
+    for action in [SyncAction::Fetch, SyncAction::Pull, SyncAction::Push, SyncAction::CheckPush] {
         assert!(tracking.allows(action));
     }
     assert_eq!(tracking.upstream_label().as_deref(), Some("origin/main"));
 
-    git(
-        source.path(),
-        &["commit", "--allow-empty", "-m", "Remote update"],
-    );
+    git(source.path(), &["commit", "--allow-empty", "-m", "Remote update"]);
     git(source.path(), &["push", "origin", "main"]);
     repo.sync(SyncAction::Fetch, &tracking).unwrap();
     assert_eq!(repo.recent_commits().unwrap()[0].subject, "Initial");
@@ -686,36 +511,15 @@ fn fetches_pulls_and_pushes_only_the_tracked_branch() {
     repo.sync(SyncAction::Pull, &tracking).unwrap();
     assert_eq!(repo.recent_commits().unwrap()[0].subject, "Remote update");
 
-    git(
-        target.path(),
-        &["commit", "--allow-empty", "-m", "Local update"],
-    );
-    git(
-        target.path(),
-        &[
-            "-c",
-            "tag.gpgSign=false",
-            "tag",
-            "-a",
-            "local-tag",
-            "-m",
-            "Do not send",
-        ],
-    );
+    git(target.path(), &["commit", "--allow-empty", "-m", "Local update"]);
+    git(target.path(), &["-c", "tag.gpgSign=false", "tag", "-a", "local-tag", "-m", "Do not send"]);
     git(target.path(), &["config", "push.followTags", "true"]);
-    let preview = repo
-        .sync(SyncAction::CheckPush, &tracking)
-        .unwrap()
-        .unwrap();
+    let preview = repo.sync(SyncAction::CheckPush, &tracking).unwrap().unwrap();
     assert!(preview.contains("refs/heads/topic:refs/heads/main"));
     git(source.path(), &["fetch", "origin"]);
     git(source.path(), &["merge", "--ff-only", "origin/main"]);
     assert_eq!(
-        Repository::open(source.path())
-            .unwrap()
-            .recent_commits()
-            .unwrap()[0]
-            .subject,
+        Repository::open(source.path()).unwrap().recent_commits().unwrap()[0].subject,
         "Remote update"
     );
 
@@ -732,23 +536,14 @@ fn sync_rejects_diverged_histories_and_stale_upstreams() {
     let clone = tracking_clone(remote.path());
     let repo = Repository::open(clone.path()).unwrap();
     let tracking = repo.sync_targets().unwrap();
-    git(
-        source.path(),
-        &["commit", "--allow-empty", "-m", "Remote update"],
-    );
+    git(source.path(), &["commit", "--allow-empty", "-m", "Remote update"]);
     git(source.path(), &["push", "origin", "main"]);
-    git(
-        clone.path(),
-        &["commit", "--allow-empty", "-m", "Local update"],
-    );
+    git(clone.path(), &["commit", "--allow-empty", "-m", "Local update"]);
     git(clone.path(), &["config", "pull.rebase", "true"]);
     assert!(repo.sync(SyncAction::Pull, &tracking).is_err());
     assert!(repo.sync(SyncAction::Push, &tracking).is_err());
     assert_eq!(repo.recent_commits().unwrap()[0].subject, "Local update");
-    git(
-        clone.path(),
-        &["switch", "-c", "other", "--track", "origin/main"],
-    );
+    git(clone.path(), &["switch", "-c", "other", "--track", "origin/main"]);
     assert!(
         repo.sync(SyncAction::Push, &tracking)
             .unwrap_err()

@@ -22,12 +22,7 @@ pub struct Line<'a> {
 pub fn lines(patch: &str) -> impl Iterator<Item = Line<'_>> {
     let mut counters = None;
     patch.lines().filter_map(move |text| {
-        let mut line = Line {
-            kind: Kind::Note,
-            old: None,
-            new: None,
-            text,
-        };
+        let mut line = Line { kind: Kind::Note, old: None, new: None, text };
         if let Some(starts) = hunk_starts(text) {
             counters = Some(starts);
         } else if let Some((old, new)) = &mut counters {
@@ -125,10 +120,7 @@ fn changed_spans(old: &str, new: &str) -> (Range<usize>, Range<usize>) {
 }
 
 fn matching_bytes(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {
-    a.zip(b)
-        .take_while(|(a, b)| a == b)
-        .map(|(ch, _)| ch.len_utf8())
-        .sum()
+    a.zip(b).take_while(|(a, b)| a == b).map(|(ch, _)| ch.len_utf8()).sum()
 }
 
 fn hunk_starts(header: &str) -> Option<(usize, usize)> {

@@ -1,7 +1,7 @@
 use gitui_rs::git::{Area, ChangeGroup, CommitMode, CommitState, IndexAction};
 use gpui::{
-    Anchor, Context, Div, FontWeight, Role, SharedString, Stateful, div, prelude::*, px, relative,
-    rgb,
+    Anchor, Context, Div, FontWeight, Pixels, Role, SharedString, Stateful, div, prelude::*, px,
+    relative, rgb,
 };
 use gpui_component::{
     Disableable, Sizable,
@@ -12,29 +12,23 @@ use gpui_component::{
 };
 
 use super::{
-    BORDER, ChangeSelection, MUTED, PAPER, Page, Update, Workspace, Worktree, change_stats, column,
-    disclosure, line_count_chips, row,
+    BORDER, ChangeSelection, HISTORY_ROW_HEIGHT, MUTED, PANE_TOP_INSET, PAPER, Page, Update,
+    Workspace, Worktree, change_stats, column, disclosure, line_count_chips, row,
 };
 
+fn compact_group(area: Area, compact: bool) -> bool {
+    compact && area != Area::Conflicted
+}
+
 pub(super) fn group_height(area: Area, compact: bool) -> f32 {
-    if compact && area != Area::Conflicted {
-        58.
-    } else {
-        35.
-    }
+    if compact_group(area, compact) { 58. } else { 35. }
 }
 
 const ACTION_RADIUS: f32 = 1.5;
 const COMMIT_OPTIONS: [(CommitMode, &str); 3] = [
     (CommitMode::Amend, "Amend Previous Commit (--amend)"),
-    (
-        CommitMode::NoVerify,
-        "Commit without Commit Hooks (--no-verify)",
-    ),
-    (
-        CommitMode::AmendNoVerify,
-        "Amend Commit without Commit Hooks (--amend --no-verify)",
-    ),
+    (CommitMode::NoVerify, "Commit without Commit Hooks (--no-verify)"),
+    (CommitMode::AmendNoVerify, "Amend Commit without Commit Hooks (--amend --no-verify)"),
 ];
 
 impl Workspace {
@@ -43,14 +37,13 @@ impl Workspace {
         group: &ChangeGroup,
         index: usize,
         compact: bool,
-        max_lines: Option<usize>,
+        line_count_width: Option<Pixels>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let area = group.area;
-        let compact = compact && area != Area::Conflicted;
         let tree = &self.tabs[self.active].tree;
         let expanded = tree.previews.all_expanded_in(&group.indices);
-        let stats = group_stats(group, tree.catalog.pending_stats.total.files, max_lines);
+        let stats = group_stats(group, line_count_width);
         let actions = self
             .change_actions(ChangeSelection::Group(area), cx)
             .map(|actions| actions.block_mouse_except_scroll());
@@ -75,7 +68,7 @@ impl Workspace {
             .justify_center()
             .bg(rgb(PAPER))
             .block_mouse_except_scroll()
-            .child(if compact {
+            .child(if compact_group(area, compact) {
                 column()
                     .gap_1()
                     .child(top.h(px(23.)))
@@ -99,9 +92,7 @@ impl Workspace {
             (IndexAction::Unstage, false) => "Unstage",
             (IndexAction::Unstage, true) => "Unstage All",
         };
-        let discard = area
-            .can_discard()
-            .then(|| self.discard_button(selection, bulk, cx));
+        let discard = area.can_discard().then(|| self.discard_button(selection, bulk, cx));
         let index = change_button(label, !self.busy, bulk).on_click(cx.listener(
             move |this, _, window, cx| {
                 if let Some(tree) = this.tree() {
@@ -149,7 +140,7 @@ impl Workspace {
         column()
             .flex_shrink_0()
             .px_1()
-            .pt_1()
+            .pt(PANE_TOP_INSET)
             .pb_2()
             .gap_1()
             .bg(rgb(PAPER))
@@ -161,6 +152,7 @@ impl Workspace {
                     .small()
                     .text_size(px(13.))
                     .w_full()
+                    .min_h(HISTORY_ROW_HEIGHT)
                     .border_1()
                     .border_color(rgb(BORDER))
                     .rounded(px(3.))
@@ -189,8 +181,9 @@ impl Workspace {
             CommitState::Ready(count) => format!("Commit {count} files").into(),
         };
         let message = self.tabs[self.active].message.read(cx).value();
-        let allows =
-            |mode: CommitMode| !self.busy && mode.allows(state, tree.catalog.has_head, &message);
+        let allows = |mode: CommitMode| {
+            !self.busy && mode.allows(state, tree.catalog.head.is_some(), &message)
+        };
         action_lane()
             .gap_0()
             .child(
@@ -234,39 +227,29 @@ fn commit_menu(allows: impl Fn(CommitMode) -> bool, cx: &Context<Workspace>) -> 
         })
 }
 
-fn group_stats(group: &ChangeGroup, total_files: usize, max_lines: Option<usize>) -> Div {
-    let digits = |count: usize| count.max(1).ilog10() + 1;
+fn group_stats(group: &ChangeGroup, line_count_width: Option<Pixels>) -> Div {
     let files = group.indices.len();
+    let unit = if files == 1 { "file" } else { "files" };
     let (removed, added) = group.lines.map(line_count_chips).unzip();
     row()
         .flex_shrink_0()
         .gap_2()
         .text_size(px(12.))
         .text_color(rgb(MUTED))
-        .child(
-            row()
-                .gap_1()
-                .child(
-                    div()
-                        .w(px(8. * digits(total_files) as f32))
-                        .text_right()
-                        .child(files.to_string()),
-                )
-                .child(div().w(px(24.)).child("files")),
-        )
-        .when_some(max_lines, |stats, count| {
-            let characters = (digits(count) + 1).max(4);
-            let width = px(8. + 7. * characters as f32);
+        .whitespace_nowrap()
+        .child(format!("{files} {unit}"))
+        .when_some(line_count_width, |stats, width| {
             let slot = |chip: Option<Div>| div().w(width).children(chip.map(|chip| chip.w_full()));
             stats.child(row().gap_1().child(slot(removed)).child(slot(added)))
         })
 }
 
 fn commit_button(id: &'static str, enabled: bool) -> Button {
-    action_button(id, enabled)
-        .rounded_none()
-        .bg(rgb(0xc6cdd1))
-        .text_color(rgb(if enabled { 0x404040 } else { 0x50575b }))
+    action_button(id, enabled).rounded_none().bg(rgb(0xc6cdd1)).text_color(rgb(if enabled {
+        0x404040
+    } else {
+        0x50575b
+    }))
 }
 
 fn action_button(id: &'static str, enabled: bool) -> Button {
@@ -280,20 +263,11 @@ fn action_button(id: &'static str, enabled: bool) -> Button {
 }
 
 fn action_lane() -> Div {
-    row()
-        .w(relative(0.27))
-        .min_w(px(162.))
-        .max_w(px(224.))
-        .flex_shrink_0()
-        .gap_1()
+    row().w(relative(0.27)).min_w(px(162.)).max_w(px(224.)).flex_shrink_0().gap_1()
 }
 
 fn change_button(label: &'static str, enabled: bool, bulk: bool) -> Button {
-    let (fill, border) = if bulk {
-        (0xebedef, 0xcdd2d6)
-    } else {
-        (0xaabfd0, 0xaabfd0)
-    };
+    let (fill, border) = if bulk { (0xebedef, 0xcdd2d6) } else { (0xaabfd0, 0xaabfd0) };
     action_button(label, enabled)
         .label(label)
         .w_full()

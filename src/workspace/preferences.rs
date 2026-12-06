@@ -1,0 +1,322 @@
+use anyhow::{Context as _, Result};
+use gitui_rs::{
+    repository_app::{AppEdit, AppPlacement, RepositoryApp, RepositoryApps},
+    settings::Settings,
+};
+use gpui::{
+    App, Bounds, Context, Div, FocusHandle, FontWeight, Stateful, WeakEntity, Window, WindowBounds,
+    WindowHandle, WindowOptions, div, prelude::*, px, size,
+};
+use gpui_component::{
+    ActiveTheme, Disableable, Icon, IconName, Root, Sizable, TitleBar,
+    button::{Button, ButtonVariants},
+    menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+    tooltip::Tooltip,
+};
+
+use super::Workspace;
+use crate::CloseRepository;
+
+impl Workspace {
+    pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        let workspace = cx.weak_entity();
+        // Opening a window draws it immediately. Let Settings read Workspace after this action.
+        App::defer(cx, move |cx| {
+            let Some(entity) = workspace.upgrade() else {
+                return;
+            };
+            if let Some(handle) = entity.read(cx).preferences
+                && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
+            {
+                return;
+            }
+            let result = settings_window(workspace, cx);
+            entity.update(cx, |this, cx| match result {
+                Ok(handle) => this.preferences = Some(handle),
+                Err(error) => {
+                    this.error = Some(format!("Could not open Settings: {error:#}"));
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    fn edit_apps(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut RepositoryApps) -> Result<bool>,
+    ) -> Result<()> {
+        let mut settings = self.settings.clone();
+        if !edit(&mut settings.repository_apps)? {
+            return Ok(());
+        }
+        settings
+            .save(&Settings::path().context("No settings directory")?)
+            .context("Could not save Settings")?;
+        self.app_icons
+            .get_mut()
+            .retain(|id, _| settings.repository_apps.all().iter().any(|app| &app.bundle_id == id));
+        self.settings = settings;
+        self.settings_dirty = false;
+        cx.notify();
+        Ok(())
+    }
+}
+
+fn settings_window(workspace: WeakEntity<Workspace>, cx: &mut App) -> Result<WindowHandle<Root>> {
+    let bounds = Bounds::centered(None, size(px(560.), px(420.)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(420.), px(320.))),
+            ..TitleBar::window_options()
+        },
+        |window, cx| {
+            window.set_window_title("Settings");
+            let view = cx.new(|cx| {
+                let focus = cx.focus_handle();
+                focus.focus(window, cx);
+                Preferences { workspace, focus, choosing: false, error: None }
+            });
+            cx.new(|cx| Root::new(view, window, cx))
+        },
+    )
+}
+
+struct Preferences {
+    workspace: WeakEntity<Workspace>,
+    focus: FocusHandle,
+    choosing: bool,
+    error: Option<String>,
+}
+
+impl Preferences {
+    fn update_apps(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut RepositoryApps) -> Result<bool>,
+    ) {
+        let result = self
+            .workspace
+            .update(cx, |workspace, cx| workspace.edit_apps(cx, edit))
+            .and_then(|result| result);
+        self.error = result.err().map(|error| format!("{error:#}"));
+        cx.notify();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn add(&mut self, cx: &mut Context<Self>) {
+        use gitui_rs::repository_app::macos::choose_application;
+        self.choosing = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let chosen = choose_application().await;
+            let _ = this.update(cx, |this, cx| {
+                this.choosing = false;
+                this.update_apps(cx, |apps| {
+                    let Some(path) = chosen? else {
+                        return Ok(false);
+                    };
+                    apps.add(RepositoryApp::from_bundle(path)?)?;
+                    Ok(true)
+                });
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn add(&mut self, cx: &mut Context<Self>) {
+        self.error = Some("Adding macOS applications requires macOS".into());
+        cx.notify();
+    }
+
+    fn app_row(
+        &self,
+        workspace: &Workspace,
+        app: &RepositoryApp,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let id = app.bundle_id.clone();
+        let apps = &workspace.settings.repository_apps;
+        let actions = apps.actions(&id).collect::<Vec<_>>();
+        let preferences = cx.weak_entity();
+        div()
+            .id(gpui::SharedString::from(id.clone()))
+            .flex()
+            .items_center()
+            .gap_3()
+            .p_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .can_drop({
+                let id = id.clone();
+                move |item, _, _| item.downcast_ref::<DraggedApp>().is_some_and(|drag| drag.0 != id)
+            })
+            .drag_over::<DraggedApp>(|style, _, _, cx| style.bg(cx.theme().tokens.drop_target))
+            .on_drop(cx.listener({
+                let id = id.clone();
+                move |this, drag: &DraggedApp, _, cx| {
+                    this.update_apps(cx, |apps| Ok(apps.reorder(&drag.0, &id)));
+                }
+            }))
+            .child(workspace.app_icon(app, 24., false))
+            .child(div().flex_1().min_w_0().text_ellipsis().child(app.name.clone()))
+            .child(div().text_color(cx.theme().muted_foreground).child(match app.placement {
+                AppPlacement::Toolbar => "Toolbar",
+                AppPlacement::Menu => "Open In menu",
+            }))
+            .child(
+                Button::new("manage")
+                    .small()
+                    .ghost()
+                    .icon(IconName::Ellipsis)
+                    .tooltip("Manage Application")
+                    .accessibility_label(format!("Manage {}", app.name))
+                    .dropdown_menu(move |menu, _, _| app_menu(menu, &preferences, &id, &actions)),
+            )
+            .when(apps.all().len() > 1, |row| row.child(drag_handle(app, cx)))
+    }
+
+    fn app_list(&self, workspace: Option<&Workspace>, cx: &Context<Self>) -> Stateful<Div> {
+        let theme = cx.theme();
+        div()
+            .id("applications")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.border)
+            .rounded_md()
+            .when_some(workspace, |list, workspace| {
+                let apps = workspace.settings.repository_apps.all();
+                list.children(apps.iter().map(|app| self.app_row(workspace, app, cx))).when(
+                    apps.is_empty(),
+                    |list| {
+                        list.child(
+                            div()
+                                .p_4()
+                                .text_color(theme.muted_foreground)
+                                .child("No applications added"),
+                        )
+                    },
+                )
+            })
+    }
+
+    fn footer(&self, enabled: bool, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .justify_between()
+            .child(
+                Button::new("add-app")
+                    .secondary()
+                    .label("Add Application…")
+                    .disabled(!enabled)
+                    .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
+            )
+            .child(
+                Button::new("done")
+                    .primary()
+                    .label("Done")
+                    .on_click(|_, window, _| window.remove_window()),
+            )
+    }
+}
+
+impl Render for Preferences {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let workspace = self.workspace.upgrade();
+        let description =
+            "Choose which apps open the current repository from the toolbar or Open In menu.";
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.muted)
+            .text_color(theme.foreground)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|_, _: &CloseRepository, window, _| window.remove_window()))
+            .child(TitleBar::new().child("Settings"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .p_5()
+                    .gap_3()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Applications"))
+                    .child(div().text_sm().text_color(theme.muted_foreground).child(description))
+                    .child(self.app_list(workspace.as_ref().map(|entity| entity.read(cx)), cx))
+                    .when_some(self.error.clone(), |body, error| {
+                        body.child(div().text_sm().text_color(theme.danger).child(error))
+                    })
+                    .child(self.footer(workspace.is_some() && !self.choosing, cx)),
+            )
+    }
+}
+
+#[derive(Clone)]
+struct DraggedApp(String);
+
+impl Render for DraggedApp {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        grip(cx).shadow_md().cursor_grabbing()
+    }
+}
+
+fn drag_handle(app: &RepositoryApp, cx: &App) -> Stateful<Div> {
+    grip(cx)
+        .id("reorder")
+        .aria_label(format!("Reorder {}", app.name))
+        .cursor_grab()
+        .tooltip(|window, cx| Tooltip::new("Drag to Reorder").build(window, cx))
+        .on_drag(DraggedApp(app.bundle_id.clone()), |drag, _, _, cx| cx.new(|_| drag.clone()))
+}
+
+fn grip(cx: &App) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(26.))
+        .flex_shrink_0()
+        .rounded_md()
+        .bg(cx.theme().muted)
+        .text_color(cx.theme().muted_foreground)
+        .child(Icon::new(IconName::Menu).size(px(14.)))
+}
+
+fn app_menu(
+    mut menu: PopupMenu,
+    preferences: &WeakEntity<Preferences>,
+    id: &str,
+    actions: &[AppEdit],
+) -> PopupMenu {
+    for &edit in actions {
+        let label = match edit {
+            AppEdit::Earlier => "Move Up",
+            AppEdit::Later => "Move Down",
+            AppEdit::Place(AppPlacement::Toolbar) => "Move to Toolbar",
+            AppEdit::Place(AppPlacement::Menu) => "Move to Open In Menu",
+            AppEdit::Remove => "Remove",
+        };
+        let preferences = preferences.clone();
+        let id = id.to_owned();
+        let item = if edit == AppEdit::Remove {
+            menu = menu.separator();
+            PopupMenuItem::new(label).danger()
+        } else {
+            PopupMenuItem::new(label)
+        };
+        menu = menu.item(item.on_click(move |_, _, cx| {
+            let _ = preferences
+                .update(cx, |this, cx| this.update_apps(cx, |apps| Ok(apps.edit(&id, edit))));
+        }));
+    }
+    menu
+}

@@ -4,8 +4,12 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-use gitui_rs::{git::Repository, session::Session};
-use gpui::{AppContext, Context, ScrollHandle, Window};
+use gitui_rs::{
+    chrome::{repo_name, tab_after_close},
+    git::Repository,
+    session::Session,
+};
+use gpui::{AppContext, Context, PathPromptOptions, PromptLevel, ScrollHandle, Window};
 use gpui_component::input::TextareaState;
 
 use super::{Summary, Tab, Workspace, Worktree};
@@ -24,22 +28,14 @@ impl Workspace {
                             Some(format!("Could not restore session: {error:#}")),
                         ),
                     };
-                Ok((
-                    load_projects(saved.projects),
-                    saved.active,
-                    load_projects(paths),
-                    warning,
-                ))
+                Ok((load_projects(saved.projects), saved.active, load_projects(paths), warning))
             },
             |this, (restored, active, added, warning), window, cx| {
                 if warning.is_some() {
                     this.error = warning;
                 }
                 let last = this.insert_tabs(restored, window, cx);
-                let restored = active
-                    .as_deref()
-                    .and_then(|path| this.tab_index(path))
-                    .or(last);
+                let restored = active.as_deref().and_then(|path| this.tab_index(path)).or(last);
                 let added = this.insert_tabs(added, window, cx);
                 this.activate_tab(added.or(restored).unwrap_or(0), window, cx);
                 if added.is_some() {
@@ -47,6 +43,80 @@ impl Workspace {
                 }
             },
         );
+    }
+
+    pub(super) fn switch_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.busy && index < self.tabs.len() && self.active != index {
+            self.activate_tab(index, window, cx);
+            self.save_session();
+        }
+    }
+
+    fn activate_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.discard.cancel();
+        self.active = index;
+        self.watch_active(cx);
+        self.sync_status = None;
+        self.update_title(window);
+        self.tab_scroll.scroll_to_item(index);
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn update_title(&self, window: &mut Window) {
+        let title = self.tree().map_or_else(
+            || "GitUI".into(),
+            |tree| format!("{} — GitUI", repo_name(tree.repo.root())),
+        );
+        window.set_window_title(&title);
+    }
+
+    pub(super) fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || index >= self.tabs.len() {
+            return;
+        }
+        if self.tabs[index].message.read(cx).value().trim().is_empty() {
+            self.remove_tab(index, window, cx);
+            return;
+        }
+        self.begin_busy(cx);
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Discard commit draft?",
+            None,
+            &["Keep Tab", "Discard Draft"],
+            cx,
+        );
+        Self::finish_busy(window, cx, answer, move |this, answer, window, cx| {
+            if answer.ok() == Some(1) {
+                this.remove_tab(index, window, cx);
+            }
+        });
+    }
+
+    fn remove_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.remove(index);
+        self.activate_tab(tab_after_close(self.active, index, self.tabs.len()), window, cx);
+        self.save_session();
+    }
+
+    pub(super) fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.begin_busy(cx);
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open Git Repository".into()),
+        });
+        Self::finish_busy(window, cx, prompt, |this, result, _, _| match result {
+            Ok(Ok(Some(paths))) => this.pending_paths.extend(paths),
+            Ok(Ok(None)) => {}
+            Ok(Err(error)) => this.error = Some(error.to_string()),
+            Err(error) => this.error = Some(error.to_string()),
+        });
     }
 
     pub(crate) fn open(&mut self, paths: Vec<PathBuf>, window: &Window, cx: &mut Context<Self>) {
@@ -75,11 +145,7 @@ impl Workspace {
     pub(super) fn save_session(&mut self) {
         let Some(path) = Session::path() else { return };
         let session = Session {
-            projects: self
-                .tabs
-                .iter()
-                .map(|tab| tab.tree.repo.root().to_owned())
-                .collect(),
+            projects: self.tabs.iter().map(|tab| tab.tree.repo.root().to_owned()).collect(),
             active: self.tree().map(|tree| tree.repo.root().to_owned()),
         };
         if let Err(error) = session.save(&path) {
@@ -88,9 +154,7 @@ impl Workspace {
     }
 
     fn tab_index(&self, path: &Path) -> Option<usize> {
-        self.tabs
-            .iter()
-            .position(|tab| tab.tree.repo.root() == path)
+        self.tabs.iter().position(|tab| tab.tree.repo.root() == path)
     }
 
     fn insert_tabs(
@@ -113,11 +177,8 @@ impl Workspace {
         if let Some(index) = self.tab_index(tree.repo.root()) {
             return index;
         }
-        let message = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("Commit Message")
-                .auto_grow(2, 5)
-        });
+        let message = cx
+            .new(|cx| TextareaState::new(window, cx).placeholder("Commit Message").auto_grow(2, 5));
         cx.observe(&message, |_, _, cx| cx.notify()).detach();
         let index = self.tabs.len();
         let summary = Summary::new(&tree);
@@ -126,6 +187,7 @@ impl Workspace {
             summary,
             detail_scroll: ScrollHandle::new(),
             preview_jobs: Default::default(),
+            commit_stats_job: None,
             message,
             open_groups: HashSet::from(["Branches"]),
             split_diff: false,
@@ -139,7 +201,7 @@ fn load_projects(paths: Vec<PathBuf>) -> Vec<Result<Worktree>> {
         .into_iter()
         .map(|path| {
             Repository::open(&path)
-                .and_then(|repo| Worktree::load(repo, None))
+                .and_then(|repo| Worktree::load(repo, Default::default(), None))
                 .with_context(|| format!("Could not open {}", path.display()))
         })
         .collect()

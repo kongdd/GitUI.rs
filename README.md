@@ -1,5 +1,8 @@
 # GitUI
 
+[![CI](https://github.com/kongdd/GitUI.rs/actions/workflows/ci.yml/badge.svg)](https://github.com/kongdd/GitUI.rs/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/kongdd/GitUI.rs/graph/badge.svg)](https://codecov.io/gh/kongdd/GitUI.rs)
+
 用 Rust + GPUI 构建的 macOS Git 客户端。三栏显示位置、提交历史和详情。支持查看文件 Diff、按文件暂存／取消暂存和提交。冲突仅提示，不在应用内解决。
 
 ```sh

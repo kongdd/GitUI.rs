@@ -1,9 +1,11 @@
+mod apps;
 mod changes;
 mod chrome;
 mod diff;
 mod files;
 mod history;
 mod history_graph;
+mod history_menu;
 mod sidebar;
 mod summary;
 
@@ -12,8 +14,8 @@ pub(super) use summary::Summary;
 use gitui_rs::chrome::{ChangeSelection, FileDirection, Sidebar};
 use gitui_rs::git::LineStats;
 use gpui::{
-    Context, Div, ElementId, MouseButton, SharedString, Stateful, Svg, Window, div, prelude::*, px,
-    rgb, svg,
+    Context, Div, ElementId, MouseButton, Pixels, SharedString, Stateful, Svg, Window, div,
+    prelude::*, px, rgb, svg,
 };
 use gpui_component::{
     Disableable, Sizable,
@@ -21,7 +23,7 @@ use gpui_component::{
 };
 
 use super::{Page, Update, Workspace, Worktree};
-use crate::{CloseRepository, NextFile, OpenRepository, PreviousFile, Refresh};
+use crate::{CloseRepository, NextFile, OpenRepository, OpenSettings, PreviousFile, Refresh};
 
 const PAPER: u32 = 0xf9fafb;
 const UNTRACKED: u32 = 0xdde1e4;
@@ -30,7 +32,11 @@ const SELECTED: u32 = 0xc8dff1;
 const HOVER: u32 = 0xe0ebf3;
 const INK: u32 = 0x222c34;
 const MUTED: u32 = 0x54616b;
-const PANE_HEADER_HEIGHT: f32 = 32.;
+const PANE_HEADER_HEIGHT: f32 = 28.;
+const PANE_TOP_INSET: Pixels = px(4.);
+const HISTORY_ROW_HEIGHT: Pixels = px(48.);
+const CHIP_FONT_SIZE: Pixels = px(11.);
+const CHIP_PADDING: Pixels = px(4.);
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -51,6 +57,7 @@ impl Render for Workspace {
                 this.step_file(FileDirection::Next, window, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenRepository, window, cx| this.choose(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
             .on_action(
                 cx.listener(|this, _: &Refresh, window, cx| {
                     this.update(Update::Refresh, window, cx)
@@ -61,7 +68,7 @@ impl Render for Workspace {
             }))
             .child(self.titlebar())
             .child(self.repo_tabs(cx))
-            .when_some(self.tree(), |root, tree| root.child(self.toolbar(tree, cx)))
+            .when_some(self.tree(), |root, tree| root.child(self.toolbar(tree, window, cx)))
             .when_some(self.error.as_ref(), |root, error| {
                 root.child(div().p_2().bg(rgb(0xfae6e8)).child(error.clone()))
             })
@@ -83,18 +90,12 @@ impl Render for Workspace {
                     .justify_center()
                     .gap_3()
                     .text_color(rgb(MUTED))
-                    .child(if self.busy {
-                        "Opening repository…"
-                    } else {
-                        "No repository open"
-                    })
+                    .child(if self.busy { "Opening repository…" } else { "No repository open" })
                     .when(!self.busy, |empty| {
                         empty.child(
-                            button("open-empty", "Open Repository…", true)
-                                .primary()
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.choose(window, cx)),
-                                ),
+                            button("open-empty", "Open Repository…", true).primary().on_click(
+                                cx.listener(|this, _, window, cx| this.choose(window, cx)),
+                            ),
                         )
                     }),
             })
@@ -110,12 +111,8 @@ impl Workspace {
             0.
         };
         let compact = viewport - locations - self.sidebar_width(Sidebar::Commits, viewport) < 520.;
-        column()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .child(self.detail_tabs(tree, cx))
-            .child(match tree.detail_file {
+        column().flex_1().min_w_0().min_h_0().child(self.detail_tabs(tree, cx)).child(
+            match tree.detail_file {
                 Some(index) => self.focused_file(tree, index, cx).into_any_element(),
                 None => column()
                     .flex_1()
@@ -123,9 +120,10 @@ impl Workspace {
                     .when(tree.page == Page::Working, |detail| {
                         detail.child(self.composer(tree, cx))
                     })
-                    .child(self.summary(compact, cx))
+                    .child(self.summary(compact, window, cx))
                     .into_any_element(),
-            })
+            },
+        )
     }
 }
 
@@ -133,19 +131,12 @@ fn disclosure(expanded: bool, color: u32) -> Svg {
     const DOWN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M1 2h8L5 8Z"/></svg>"#;
     const RIGHT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M2 1l6 4-6 4Z"/></svg>"#;
     let icon = if expanded { DOWN } else { RIGHT };
-    svg()
-        .data(icon.as_bytes())
-        .size(px(10.))
-        .flex_shrink_0()
-        .text_color(rgb(color))
+    svg().data(icon.as_bytes()).size(px(10.)).flex_shrink_0().text_color(rgb(color))
 }
 
 fn change_stats(files: usize, lines: Option<LineStats>, suffix: &str) -> Div {
     let unit = if files == 1 { "file" } else { "files" };
-    row()
-        .gap_2()
-        .child(format!("{files} {unit}{suffix}"))
-        .children(lines.map(line_counts))
+    row().gap_2().child(format!("{files} {unit}{suffix}")).children(lines.map(line_counts))
 }
 
 fn line_counts(stats: LineStats) -> Div {
@@ -153,26 +144,28 @@ fn line_counts(stats: LineStats) -> Div {
     row().gap_1().flex_shrink_0().child(removed).child(added)
 }
 
+fn line_count_labels(stats: LineStats) -> [SharedString; 2] {
+    [format!("−{}", stats.deletions).into(), format!("+{}", stats.additions).into()]
+}
+
 fn line_count_chips(stats: LineStats) -> (Div, Div) {
+    let [removed, added] = line_count_labels(stats);
     let text_color = rgb(0x404040);
     (
-        chip(format!("−{}", stats.deletions))
-            .bg(rgb(0xedbebe))
-            .text_color(text_color),
-        chip(format!("+{}", stats.additions))
-            .bg(rgb(0xbce4bc))
-            .text_color(text_color),
+        chip(removed).bg(rgb(0xedbebe)).text_color(text_color),
+        chip(added).bg(rgb(0xbce4bc)).text_color(text_color),
     )
 }
 
 fn chip(label: impl Into<SharedString>) -> Div {
     div()
         .flex_shrink_0()
-        .px_1()
+        .whitespace_nowrap()
+        .px(CHIP_PADDING)
         .rounded(px(3.))
         .bg(rgb(0xdde3e8))
         .text_color(rgb(MUTED))
-        .text_size(px(11.))
+        .text_size(CHIP_FONT_SIZE)
         .line_height(px(16.))
         .child(label.into())
 }
@@ -182,11 +175,7 @@ fn scroll(id: impl Into<ElementId>) -> Stateful<Div> {
 }
 
 fn button(id: &'static str, label: impl Into<SharedString>, enabled: bool) -> Button {
-    Button::new(id)
-        .small()
-        .rounded(px(4.))
-        .label(label)
-        .disabled(!enabled)
+    Button::new(id).small().rounded(px(4.)).label(label).disabled(!enabled)
 }
 
 fn band(height: f32, background: u32) -> Div {

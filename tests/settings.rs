@@ -1,4 +1,7 @@
-use gitui_rs::settings::Settings;
+use gitui_rs::{
+    repository_app::{AppEdit, AppPlacement},
+    settings::Settings,
+};
 
 #[test]
 fn remembers_sidebar_widths_and_visibility() {
@@ -11,6 +14,7 @@ fn remembers_sidebar_widths_and_visibility() {
             locations_width: 212.,
             commits_width: 385.,
             show_locations,
+            ..Settings::default()
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), settings);
@@ -18,17 +22,32 @@ fn remembers_sidebar_widths_and_visibility() {
 }
 
 #[test]
-fn missing_sidebar_settings_use_defaults() {
+fn remembers_application_order_and_placement_even_when_all_are_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut settings = Settings::default();
+    let apps = &mut settings.repository_apps;
+    assert!(apps.reorder("dev.zed.Zed", "com.microsoft.VSCode"));
+    apps.edit("dev.zed.Zed", AppEdit::Place(AppPlacement::Menu));
+    settings.save(&path).unwrap();
+    assert_eq!(Settings::load(&path).unwrap(), settings);
+
+    while let Some(app) = settings.repository_apps.all().first() {
+        let id = app.bundle_id.clone();
+        settings.repository_apps.edit(&id, AppEdit::Remove);
+    }
+    settings.save(&path).unwrap();
+    assert!(Settings::load(&path).unwrap().repository_apps.all().is_empty());
+}
+
+#[test]
+fn missing_settings_use_defaults() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
     std::fs::write(&path, r#"{"commits_width": 385}"#).unwrap();
 
     assert_eq!(
         Settings::load(&path).unwrap(),
-        Settings {
-            commits_width: 385.,
-            show_locations: true,
-            ..Settings::default()
-        }
+        Settings { commits_width: 385., show_locations: true, ..Settings::default() }
     );
 }

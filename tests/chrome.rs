@@ -11,14 +11,8 @@ fn history_dates_use_the_viewers_calendar_day() {
     let parse = |value| DateTime::parse_from_rfc3339(value).unwrap();
     let now = parse("2026-12-06T09:31:00+08:00");
     assert_eq!(history_time(parse("2026-12-05T18:24:59Z"), &now), "02:24");
-    assert_eq!(
-        history_time(parse("2026-12-05T15:59:00Z"), &now),
-        "Dec 5, 23:59"
-    );
-    assert_eq!(
-        history_time(parse("2025-12-06T07:05:00+08:00"), &now),
-        "Dec 6, 07:05"
-    );
+    assert_eq!(history_time(parse("2026-12-05T15:59:00Z"), &now), "Dec 5, 23:59");
+    assert_eq!(history_time(parse("2025-12-06T07:05:00+08:00"), &now), "Dec 6, 07:05");
 }
 
 #[test]
@@ -36,14 +30,8 @@ fn sidebar_widths_leave_room_for_detail() {
 fn title_abbreviates_only_the_home_directory() {
     let home = Some(Path::new("/Users/me"));
     assert_eq!(display_path(Path::new("/Users/me"), home), "~");
-    assert_eq!(
-        display_path(Path::new("/Users/me/My Repo"), home),
-        "~/My Repo"
-    );
-    assert_eq!(
-        display_path(Path::new("/Users/member/Repo"), home),
-        "/Users/member/Repo"
-    );
+    assert_eq!(display_path(Path::new("/Users/me/My Repo"), home), "~/My Repo");
+    assert_eq!(display_path(Path::new("/Users/member/Repo"), home), "/Users/member/Repo");
 }
 
 #[test]

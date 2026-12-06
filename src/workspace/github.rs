@@ -66,18 +66,10 @@ impl PublishDialog {
                 }
             })
             .detach();
-            Self {
-                workspace,
-                repo,
-                github,
-                name,
-            }
+            Self { workspace, repo, github, name }
         });
         window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title("Publish to GitHub")
-                .w(px(480.))
-                .child(body.clone())
+            dialog.title("Publish to GitHub").w(px(480.)).child(body.clone())
         });
     }
 
@@ -108,16 +100,8 @@ impl Render for PublishDialog {
         let valid = valid_name(name.trim());
         let slug = format!("{}/{}", self.github.owner(), name.trim());
         let options = [
-            (
-                "private",
-                "Publish to a private repository",
-                Visibility::Private,
-            ),
-            (
-                "public",
-                "Publish to a public repository",
-                Visibility::Public,
-            ),
+            ("private", "Publish to a private repository", Visibility::Private),
+            ("public", "Publish to a public repository", Visibility::Public),
         ];
         div()
             .flex()
@@ -128,9 +112,7 @@ impl Render for PublishDialog {
             .children(options.map(|(id, label, visibility)| {
                 Button::new(id)
                     .w_full()
-                    .when(matches!(visibility, Visibility::Private), |button| {
-                        button.primary()
-                    })
+                    .when(matches!(visibility, Visibility::Private), |button| button.primary())
                     .label(label)
                     .disabled(!valid)
                     .on_click(cx.listener(move |this, _, window, cx| {

@@ -4,20 +4,14 @@ use chrono::{DateTime, FixedOffset, TimeZone};
 
 pub fn history_time<Tz: TimeZone>(at: DateTime<FixedOffset>, now: &DateTime<Tz>) -> String {
     let local = at.with_timezone(&now.timezone()).naive_local();
-    let format = if local.date() == now.date_naive() {
-        "%H:%M"
-    } else {
-        "%b %-d, %H:%M"
-    };
+    let format = if local.date() == now.date_naive() { "%H:%M" } else { "%b %-d, %H:%M" };
     local.format(format).to_string()
 }
 
 use crate::git::{Area, Change};
 
 pub fn repo_name(path: &Path) -> Cow<'_, str> {
-    path.file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
+    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()
 }
 
 pub fn display_path(path: &Path, home: Option<&Path>) -> String {
@@ -65,11 +59,9 @@ impl ChangeSelection {
     pub fn files(self, changes: &[Change]) -> Vec<Change> {
         match self {
             Self::File(index) => changes.get(index).cloned().into_iter().collect(),
-            Self::Group(area) => changes
-                .iter()
-                .filter(|change| change.area == area)
-                .cloned()
-                .collect(),
+            Self::Group(area) => {
+                changes.iter().filter(|change| change.area == area).cloned().collect()
+            }
         }
     }
 }

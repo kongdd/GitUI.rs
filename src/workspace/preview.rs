@@ -1,6 +1,6 @@
-use gpui::Context;
+use gpui::{Context, EntityId};
 
-use super::{Tab, Workspace};
+use super::{Page, Tab, Workspace};
 
 const MAX_JOBS: usize = 4;
 
@@ -9,6 +9,35 @@ impl Tab {
         self.preview_jobs.len() < MAX_JOBS
             && !self.preview_jobs.contains_key(&index)
             && self.tree.previews.needs_load(index)
+    }
+
+    pub(super) fn load_commit_stats(&mut self, cx: &mut Context<Workspace>) {
+        let Page::Commit(index) = self.tree.page else {
+            return;
+        };
+        if self.tree.commit_files.is_empty() {
+            return;
+        }
+        let (repo, commits) = (self.tree.repo.clone(), self.tree.catalog.commits.clone());
+        let id = commits[index].id().to_owned();
+        let task =
+            cx.background_executor().spawn(async move { repo.commit_files(&commits[index]) });
+        let tab_id = self.message.entity_id();
+        self.commit_stats_job = Some(cx.spawn(async move |this, cx| {
+            let files = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(tab) = this.tab_by_id(tab_id) else {
+                    return;
+                };
+                tab.commit_stats_job.take();
+                if let (Page::Commit(index), Ok(files)) = (tab.tree.page, files)
+                    && tab.tree.catalog.commits[index].id() == id
+                {
+                    tab.tree.commit_files = files.into();
+                    cx.notify();
+                }
+            });
+        }));
     }
 }
 
@@ -36,11 +65,7 @@ impl Workspace {
         let job = cx.spawn(async move |this, cx| {
             let patch = task.await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(tab) = this
-                    .tabs
-                    .iter_mut()
-                    .find(|tab| tab.message.entity_id() == id)
-                {
+                if let Some(tab) = this.tab_by_id(id) {
                     tab.preview_jobs.remove(&index);
                     if tab.tree.previews.finish(index, patch) {
                         tab.summary.remeasure_file(index);
@@ -50,5 +75,9 @@ impl Workspace {
             });
         });
         tab.preview_jobs.insert(index, job);
+    }
+
+    fn tab_by_id(&mut self, id: EntityId) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|tab| tab.message.entity_id() == id)
     }
 }

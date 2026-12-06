@@ -14,10 +14,8 @@ impl Repository {
     }
 
     pub fn change_index_batch(&self, changes: &[Change]) -> Result<()> {
-        let action = changes
-            .first()
-            .and_then(Change::action)
-            .context("No eligible index changes")?;
+        let action =
+            changes.first().and_then(Change::action).context("No eligible index changes")?;
         ensure!(
             changes.iter().all(|change| change.action() == Some(action)),
             "Select changes with the same index action"
@@ -45,19 +43,12 @@ impl Repository {
                 path.display()
             );
             ensure!(
-                !self
-                    .root()
-                    .join(path)
-                    .symlink_metadata()
-                    .is_ok_and(|meta| meta.is_dir()),
+                !self.root().join(path).symlink_metadata().is_ok_and(|meta| meta.is_dir()),
                 "Refusing to discard a directory: {}",
                 path.display()
             );
         }
-        self.run_on_changes(
-            &["restore", "--worktree", "--no-recurse-submodules"],
-            changes,
-        )
+        self.run_on_changes(&["restore", "--worktree", "--no-recurse-submodules"], changes)
     }
 
     fn run_on_changes(&self, args: &[&str], changes: &[Change]) -> Result<()> {

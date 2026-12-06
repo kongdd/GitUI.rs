@@ -1,16 +1,16 @@
 use gitui_rs::{chrome::pinned_file_top, git::ChangeGroup};
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Canvas, Context, Div, FontWeight, ListAlignment,
-    ListState, Pixels, Stateful, canvas, div, list, point, prelude::*, px,
+    ListState, Pixels, Stateful, Window, canvas, div, list, point, prelude::*, px,
 };
 
 use super::{
-    Page, Workspace, Worktree,
+    CHIP_FONT_SIZE, CHIP_PADDING, Page, Workspace, Worktree,
     changes::group_height,
     chip, column,
     files::{EXPAND_CONTROL_HEIGHT, file_header_height},
     history::commit_header,
-    row,
+    line_count_labels, row,
 };
 
 pub(in crate::workspace) struct Summary {
@@ -33,12 +33,7 @@ fn section(title: &'static str, count: usize) -> Div {
         .h(px(30.))
         .px_5()
         .gap_2()
-        .child(
-            div()
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title),
-        )
+        .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(title))
         .child(chip(count.to_string()))
 }
 
@@ -83,12 +78,7 @@ impl Summary {
             }
         }
         let state = ListState::new(rows.len(), ListAlignment::Top, px(100.));
-        Self {
-            rows,
-            file_rows,
-            sticky_rows,
-            state,
-        }
+        Self { rows, file_rows, sticky_rows, state }
     }
 
     fn pinned_file(
@@ -100,11 +90,7 @@ impl Summary {
         let first = self.state.logical_scroll_top().item_ix;
         let section = self.sticky_rows.partition_point(|&row| row <= first);
         let header = *self.sticky_rows.get(section.checked_sub(1)?)?;
-        let end = self
-            .sticky_rows
-            .get(section)
-            .copied()
-            .unwrap_or(self.rows.len());
+        let end = self.sticky_rows.get(section).copied().unwrap_or(self.rows.len());
         let pin = bounds.top() + px(self.rows[header].sticky_height(compact));
         if pin >= bounds.bottom() {
             return None;
@@ -133,15 +119,21 @@ impl Summary {
         self.state.remeasure();
     }
 
-    fn max_group_line_count(&self) -> Option<usize> {
+    fn line_count_width(&self, window: &Window) -> Option<Pixels> {
+        let style = window.text_style();
         self.sticky_rows
             .iter()
             .filter_map(|&row| match &self.rows[row] {
                 Row::Group(group) => group.lines,
                 _ => None,
             })
-            .map(|lines| lines.deletions.max(lines.additions))
+            .flat_map(line_count_labels)
+            .map(|label| {
+                let run = style.to_run(label.len());
+                window.text_system().shape_line(label, CHIP_FONT_SIZE, &[run], None).width
+            })
             .max()
+            .map(|width| width.ceil() + CHIP_PADDING * 2.)
     }
 
     pub(in crate::workspace) fn remeasure_file(&self, index: usize) {
@@ -151,15 +143,13 @@ impl Summary {
 }
 
 impl Workspace {
-    pub(super) fn summary(&self, compact: bool, cx: &Context<Self>) -> Div {
+    pub(super) fn summary(&self, compact: bool, window: &Window, cx: &Context<Self>) -> Div {
         let tab = &self.tabs[self.active];
         let summary = &tab.summary;
-        let max_lines = summary.max_group_line_count();
+        let line_count_width = summary.line_count_width(window);
         let workspace = cx.weak_entity();
         let pinned = sticky_layer(move |bounds, cx| {
-            workspace
-                .update(cx, |this, cx| this.pinned_header(bounds, compact, cx))
-                .ok()?
+            workspace.update(cx, |this, cx| this.pinned_header(bounds, compact, cx)).ok()?
         });
         let workspace = cx.weak_entity();
         let files = list(summary.state.clone(), move |index, _, cx| {
@@ -180,7 +170,9 @@ impl Workspace {
             .child(pinned)
             .children(summary.sticky_rows.iter().enumerate().map(|(index, &row)| {
                 let control = match &summary.rows[row] {
-                    Row::Group(group) => self.change_header(group, row, compact, max_lines, cx),
+                    Row::Group(group) => {
+                        self.change_header(group, row, compact, line_count_width, cx)
+                    }
                     _ => self.expand_control(&tab.tree, cx),
                 };
                 sticky_row(
@@ -202,14 +194,16 @@ impl Workspace {
         let tab = self.tab()?;
         let working = tab.tree.page == Page::Working;
         let (index, y, pin) =
-            tab.summary
-                .pinned_file(bounds, compact, file_header_height(working))?;
+            tab.summary.pinned_file(bounds, compact, file_header_height(working))?;
         if !tab.tree.previews.is_expanded(index) {
             return None;
         }
-        let header = div()
-            .when(!working, |row| row.px_3())
-            .child(self.file_header(&tab.tree, index, Some(pin), cx));
+        let header = div().when(!working, |row| row.px_3()).child(self.file_header(
+            &tab.tree,
+            index,
+            Some(pin),
+            cx,
+        ));
         Some((y, header))
     }
 
@@ -232,9 +226,9 @@ impl Workspace {
                 commit_header(&tree.catalog.commits[index], tree).into_any_element()
             }
             Row::ChangedFiles(count) => section("Changed Files", count).into_any_element(),
-            Row::Group(_) | Row::Expand => div()
-                .h(px(tab.summary.rows[index].sticky_height(compact)))
-                .into_any_element(),
+            Row::Group(_) | Row::Expand => {
+                div().h(px(tab.summary.rows[index].sticky_height(compact))).into_any_element()
+            }
             Row::File(index) => div()
                 .when(tree.page != Page::Working, |row| row.px_3())
                 .child(self.file(tree, index, cx))
@@ -256,11 +250,7 @@ fn sticky_row(
             return None;
         }
         let top = bounds.top();
-        let mut y = if row < first {
-            top
-        } else {
-            state.bounds_for_item(row)?.top().max(top)
-        };
+        let mut y = if row < first { top } else { state.bounds_for_item(row)?.top().max(top) };
         if let Some(next) = next.and_then(|index| state.bounds_for_item(index)) {
             y = y.min(next.top() - height);
         }

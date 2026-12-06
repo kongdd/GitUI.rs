@@ -1,0 +1,174 @@
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+
+#[cfg(target_os = "macos")]
+pub mod macos;
+
+pub const VSCODE_BUNDLE_ID: &str = "com.microsoft.VSCode";
+pub const ZED_BUNDLE_ID: &str = "dev.zed.Zed";
+pub const REX_BUNDLE_ID: &str = "com.superlogical.rex";
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppPlacement {
+    #[default]
+    Toolbar,
+    Menu,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RepositoryApp {
+    pub name: String,
+    pub bundle_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    #[serde(default)]
+    pub placement: AppPlacement,
+}
+
+impl RepositoryApp {
+    pub fn open_command(&self, root: &Path) -> Command {
+        let mut command = Command::new("/usr/bin/open");
+        if let Some(path) = self.preferred_path() {
+            command.arg("-a").arg(path);
+        } else {
+            command.args(["-b", &self.bundle_id]);
+        }
+        command.arg("--").arg(root);
+        command
+    }
+
+    pub fn open(&self, root: &Path) -> Result<()> {
+        let output = self
+            .open_command(root)
+            .output()
+            .with_context(|| format!("Could not launch {}", self.name))?;
+        ensure!(
+            output.status.success(),
+            "Could not open the repository in {}: {}",
+            self.name,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        Ok(())
+    }
+
+    fn preferred_path(&self) -> Option<&Path> {
+        self.path.as_deref().filter(|path| path.is_dir())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct RepositoryApps(Vec<RepositoryApp>);
+
+impl Default for RepositoryApps {
+    fn default() -> Self {
+        Self(
+            [
+                ("VS Code", VSCODE_BUNDLE_ID),
+                ("Zed", ZED_BUNDLE_ID),
+                ("Rex Terminal", REX_BUNDLE_ID),
+            ]
+            .map(|(name, bundle_id)| RepositoryApp {
+                name: name.into(),
+                bundle_id: bundle_id.into(),
+                path: None,
+                placement: AppPlacement::Toolbar,
+            })
+            .into(),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AppEdit {
+    Earlier,
+    Later,
+    Place(AppPlacement),
+    Remove,
+}
+
+impl RepositoryApps {
+    pub fn all(&self) -> &[RepositoryApp] {
+        &self.0
+    }
+
+    pub fn add(&mut self, app: RepositoryApp) -> Result<()> {
+        ensure!(self.index(&app.bundle_id).is_none(), "{} is already added", app.name);
+        self.0.push(app);
+        Ok(())
+    }
+
+    pub fn actions(&self, bundle_id: &str) -> impl Iterator<Item = AppEdit> {
+        self.index(bundle_id).into_iter().flat_map(|index| {
+            let placement = match self.0[index].placement {
+                AppPlacement::Menu => AppPlacement::Toolbar,
+                AppPlacement::Toolbar => AppPlacement::Menu,
+            };
+            [
+                (index > 0).then_some(AppEdit::Earlier),
+                (index + 1 < self.0.len()).then_some(AppEdit::Later),
+                Some(AppEdit::Place(placement)),
+                Some(AppEdit::Remove),
+            ]
+            .into_iter()
+            .flatten()
+        })
+    }
+
+    pub fn edit(&mut self, bundle_id: &str, edit: AppEdit) -> bool {
+        let Some(index) = self.index(bundle_id) else {
+            return false;
+        };
+        match edit {
+            AppEdit::Earlier if index > 0 => return self.move_app(index, index - 1),
+            AppEdit::Later if index + 1 < self.0.len() => return self.move_app(index, index + 1),
+            AppEdit::Place(placement) if self.0[index].placement != placement => {
+                self.0[index].placement = placement
+            }
+            AppEdit::Remove => {
+                self.0.remove(index);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Move the app to the target row's position, preserving the order of the other apps.
+    pub fn reorder(&mut self, source: &str, target: &str) -> bool {
+        let (Some(from), Some(to)) = (self.index(source), self.index(target)) else {
+            return false;
+        };
+        self.move_app(from, to)
+    }
+
+    pub fn for_toolbar(&self, limit: usize) -> (Vec<&RepositoryApp>, Vec<&RepositoryApp>) {
+        let (mut toolbar, mut menu) = (Vec::new(), Vec::new());
+        for app in &self.0 {
+            if app.placement == AppPlacement::Toolbar && toolbar.len() < limit {
+                toolbar.push(app);
+            } else {
+                menu.push(app);
+            }
+        }
+        (toolbar, menu)
+    }
+
+    fn move_app(&mut self, from: usize, to: usize) -> bool {
+        if from == to {
+            return false;
+        }
+        let app = self.0.remove(from);
+        self.0.insert(to, app);
+        true
+    }
+
+    fn index(&self, bundle_id: &str) -> Option<usize> {
+        self.0.iter().position(|app| app.bundle_id == bundle_id)
+    }
+}

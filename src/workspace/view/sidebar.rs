@@ -14,54 +14,52 @@ const SIDEBAR: u32 = 0xe2e6e8;
 
 impl Workspace {
     pub(super) fn locations(&self, tree: &Worktree, window: &Window, cx: &Context<Self>) -> Div {
-        let content = scroll("refs")
-            .pt_1()
-            .children(tree.catalog.locations.iter().map(|group| {
-                let title = group.title;
-                let expanded =
-                    self.tabs[self.active].open_groups.contains(title) && !group.refs.is_empty();
-                let label = format!("{} ({})", title.to_uppercase(), group.refs.len());
-                column()
-                    .child(
-                        row()
-                            .id(title)
-                            .h(px(24.))
-                            .px_2()
-                            .gap_1()
-                            .text_size(px(11.))
-                            .text_color(rgb(MUTED))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(disclosure(expanded, 0x7d8082))
-                            .child(label.clone())
-                            .when(!group.refs.is_empty(), |header| {
-                                header
-                                    .role(gpui::Role::Button)
-                                    .aria_label(label)
-                                    .aria_expanded(expanded)
-                                    .cursor_pointer()
-                                    .hover(|style| style.bg(rgb(HOVER)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.toggle_group(title, cx)
-                                    }))
-                            }),
-                    )
-                    .when(expanded, |section| {
-                        section.children(group.refs.iter().map(|reference| {
-                            let name = &reference.name;
-                            div()
-                                .mx_2()
-                                .pl_4()
-                                .py(px(2.))
-                                .text_size(px(12.))
-                                .text_ellipsis()
-                                .when(
-                                    title == "Branches" && *name == tree.catalog.status.branch,
-                                    |label| label.font_weight(FontWeight::SEMIBOLD),
+        let content = scroll("refs").pt_1().children(tree.catalog.locations.iter().map(|group| {
+            let title = group.title;
+            let expanded =
+                self.tabs[self.active].open_groups.contains(title) && !group.refs.is_empty();
+            let label = format!("{} ({})", title.to_uppercase(), group.refs.len());
+            column()
+                .child(
+                    row()
+                        .id(title)
+                        .h(px(24.))
+                        .px_2()
+                        .gap_1()
+                        .text_size(px(11.))
+                        .text_color(rgb(MUTED))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(disclosure(expanded, 0x7d8082))
+                        .child(label.clone())
+                        .when(!group.refs.is_empty(), |header| {
+                            header
+                                .role(gpui::Role::Button)
+                                .aria_label(label)
+                                .aria_expanded(expanded)
+                                .cursor_pointer()
+                                .hover(|style| style.bg(rgb(HOVER)))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.toggle_group(title, cx)),
                                 )
-                                .child(name.clone())
-                        }))
-                    })
-            }));
+                        }),
+                )
+                .when(expanded, |section| {
+                    section.children(group.refs.iter().map(|reference| {
+                        let name = &reference.name;
+                        div()
+                            .mx_2()
+                            .pl_4()
+                            .py(px(2.))
+                            .text_size(px(12.))
+                            .text_ellipsis()
+                            .when(
+                                title == "Branches" && *name == tree.catalog.status.branch,
+                                |label| label.font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(name.clone())
+                    }))
+                })
+        }));
         self.sidebar(Sidebar::Locations, content, window, cx)
     }
 

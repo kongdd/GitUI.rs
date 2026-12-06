@@ -42,15 +42,8 @@ impl Repository {
     pub fn sync_targets(&self) -> Result<SyncTargets> {
         let remotes = text(&self.run(["remote"])?);
         let has_remotes = !remotes.is_empty();
-        let upstream = if has_remotes {
-            self.upstream(&remotes)?
-        } else {
-            None
-        };
-        Ok(SyncTargets {
-            has_remotes,
-            upstream,
-        })
+        let upstream = if has_remotes { self.upstream(&remotes)? } else { None };
+        Ok(SyncTargets { has_remotes, upstream })
     }
 
     fn upstream(&self, remotes: &str) -> Result<Option<Upstream>> {
@@ -72,11 +65,7 @@ impl Repository {
             (local == head
                 && remotes.lines().any(|name| name == remote)
                 && branch.starts_with("refs/heads/"))
-            .then(|| Upstream {
-                local: local.into(),
-                remote: remote.into(),
-                branch: branch.into(),
-            })
+            .then(|| Upstream { local: local.into(), remote: remote.into(), branch: branch.into() })
         }))
     }
 
@@ -119,24 +108,11 @@ impl Repository {
 
     fn push(&self, target: &Upstream, dry_run: bool) -> Result<Option<String>> {
         let refspec = format!("{}:{}", target.local, target.branch);
-        let options = [
-            "push",
-            "--porcelain",
-            "--no-mirror",
-            "--no-follow-tags",
-            "--recurse-submodules=no",
-        ];
-        let preview = dry_run
-            .then_some(["--dry-run", "--no-verify"])
-            .into_iter()
-            .flatten();
+        let options =
+            ["push", "--porcelain", "--no-mirror", "--no-follow-tags", "--recurse-submodules=no"];
+        let preview = dry_run.then_some(["--dry-run", "--no-verify"]).into_iter().flatten();
         let output =
-            self.run(
-                options
-                    .into_iter()
-                    .chain(preview)
-                    .chain(["--", &target.remote, &refspec]),
-            )?;
+            self.run(options.into_iter().chain(preview).chain(["--", &target.remote, &refspec]))?;
         Ok(dry_run.then(|| {
             text(&output)
                 .lines()

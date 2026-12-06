@@ -1,29 +1,32 @@
 mod github;
+mod history;
+mod preferences;
 mod preview;
 mod projects;
 mod view;
 mod watch;
 
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
 };
 
 use anyhow::{Context as _, Result};
-use gitui_rs::chrome::{
-    ChangeSelection, DiscardConfirmation, FileDirection, repo_name, step_detail_file,
-};
+use gitui_rs::chrome::{ChangeSelection, DiscardConfirmation, FileDirection, step_detail_file};
+use gitui_rs::git::history::HistoryFilter;
 use gitui_rs::git::{
     Change, ChangedFile, CommitMode, CommitSummary, LineStats, PendingStats, RefGroup, Reference,
     Repository, Status, SyncAction, SyncTargets,
 };
 use gitui_rs::history_graph::HistoryGraph;
 use gitui_rs::patch::Previews;
+use gitui_rs::repository_app::RepositoryApp;
 use gitui_rs::settings::Settings;
 use gpui::{
-    Context, Entity, FocusHandle, PathPromptOptions, PromptLevel, ScrollHandle, SharedString, Task,
-    Window,
+    Context, Entity, FocusHandle, Image, PromptLevel, ScrollHandle, SharedString, Task, Window,
+    WindowHandle,
 };
 use gpui_component::input::TextareaState;
 
@@ -42,6 +45,8 @@ pub struct Workspace {
     sync_status: Option<&'static str>,
     settings: Settings,
     settings_dirty: bool,
+    preferences: Option<WindowHandle<gpui_component::Root>>,
+    app_icons: RefCell<HashMap<String, Option<Arc<Image>>>>,
 }
 
 struct Tab {
@@ -49,6 +54,7 @@ struct Tab {
     summary: Summary,
     detail_scroll: ScrollHandle,
     preview_jobs: HashMap<usize, Task<()>>,
+    commit_stats_job: Option<Task<()>>,
     message: Entity<TextareaState>,
     open_groups: HashSet<&'static str>,
     split_diff: bool,
@@ -61,22 +67,30 @@ struct Catalog {
     locations: Arc<[RefGroup]>,
     commits: Arc<[CommitSummary]>,
     graph: Arc<HistoryGraph>,
-    has_head: bool,
+    head: Option<String>,
+    filter: HistoryFilter,
+    has_remote_branches: bool,
     author: Option<String>,
     sync: Arc<SyncTargets>,
 }
 
 impl Catalog {
-    fn load(repo: &Repository) -> Result<Self> {
+    fn load(repo: &Repository, filter: HistoryFilter) -> Result<Self> {
         let status = repo.status()?;
-        let (commits, head) = repo.branch_history()?;
+        let (commits, head) = repo.filtered_history(&filter)?;
+        let mut locations = repo.locations()?;
+        let has_remote_branches =
+            locations.iter().any(|group| group.title == "Remotes" && !group.refs.is_empty());
+        filter.filter_locations(&mut locations);
         Ok(Self {
             graph: Arc::new(HistoryGraph::new(&commits, head.as_deref())),
             pending_stats: status.pending_stats(),
             status,
-            locations: repo.locations()?.into(),
+            locations: locations.into(),
             commits: commits.into(),
-            has_head: head.is_some(),
+            head,
+            filter,
+            has_remote_branches,
             author: repo.author_identity().ok(),
             sync: Arc::new(repo.sync_targets()?),
         })
@@ -89,7 +103,9 @@ impl Catalog {
             locations: self.locations.clone(),
             commits: self.commits.clone(),
             graph: self.graph.clone(),
-            has_head: self.has_head,
+            head: self.head.clone(),
+            filter: self.filter.clone(),
+            has_remote_branches: self.has_remote_branches,
             author: self.author.clone(),
             sync: self.sync.clone(),
         }
@@ -135,24 +151,26 @@ enum SyncResult {
 }
 
 impl Worktree {
-    fn load(repo: Repository, preferred: Option<&Change>) -> Result<Self> {
-        let catalog = Arc::new(Catalog::load(&repo)?);
+    fn load(repo: Repository, filter: HistoryFilter, preferred: Option<&Change>) -> Result<Self> {
+        let catalog = Arc::new(Catalog::load(&repo, filter)?);
         let page = if catalog.status.has_changes() {
             Page::Working
+        } else if catalog.filter.search.is_some() && !catalog.commits.is_empty() {
+            Page::Commit(0)
         } else {
             catalog.graph.head.map_or(Page::Working, Page::Commit)
         };
-        let mut tree = Self::show(repo, catalog, page)?;
+        let commit_files = match page {
+            Page::Working => Vec::new(),
+            Page::Commit(index) => repo.commit_files(&catalog.commits[index])?,
+        };
+        let mut tree = Self::new(repo, catalog, page, commit_files);
         if let Some(file) = preferred {
             let changes = &tree.catalog.status.changes;
             if let Some(index) = changes
                 .iter()
                 .position(|change| change.area == file.area && change.file.path == file.file.path)
-                .or_else(|| {
-                    changes
-                        .iter()
-                        .position(|change| change.file.path == file.file.path)
-                })
+                .or_else(|| changes.iter().position(|change| change.file.path == file.file.path))
             {
                 tree.previews.expand(index);
             }
@@ -160,23 +178,19 @@ impl Worktree {
         Ok(tree)
     }
 
-    fn show(repo: Repository, catalog: Arc<Catalog>, page: Page) -> Result<Self> {
-        let commit_files = match page {
-            Page::Working => Arc::default(),
-            Page::Commit(index) => repo.commit_files(&catalog.commits[index])?.into(),
-        };
-        Ok(Self {
+    fn new(repo: Repository, catalog: Arc<Catalog>, page: Page, files: Vec<ChangedFile>) -> Self {
+        Self {
             repo,
             catalog,
             page,
-            commit_files,
+            commit_files: files.into(),
             previews: Previews::default(),
             detail_file: None,
-        })
+        }
     }
 
-    fn commit_totals(&self) -> LineStats {
-        LineStats::total(self.commit_files.iter()).unwrap_or_default()
+    fn commit_totals(&self) -> Option<LineStats> {
+        LineStats::total(self.commit_files.iter())
     }
 
     fn file_count(&self) -> usize {
@@ -215,10 +229,9 @@ impl Workspace {
         focus.focus(window, cx);
         let (settings, error) = match Settings::path().as_deref().map(Settings::load).transpose() {
             Ok(settings) => (settings.unwrap_or_default(), None),
-            Err(error) => (
-                Settings::default(),
-                Some(format!("Could not load settings: {error:#}")),
-            ),
+            Err(error) => {
+                (Settings::default(), Some(format!("Could not load settings: {error:#}")))
+            }
         };
         let mut workspace = Self {
             tabs: Vec::new(),
@@ -233,6 +246,8 @@ impl Workspace {
             sync_status: None,
             settings,
             settings_dirty: false,
+            preferences: None,
+            app_icons: RefCell::default(),
         };
         workspace.restore(paths, window, cx);
         workspace
@@ -265,113 +280,20 @@ impl Workspace {
         self.tab().map(|tab| &tab.tree)
     }
 
-    fn switch_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.busy && index < self.tabs.len() && self.active != index {
-            self.activate_tab(index, window, cx);
-            self.save_session();
-        }
-    }
-
-    fn activate_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.discard.cancel();
-        self.active = index;
-        self.watch_active(cx);
-        self.sync_status = None;
-        self.update_title(window);
-        self.tab_scroll.scroll_to_item(index);
-        self.focus.focus(window, cx);
-        cx.notify();
-    }
-
-    fn update_title(&self, window: &mut Window) {
-        let title = self.tree().map_or_else(
-            || "GitUI".into(),
-            |tree| format!("{} — GitUI", repo_name(tree.repo.root())),
-        );
-        window.set_window_title(&title);
-    }
-
-    fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || index >= self.tabs.len() {
-            return;
-        }
-        if self.tabs[index].message.read(cx).value().trim().is_empty() {
-            self.remove_tab(index, window, cx);
-            return;
-        }
-        self.discard.cancel();
-        self.busy = true;
-        cx.notify();
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            "Discard commit draft?",
-            None,
-            &["Keep Tab", "Discard Draft"],
-            cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            let discard = answer.await.ok() == Some(1);
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = false;
-                if discard {
-                    this.remove_tab(index, window, cx);
-                }
-                this.open_pending(window, cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn remove_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.tabs.remove(index);
-        self.activate_tab(
-            gitui_rs::chrome::tab_after_close(self.active, index, self.tabs.len()),
-            window,
-            cx,
-        );
-        self.save_session();
-    }
-
-    fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        self.discard.cancel();
-        self.busy = true;
-        cx.notify();
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Open Git Repository".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = prompt.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = false;
-                match result {
-                    Ok(Ok(Some(paths))) if !paths.is_empty() => this.open(paths, window, cx),
-                    Ok(Ok(_)) => {}
-                    Ok(Err(error)) => this.error = Some(error.to_string()),
-                    Err(error) => this.error = Some(error.to_string()),
-                }
-                this.open_pending(window, cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree() else { return };
-        if page != tree.page {
-            let (repo, catalog) = (tree.repo.clone(), tree.catalog.clone());
-            self.focus.focus(window, cx);
-            self.replace(window, cx, false, move || {
-                Worktree::show(repo, catalog, page)
-            });
+        if self.busy || tree.page == page {
+            return;
         }
+        let files = match page {
+            Page::Working => Vec::new(),
+            Page::Commit(index) => tree.catalog.commits[index].files.clone(),
+        };
+        let tree = Worktree::new(tree.repo.clone(), tree.catalog.clone(), page, files);
+        self.discard.cancel();
+        self.focus.focus(window, cx);
+        self.replace_tree(tree).load_commit_stats(cx);
+        cx.notify();
     }
 
     fn toggle_group(&mut self, group: &'static str, cx: &mut Context<Self>) {
@@ -426,6 +348,12 @@ impl Workspace {
         }
     }
 
+    fn open_in_app(&mut self, app: RepositoryApp, window: &Window, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree() else { return };
+        let root = tree.repo.root().to_owned();
+        self.run(window, cx, move || app.open(&root), |_, (), _, _| {});
+    }
+
     fn set_diff_layout(&mut self, split: bool, cx: &mut Context<Self>) {
         let tab = &mut self.tabs[self.active];
         if tab.split_diff != split {
@@ -449,7 +377,7 @@ impl Workspace {
         let Some(tab) = self.tab() else { return };
         let catalog = &tab.tree.catalog;
         let message = tab.message.read(cx).value();
-        if mode.allows(catalog.status.commit_state(), catalog.has_head, &message) {
+        if mode.allows(catalog.status.commit_state(), catalog.head.is_some(), &message) {
             self.update(Update::Commit(mode, message), window, cx);
         }
     }
@@ -457,6 +385,7 @@ impl Workspace {
     fn update(&mut self, action: Update, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree() else { return };
         let repo = tree.repo.clone();
+        let filter = tree.catalog.filter.clone();
         let clear_message = matches!(action, Update::Commit(..));
         self.replace(window, cx, clear_message, move || {
             let preferred = match action {
@@ -477,7 +406,8 @@ impl Workspace {
                     None
                 }
             };
-            Worktree::load(repo, preferred.as_ref()).context("Refresh failed; use ⌘R to reload.")
+            Worktree::load(repo, filter, preferred.as_ref())
+                .context("Refresh failed; use ⌘R to reload.")
         });
     }
 
@@ -493,10 +423,7 @@ impl Workspace {
         if self.busy || tab.tree.page != Page::Working {
             return;
         }
-        if let Some(files) = self
-            .discard
-            .press(selection, &tab.tree.catalog.status.changes)
-        {
+        if let Some(files) = self.discard.press(selection, &tab.tree.catalog.status.changes) {
             self.update(Update::Discard(files), window, cx);
         } else {
             cx.notify();
@@ -513,8 +440,8 @@ impl Workspace {
                 if let Some(details) = repo.sync(action, &catalog.sync)? {
                     return Ok(SyncResult::Preview(details));
                 }
-                let tree =
-                    Worktree::load(repo, None).context("Sync completed; use ⌘R to reload.")?;
+                let tree = Worktree::load(repo, catalog.filter.clone(), None)
+                    .context("Sync completed; use ⌘R to reload.")?;
                 Ok(SyncResult::Updated(tree))
             },
             move |this, result, window, cx| match result {
@@ -547,6 +474,7 @@ impl Workspace {
     fn replace_tree(&mut self, tree: Worktree) -> &mut Tab {
         let tab = &mut self.tabs[self.active];
         tab.preview_jobs.clear();
+        tab.commit_stats_job.take();
         tab.summary = Summary::new(&tree);
         tab.detail_scroll = ScrollHandle::new();
         tab.tree = tree;
@@ -563,10 +491,33 @@ impl Workspace {
         self.run(window, cx, work, move |this, tree, window, cx| {
             let tab = this.replace_tree(tree);
             if clear_message {
-                tab.message
-                    .update(cx, |message, cx| message.set_value("", window, cx));
+                tab.message.update(cx, |message, cx| message.set_value("", window, cx));
             }
         });
+    }
+
+    fn begin_busy(&mut self, cx: &mut Context<Self>) {
+        self.discard.cancel();
+        self.busy = true;
+        cx.notify();
+    }
+
+    fn finish_busy<T: 'static>(
+        window: &Window,
+        cx: &mut Context<Self>,
+        wait: impl Future<Output = T> + 'static,
+        finish: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let result = wait.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                finish(this, result, window, cx);
+                this.open_pending(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn run<T: Send + 'static>(
@@ -579,24 +530,13 @@ impl Workspace {
         if self.busy {
             return;
         }
-        self.discard.cancel();
-        self.busy = true;
         self.error = None;
         self.sync_status = None;
-        cx.notify();
+        self.begin_busy(cx);
         let task = cx.background_executor().spawn(async move { work() });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = false;
-                match result {
-                    Ok(result) => finish(this, result, window, cx),
-                    Err(error) => this.error = Some(format!("{error:#}")),
-                }
-                this.open_pending(window, cx);
-                cx.notify();
-            });
-        })
-        .detach();
+        Self::finish_busy(window, cx, task, move |this, result, window, cx| match result {
+            Ok(result) => finish(this, result, window, cx),
+            Err(error) => this.error = Some(format!("{error:#}")),
+        });
     }
 }

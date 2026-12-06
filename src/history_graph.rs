@@ -26,11 +26,7 @@ impl HistoryGraph {
             outgoing: head.map(|_| 0).into_iter().collect(),
         }];
         rows.extend(commits.iter().map(|commit| commit_row(commit, &mut lanes)));
-        Self {
-            rows,
-            lanes: lanes.len(),
-            head,
-        }
+        Self { rows, lanes: lanes.len(), head }
     }
 }
 
@@ -48,10 +44,7 @@ fn commit_row<'a>(commit: &'a CommitSummary, lanes: &mut Vec<Option<&'a str>>) -
         }
     }
 
-    let node = incoming
-        .first()
-        .copied()
-        .unwrap_or_else(|| vacant_lane(lanes));
+    let node = incoming.first().copied().unwrap_or_else(|| vacant_lane(lanes));
     // Keep each branch in its own lane until it actually reaches the shared parent.
     let outgoing = commit
         .parents
@@ -63,12 +56,7 @@ fn commit_row<'a>(commit: &'a CommitSummary, lanes: &mut Vec<Option<&'a str>>) -
             lane
         })
         .collect();
-    GraphRow {
-        node,
-        incoming,
-        through,
-        outgoing,
-    }
+    GraphRow { node, incoming, through, outgoing }
 }
 
 fn vacant_lane(lanes: &mut Vec<Option<&str>>) -> usize {

@@ -26,9 +26,7 @@ impl Previews {
 
     pub fn get(&self, index: usize) -> Option<Preview<'_>> {
         self.is_expanded(index).then(|| {
-            self.ready
-                .get(&index)
-                .map_or(Preview::Loading, |cached| Preview::Ready(&cached.patch))
+            self.ready.get(&index).map_or(Preview::Loading, |cached| Preview::Ready(&cached.patch))
         })
     }
 
@@ -53,11 +51,7 @@ impl Previews {
 
     pub fn all_expanded(&self, count: usize) -> bool {
         count > 0
-            && if self.all {
-                self.exceptions.is_empty()
-            } else {
-                self.exceptions.len() == count
-            }
+            && if self.all { self.exceptions.is_empty() } else { self.exceptions.len() == count }
     }
 
     pub fn toggle_all(&mut self, count: usize) {
@@ -116,13 +110,7 @@ impl Previews {
             (self.ready.get(&index), &patch),
             (Some(Cached { patch: Ok(old), .. }), Ok(new)) if old == new
         );
-        self.ready.insert(
-            index,
-            Cached {
-                patch,
-                stale: false,
-            },
-        );
+        self.ready.insert(index, Cached { patch, stale: false });
         changed
     }
 }

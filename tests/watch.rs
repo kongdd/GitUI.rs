@@ -13,16 +13,8 @@ const POLL: Duration = Duration::from_millis(50);
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 fn git(path: &Path, args: &[&str]) {
-    let output = Command::new("git")
-        .current_dir(path)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let output = Command::new("git").current_dir(path).args(args).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
 
 fn init(path: &Path) {
@@ -85,20 +77,11 @@ fn native_detects_atomic_save_external_stage_and_commit() {
     fs::write(path.join(".tmp"), "new\n").unwrap();
     fs::rename(path.join(".tmp"), path.join("tracked.txt")).unwrap();
     expect_file(&watch, "tracked.txt");
-    assert!(
-        repo.status()
-            .unwrap()
-            .changes
-            .iter()
-            .any(|change| change.area == Area::Working)
-    );
+    assert!(repo.status().unwrap().changes.iter().any(|change| change.area == Area::Working));
 
     git(path, &["add", "tracked.txt"]);
     expect_scope(&watch, RefreshScope::Working);
-    assert_eq!(
-        repo.status().unwrap().commit_state(),
-        gitui_rs::git::CommitState::Ready(1)
-    );
+    assert_eq!(repo.status().unwrap().commit_state(), gitui_rs::git::CommitState::Ready(1));
 
     commit(path, "external");
     expect_scope(&watch, RefreshScope::Repository);
@@ -112,10 +95,7 @@ fn native_detects_shared_refs_for_linked_worktrees() {
     fs::create_dir(&path).unwrap();
     init(&path);
     let linked = dir.path().join("linked\nworktree");
-    git(
-        &path,
-        &["worktree", "add", "--detach", linked.to_str().unwrap()],
-    );
+    git(&path, &["worktree", "add", "--detach", linked.to_str().unwrap()]);
     let repo = Repository::open(&linked).unwrap();
     let watch = Watch::open(&repo, Duration::from_secs(60)).unwrap();
 

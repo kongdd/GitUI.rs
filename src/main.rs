@@ -11,20 +11,13 @@ use workspace::Workspace;
 
 actions!(
     gitui,
-    [
-        OpenRepository,
-        CloseRepository,
-        Refresh,
-        Quit,
-        PreviousFile,
-        NextFile
-    ]
+    [OpenRepository, CloseRepository, OpenSettings, Refresh, Quit, PreviousFile, NextFile]
 );
 
 fn main() {
     let paths = std::env::args_os().skip(1).map(Into::into).collect();
     let (incoming, requests) = async_channel::unbounded();
-    let app = gpui_platform::application();
+    let app = gpui_platform::application().with_assets(gpui_kit_assets::Assets);
     app.on_open_urls(move |urls| {
         let paths: Vec<_> = urls
             .into_iter()
@@ -45,6 +38,7 @@ fn main() {
         cx.bind_keys([
             KeyBinding::new("cmd-o", OpenRepository, None),
             KeyBinding::new("cmd-w", CloseRepository, None),
+            KeyBinding::new("cmd-,", OpenSettings, None),
             KeyBinding::new("cmd-r", Refresh, None),
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("left", PreviousFile, Some("GitUI && !Input")),
@@ -55,7 +49,11 @@ fn main() {
             Menu {
                 name: "GitUI".into(),
                 disabled: false,
-                items: vec![MenuItem::action("Quit GitUI", Quit)],
+                items: vec![
+                    MenuItem::action("Settings…", OpenSettings),
+                    MenuItem::separator(),
+                    MenuItem::action("Quit GitUI", Quit),
+                ],
             },
             Menu {
                 name: "File".into(),
@@ -79,10 +77,10 @@ fn main() {
 }
 
 fn open_workspace(paths: Vec<PathBuf>, cx: &mut App) {
-    if let Some(window) = cx
-        .windows()
-        .into_iter()
-        .find_map(|window| window.downcast::<Root>())
+    if let Some(window) =
+        cx.windows().into_iter().filter_map(|window| window.downcast::<Root>()).find(|window| {
+            window.read(cx).is_ok_and(|root| root.view().clone().downcast::<Workspace>().is_ok())
+        })
     {
         let _ = window.update(cx, |root, window, cx| {
             window.activate_window();

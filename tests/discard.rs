@@ -4,14 +4,7 @@ use gitui_rs::{
 };
 
 fn change(area: Area, path: &str) -> Change {
-    Change {
-        area,
-        file: ChangedFile {
-            path: path.into(),
-            code: 'M',
-            stats: None,
-        },
-    }
+    Change { area, file: ChangedFile { path: path.into(), code: 'M', stats: None } }
 }
 
 #[test]

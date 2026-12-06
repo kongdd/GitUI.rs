@@ -1,19 +1,52 @@
 use chrono::{DateTime, Local};
 use gitui_rs::{chrome::history_time, git::CommitSummary};
-use gpui::{
-    Context, Div, FontWeight, IntoElement, SharedString, Stateful, Window, div, prelude::*, px, rgb,
-};
+use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
+
+use gpui_component::menu::ContextMenuExt;
 
 use super::{
-    HOVER, MUTED, Page, SELECTED, Sidebar, Workspace, Worktree, change_stats, chip, column,
-    history_graph, row, scroll,
+    HISTORY_ROW_HEIGHT, HOVER, MUTED, PANE_TOP_INSET, Page, SELECTED, Sidebar, Workspace, Worktree,
+    change_stats, chip, column, history_graph, history_menu::HistoryMenu, row, scroll,
 };
+use crate::workspace::history::HistoryTarget;
 
 impl Workspace {
     pub(super) fn history(&self, tree: &Worktree, window: &Window, cx: &Context<Self>) -> Div {
         let now = Local::now();
         let content = scroll("commits")
+            .pt(PANE_TOP_INSET)
             .child(self.history_row(tree, Page::Working, &now, cx))
+            .when_some(tree.catalog.filter.search.as_ref(), |list, search| {
+                list.child(
+                    row()
+                        .gap_1()
+                        .p_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(format!("{}: {}", search.branch.name, search.query)),
+                        )
+                        .child(super::button("clear-search", "Clear", !self.busy).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.history_filter(window, cx, |filter| filter.search = None);
+                            }),
+                        )),
+                )
+                .when(tree.catalog.commits.is_empty(), |list| {
+                    list.child(super::notice("No matching commits"))
+                })
+            })
+            .when(tree.catalog.commits.is_empty() && tree.catalog.filter.has_hidden(), |list| {
+                list.child(
+                    super::button("show-hidden", "Show Hidden Branches", !self.busy).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.history_filter(window, cx, |filter| filter.show_all())
+                        }),
+                    ),
+                )
+            })
             .children(
                 (0..tree.catalog.commits.len())
                     .map(|index| self.history_row(tree, Page::Commit(index), &now, cx)),
@@ -27,7 +60,7 @@ impl Workspace {
         page: Page,
         now: &DateTime<Local>,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> AnyElement {
         let (id, title, metadata, count) = match page {
             Page::Working => (
                 0,
@@ -47,11 +80,15 @@ impl Workspace {
         };
         let selected = tree.page == page;
         let is_head = tree.catalog.graph.head.map(Page::Commit) == Some(page);
-        row()
-            .id(("commit", id))
+        let key = match page {
+            Page::Working => SharedString::from("working-changes"),
+            Page::Commit(index) => SharedString::from(tree.catalog.commits[index].id().to_owned()),
+        };
+        let row = row()
+            .id(key)
             .role(gpui::Role::Button)
             .aria_label(title.clone())
-            .h(px(48.))
+            .h(HISTORY_ROW_HEIGHT)
             .flex_shrink_0()
             .cursor_pointer()
             .when(selected, |row| row.bg(rgb(SELECTED)))
@@ -85,23 +122,30 @@ impl Workspace {
                     )
                     .child(metadata),
             )
-            .on_click(cx.listener(move |this, _, window, cx| this.navigate(page, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.navigate(page, window, cx)));
+        if let Page::Commit(index) = page
+            && !self.busy
+        {
+            let menu = HistoryMenu {
+                workspace: cx.weak_entity(),
+                target: HistoryTarget {
+                    repo: tree.repo.clone(),
+                    catalog: tree.catalog.clone(),
+                    index,
+                },
+            };
+            row.context_menu(move |popup, window, cx| menu.build(popup, window, cx))
+                .into_any_element()
+        } else {
+            row.into_any_element()
+        }
     }
 }
 
 pub(super) fn commit_header(commit: &CommitSummary, tree: &Worktree) -> Div {
-    let hash = |value: &str| {
-        div()
-            .font_family("Menlo")
-            .text_size(px(11.))
-            .child(value.to_owned())
-    };
+    let hash = |value: &str| div().font_family("Menlo").text_size(px(11.)).child(value.to_owned());
     let author = format!("{} <{}>", commit.author, commit.author_email);
-    let parents = if commit.parents.is_empty() {
-        "—".into()
-    } else {
-        commit.parents.join("\n")
-    };
+    let parents = if commit.parents.is_empty() { "—".into() } else { commit.parents.join("\n") };
     column()
         .px_3()
         .pt_2()
@@ -110,34 +154,30 @@ pub(super) fn commit_header(commit: &CommitSummary, tree: &Worktree) -> Div {
         .child(commit_field("Commit Hash", hash(commit.id())))
         .child(commit_field("Tree", hash(&commit.tree_id)))
         .child(commit_field("Author", div().text_ellipsis().child(author)))
+        .child(commit_field("Date", commit.authored_at.format("%Y-%m-%d %H:%M:%S%:z").to_string()))
         .child(commit_field(
-            "Date",
-            commit
-                .authored_at
-                .format("%Y-%m-%d %H:%M:%S%:z")
-                .to_string(),
-        ))
-        .child(commit_field(
-            if commit.parents.len() > 1 {
-                "Parents"
-            } else {
-                "Parent"
-            },
+            if commit.parents.len() > 1 { "Parents" } else { "Parent" },
             hash(&parents),
         ))
         .child(commit_field(
             "Stats",
-            change_stats(tree.file_count(), Some(tree.commit_totals()), " changed"),
+            change_stats(tree.file_count(), tree.commit_totals(), " changed"),
         ))
         .child(
-            div()
-                .mt_2()
-                .mb_2()
+            column()
+                .my_2()
                 .p_2()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(15.))
-                .line_height(px(20.))
-                .child(commit.subject.clone()),
+                .gap_1()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(15.))
+                        .line_height(px(20.))
+                        .child(commit.subject.clone()),
+                )
+                .when(!commit.body.is_empty(), |message| {
+                    message.child(div().text_size(px(13.)).child(commit.body.clone()))
+                }),
         )
 }
 
@@ -163,12 +203,7 @@ fn commit_metadata(tree: &Worktree, index: usize, now: &DateTime<Local>) -> Div 
     let mut refs = tree.catalog.commit_refs(index).peekable();
     let author = metadata(&commit.author);
     if refs.peek().is_none() {
-        author.child(
-            div()
-                .flex_shrink_0()
-                .italic()
-                .child(history_time(commit.authored_at, now)),
-        )
+        author.child(div().flex_shrink_0().italic().child(history_time(commit.authored_at, now)))
     } else {
         author.children(refs.take(2).map(|(group, reference)| {
             chip(reference.name.clone())
@@ -188,12 +223,5 @@ fn metadata(label: &str) -> Div {
         .text_size(px(12.))
         .line_height(px(18.))
         .text_color(rgb(0x707070))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .italic()
-                .truncate()
-                .child(label.to_owned()),
-        )
+        .child(div().flex_1().min_w_0().italic().truncate().child(label.to_owned()))
 }

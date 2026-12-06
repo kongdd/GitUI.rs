@@ -37,10 +37,7 @@ impl RefreshScope {
                 let file = &change.file.path;
                 change.area != Area::Staged
                     && (paths.contains(file)
-                        || file
-                            .ancestors()
-                            .skip(1)
-                            .any(|parent| paths.contains(parent))
+                        || file.ancestors().skip(1).any(|parent| paths.contains(parent))
                         || paths.iter().any(|path| path.starts_with(file)))
             }
             Self::Working | Self::Repository => true,
@@ -66,10 +63,7 @@ impl Watch {
     }
 
     pub fn poll(repo: &Repository, interval: Duration) -> Result<Self> {
-        Self::start::<PollWatcher>(
-            &Paths::resolve(repo)?,
-            config().with_poll_interval(interval),
-        )
+        Self::start::<PollWatcher>(&Paths::resolve(repo)?, config().with_poll_interval(interval))
     }
 
     fn start<W: Watcher + Send + 'static>(paths: &Paths, config: Config) -> Result<Self> {
@@ -94,11 +88,7 @@ impl Watch {
             config,
         )?;
         watcher.update_paths(watch_roots)?;
-        Ok(Self {
-            _watcher: Box::new(watcher),
-            wake,
-            pending,
-        })
+        Ok(Self { _watcher: Box::new(watcher), wake, pending })
     }
 
     pub async fn ready(&self) -> bool {
@@ -158,14 +148,12 @@ impl Paths {
         }
         let write_time =
             event.kind == EventKind::Modify(ModifyKind::Metadata(MetadataKind::WriteTime));
-        event
-            .paths
-            .iter()
-            .filter_map(|path| self.path_scope(path, write_time))
-            .reduce(|mut scope, next| {
+        event.paths.iter().filter_map(|path| self.path_scope(path, write_time)).reduce(
+            |mut scope, next| {
                 scope.merge(next);
                 scope
-            })
+            },
+        )
     }
 
     fn path_scope(&self, path: &Path, write_time: bool) -> Option<RefreshScope> {
@@ -181,10 +169,7 @@ impl Paths {
         let path = path.strip_prefix(&self.root).ok()?;
         Some(if path == Path::new(".git") {
             RefreshScope::Repository
-        } else if path
-            .file_name()
-            .is_some_and(|name| name == ".gitattributes")
-        {
+        } else if path.file_name().is_some_and(|name| name == ".gitattributes") {
             RefreshScope::Working
         } else {
             RefreshScope::Paths(HashSet::from([path.to_owned()]))

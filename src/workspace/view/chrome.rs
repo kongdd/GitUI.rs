@@ -1,8 +1,8 @@
 use gitui_rs::chrome::{display_path, repo_name};
 use gitui_rs::git::{SyncAction, SyncTargets};
 use gpui::{
-    Anchor, Context, Div, FontWeight, Role, SharedString, Stateful, Svg, div, prelude::*, px,
-    relative, rgb, svg,
+    Anchor, Context, Div, ElementId, FontWeight, Role, ScrollHandle, SharedString, Stateful, Svg,
+    Window, div, prelude::*, px, relative, rgb, svg,
 };
 use gpui_component::{
     Disableable, Selectable, Sizable, TitleBar,
@@ -16,8 +16,10 @@ use crate::workspace::Update;
 
 const TAB_STRIP: u32 = 0xa8b1b9;
 const TOOLBAR: u32 = 0xc4cad0;
-const CONTROL: u32 = 0xdce1e5;
+pub(super) const CONTROL: u32 = 0xdce1e5;
 const CHROME_RULE: u32 = 0xb1bac1;
+const BRANCH_WIDTH_RATIO: f32 = 0.42;
+const BRANCH_MAX_WIDTH: f32 = 400.;
 
 macro_rules! outline {
     ($path:literal) => {
@@ -63,27 +65,22 @@ impl Workspace {
                 display_path(tree.repo.root(), home.as_deref())
             },
         );
-        TitleBar::new()
-            .bg(rgb(TOOLBAR))
-            .border_color(rgb(CHROME_RULE))
-            .child(
-                row()
-                    .h_full()
-                    .min_w_0()
-                    .gap_2()
-                    .when(self.tree().is_some(), |bar| {
-                        bar.child(icon(FOLDER, 15., 0x66737d))
-                    })
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_ellipsis()
-                            .text_size(px(12.))
-                            .text_color(rgb(0x46525c))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(title),
-                    ),
-            )
+        TitleBar::new().bg(rgb(TOOLBAR)).border_color(rgb(CHROME_RULE)).child(
+            row()
+                .h_full()
+                .min_w_0()
+                .gap_2()
+                .when(self.tree().is_some(), |bar| bar.child(icon(FOLDER, 15., 0x66737d)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .text_size(px(12.))
+                        .text_color(rgb(0x46525c))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(title),
+                ),
+        )
     }
 
     pub(super) fn repo_tabs(&self, cx: &Context<Self>) -> Div {
@@ -92,34 +89,22 @@ impl Workspace {
             .flex_shrink_0()
             .bg(rgb(TAB_STRIP))
             .child(
-                row()
-                    .id("repositories")
-                    .role(Role::TabList)
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.tab_scroll)
-                    .children(
-                        self.tabs
-                            .iter()
-                            .enumerate()
-                            .map(|(index, tab)| self.repo_tab(index, &tab.tree, cx)),
-                    ),
+                tab_strip("repositories", &self.tab_scroll).children(
+                    self.tabs
+                        .iter()
+                        .enumerate()
+                        .map(|(index, tab)| self.repo_tab(index, &tab.tree, cx)),
+                ),
             )
             .child(
-                row()
-                    .h_full()
-                    .border_l_1()
-                    .border_color(rgb(0x95a0a9))
-                    .child(
-                        icon_button("open", "Open Repository…", ADD, !self.busy)
-                            .ghost()
-                            .size(px(31.))
-                            .rounded_none()
-                            .tooltip("Open Repository (⌘O)")
-                            .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
-                    ),
+                row().h_full().border_l_1().border_color(rgb(0x95a0a9)).child(
+                    icon_button("open", "Open Repository…", ADD, !self.busy)
+                        .ghost()
+                        .size(px(31.))
+                        .rounded_none()
+                        .tooltip("Open Repository (⌘O)")
+                        .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
+                ),
             )
     }
 
@@ -160,8 +145,7 @@ impl Workspace {
                             .child(name.clone()),
                     )
                     .when(tree.catalog.status.has_changes(), |tab| {
-                        tab.aria_description("Uncommitted changes")
-                            .child(change_dot())
+                        tab.aria_description("Uncommitted changes").child(change_dot())
                     })
                     .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
                     .on_click(
@@ -179,7 +163,9 @@ impl Workspace {
             )
     }
 
-    pub(super) fn toolbar(&self, tree: &Worktree, cx: &Context<Self>) -> Div {
+    pub(super) fn toolbar(&self, tree: &Worktree, window: &Window, cx: &Context<Self>) -> Div {
+        let width = f32::from(window.viewport_size().width);
+        let controls_width = width - (width * BRANCH_WIDTH_RATIO).min(BRANCH_MAX_WIDTH);
         band(39., TOOLBAR)
             .px_1()
             .border_b_0()
@@ -190,11 +176,7 @@ impl Workspace {
                     .child(
                         icon_button("locations", "Toggle Locations", SIDEBAR, true)
                             .selected(self.settings.show_locations)
-                            .bg(rgb(if self.settings.show_locations {
-                                0xd1d8de
-                            } else {
-                                CONTROL
-                            }))
+                            .bg(rgb(if self.settings.show_locations { 0xd1d8de } else { CONTROL }))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_locations(cx))),
                     )
                     .child(
@@ -210,7 +192,8 @@ impl Workspace {
                         icon_button("github", "GitHub", GITHUB, !self.busy)
                             .bg(rgb(CONTROL))
                             .on_click(cx.listener(|this, _, window, cx| this.github(window, cx))),
-                    ),
+                    )
+                    .children(self.app_buttons(controls_width, cx)),
             )
             .child(branch_field(tree))
             .child(
@@ -221,11 +204,7 @@ impl Workspace {
                     .text_size(px(11.))
                     .text_color(rgb(MUTED))
                     .when_some(
-                        if self.busy {
-                            Some("Working…")
-                        } else {
-                            self.sync_status
-                        },
+                        if self.busy { Some("Working…") } else { self.sync_status },
                         |bar, status| bar.child(div().min_w_0().text_ellipsis().child(status)),
                     )
                     .child(self.sync_button(SyncAction::Pull, &tree.catalog.sync, cx))
@@ -235,17 +214,15 @@ impl Workspace {
 
     fn diff_modes(&self, cx: &Context<Self>) -> [Button; 2] {
         let split = self.tabs[self.active].split_diff;
-        [
-            (false, "Unified diff", UNIFIED_DIFF),
-            (true, "Side-by-side diff", SPLIT_DIFF),
-        ]
-        .map(|(layout, label, asset)| {
-            let selected = layout == split;
-            icon_button(label, label, asset, true)
-                .selected(selected)
-                .bg(rgb(if selected { SELECTED } else { CONTROL }))
-                .on_click(cx.listener(move |this, _, _, cx| this.set_diff_layout(layout, cx)))
-        })
+        [(false, "Unified diff", UNIFIED_DIFF), (true, "Side-by-side diff", SPLIT_DIFF)].map(
+            |(layout, label, asset)| {
+                let selected = layout == split;
+                icon_button(label, label, asset, true)
+                    .selected(selected)
+                    .bg(rgb(if selected { SELECTED } else { CONTROL }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_diff_layout(layout, cx)))
+            },
+        )
     }
 
     fn sync_button(
@@ -255,22 +232,12 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let (id, label, arrow, options, extra, extra_label) = match action {
-            SyncAction::Pull => (
-                "pull",
-                "Pull",
-                DOWN,
-                "Pull options",
-                SyncAction::Fetch,
-                "Fetch All Remotes",
-            ),
-            SyncAction::Push => (
-                "push",
-                "Push",
-                UP,
-                "Push options",
-                SyncAction::CheckPush,
-                "Check Push (Dry Run)",
-            ),
+            SyncAction::Pull => {
+                ("pull", "Pull", DOWN, "Pull options", SyncAction::Fetch, "Fetch All Remotes")
+            }
+            SyncAction::Push => {
+                ("push", "Push", UP, "Push options", SyncAction::CheckPush, "Check Push (Dry Run)")
+            }
             _ => unreachable!(),
         };
         let tooltip = targets.upstream_label().map_or_else(
@@ -288,42 +255,32 @@ impl Workspace {
             .id(id)
             .flex_shrink_0()
             .child(
-                icon_button(
-                    "primary",
-                    label,
-                    arrow,
-                    !self.busy && targets.allows(action),
-                )
-                .bg(rgb(CONTROL))
-                .px_0()
-                .rounded_none()
-                .rounded_tl(px(2.))
-                .rounded_bl(px(2.))
-                .tooltip(tooltip)
-                .on_click(cx.listener(move |this, _, window, cx| this.sync(action, window, cx))),
+                icon_button("primary", label, arrow, !self.busy && targets.allows(action))
+                    .bg(rgb(CONTROL))
+                    .px_0()
+                    .rounded_none()
+                    .rounded_tl(px(2.))
+                    .rounded_bl(px(2.))
+                    .tooltip(tooltip)
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.sync(action, window, cx)),
+                    ),
             )
             .child(div().w(px(1.)).h(px(27.)).bg(rgb(0xcbd3d9)))
             .child(
-                icon_button(
-                    "options",
-                    options,
-                    CARET,
-                    !self.busy && targets.allows(extra),
-                )
-                .bg(rgb(CONTROL))
-                .px_0()
-                .w(px(19.))
-                .rounded_none()
-                .rounded_tr(px(2.))
-                .rounded_br(px(2.))
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                    let workspace = workspace.clone();
-                    menu.item(
-                        PopupMenuItem::new(extra_label).on_click(move |_, window, cx| {
+                icon_button("options", options, CARET, !self.busy && targets.allows(extra))
+                    .bg(rgb(CONTROL))
+                    .px_0()
+                    .w(px(19.))
+                    .rounded_none()
+                    .rounded_tr(px(2.))
+                    .rounded_br(px(2.))
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                        let workspace = workspace.clone();
+                        menu.item(PopupMenuItem::new(extra_label).on_click(move |_, window, cx| {
                             let _ = workspace.update(cx, |this, cx| this.sync(extra, window, cx));
-                        }),
-                    )
-                }),
+                        }))
+                    }),
             )
     }
 
@@ -343,32 +300,17 @@ impl Workspace {
                     cx.listener(|this, _, window, cx| this.show_detail_file(None, window, cx)),
                 ),
             )
-            .child(
-                row()
-                    .id("detail-tabs")
-                    .role(Role::TabList)
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.tabs[self.active].detail_scroll)
-                    .children((0..tree.file_count()).map(|index| {
-                        let (file, _) = tree.file(index);
-                        let name = repo_name(&file.path).into_owned();
-                        let path = file.path.display().to_string();
-                        detail_tab(
-                            ("detail", index),
-                            name,
-                            path,
-                            tree.detail_file == Some(index),
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.show_detail_file(Some(index), window, cx)
-                            },
-                        ))
-                    })),
-            )
+            .child(tab_strip("detail-tabs", &self.tabs[self.active].detail_scroll).children(
+                (0..tree.file_count()).map(|index| {
+                    let (file, _) = tree.file(index);
+                    let name = repo_name(&file.path).into_owned();
+                    let path = file.path.display().to_string();
+                    detail_tab(("detail", index), name, path, tree.detail_file == Some(index))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.show_detail_file(Some(index), window, cx)
+                        }))
+                }),
+            ))
     }
 }
 
@@ -376,8 +318,8 @@ fn branch_field(tree: &Worktree) -> Div {
     let status = &tree.catalog.status;
     row()
         .h(px(26.))
-        .w(relative(0.42))
-        .max_w(px(400.))
+        .w(relative(BRANCH_WIDTH_RATIO))
+        .max_w(px(BRANCH_MAX_WIDTH))
         .px_2()
         .gap_2()
         .rounded(px(2.))
@@ -393,20 +335,23 @@ fn branch_field(tree: &Worktree) -> Div {
                 .child(status.branch.clone()),
         )
         .child(
-            div()
-                .w(px(6.))
-                .mr_1()
-                .flex_shrink_0()
-                .children(status.has_changes().then(change_dot)),
+            div().w(px(6.)).mr_1().flex_shrink_0().children(status.has_changes().then(change_dot)),
         )
 }
 
 fn change_dot() -> Div {
-    div()
-        .size(px(6.))
-        .flex_shrink_0()
-        .rounded_full()
-        .bg(rgb(0xa4762a))
+    div().size(px(6.)).flex_shrink_0().rounded_full().bg(rgb(0xa4762a))
+}
+
+fn tab_strip(id: &'static str, scroll: &ScrollHandle) -> Stateful<Div> {
+    row()
+        .id(id)
+        .role(Role::TabList)
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .overflow_x_scroll()
+        .track_scroll(scroll)
 }
 
 fn detail_tab(
@@ -432,12 +377,9 @@ fn detail_tab(
         .text_size(px(13.))
         .map(|tab| {
             if active {
-                tab.bg(rgb(PAPER))
-                    .border_color(rgb(PAPER))
-                    .font_weight(FontWeight::MEDIUM)
+                tab.bg(rgb(PAPER)).border_color(rgb(PAPER)).font_weight(FontWeight::MEDIUM)
             } else {
-                tab.text_color(rgb(MUTED))
-                    .hover(|style| style.bg(rgb(CONTROL)))
+                tab.text_color(rgb(MUTED)).hover(|style| style.bg(rgb(CONTROL)))
             }
         })
         .child(div().min_w_0().text_ellipsis().child(name))
@@ -445,6 +387,14 @@ fn detail_tab(
 }
 
 fn icon_button(id: &'static str, label: &str, asset: &'static str, enabled: bool) -> Button {
+    compact_button(id, label, enabled).child(icon(
+        asset,
+        14.,
+        if enabled { 0x42515e } else { 0x8b959d },
+    ))
+}
+
+pub(super) fn compact_button(id: impl Into<ElementId>, label: &str, enabled: bool) -> Button {
     Button::new(id)
         .small()
         .secondary()
@@ -455,13 +405,8 @@ fn icon_button(id: &'static str, label: &str, asset: &'static str, enabled: bool
         .accessibility_label(label.to_owned())
         .tooltip(label.to_owned())
         .disabled(!enabled)
-        .child(icon(asset, 14., if enabled { 0x42515e } else { 0x8b959d }))
 }
 
 fn icon(asset: &'static str, size: f32, color: u32) -> Svg {
-    svg()
-        .data(asset.as_bytes())
-        .size(px(size))
-        .flex_shrink_0()
-        .text_color(rgb(color))
+    svg().data(asset.as_bytes()).size(px(size)).flex_shrink_0().text_color(rgb(color))
 }

@@ -29,22 +29,10 @@ pub(super) fn row(graph: &Arc<HistoryGraph>, index: usize) -> impl IntoElement {
                 );
             }
             for &lane in &row.incoming {
-                edge(
-                    window,
-                    point(x(lane), bounds.top()),
-                    node,
-                    lane,
-                    working_link(lane),
-                );
+                edge(window, point(x(lane), bounds.top()), node, lane, working_link(lane));
             }
             for &lane in row.outgoing.iter().rev() {
-                edge(
-                    window,
-                    node,
-                    point(x(lane), bounds.bottom()),
-                    lane,
-                    index == 0,
-                );
+                edge(window, node, point(x(lane), bounds.bottom()), lane, index == 0);
             }
 
             let width = px(9_f32.min(step * 0.75));

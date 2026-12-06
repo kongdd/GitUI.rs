@@ -37,11 +37,7 @@ impl Workspace {
 
     pub(super) fn expand_control(&self, tree: &Worktree, cx: &Context<Self>) -> Stateful<Div> {
         let expanded = tree.previews.all_expanded(tree.file_count());
-        let label = if expanded {
-            "Collapse all"
-        } else {
-            "Expand all"
-        };
+        let label = if expanded { "Collapse all" } else { "Expand all" };
         row()
             .id("expand-all")
             .h(px(EXPAND_CONTROL_HEIGHT))
@@ -135,10 +131,7 @@ impl Workspace {
                         }
                     })
                     .child(if working {
-                        div()
-                            .min_w_0()
-                            .text_ellipsis()
-                            .child(path.to_string_lossy().into_owned())
+                        div().min_w_0().text_ellipsis().child(path.to_string_lossy().into_owned())
                     } else {
                         file_path(path)
                     })
@@ -181,32 +174,22 @@ fn trash_icon() -> Div {
         .bg(rgb(0xc8dfef))
         .child(div().w(px(5.)).h(px(1.)).bg(rgb(MUTED)))
         .child(div().w(px(10.)).h(px(1.)).bg(rgb(MUTED)))
-        .child(
-            div()
-                .mt(px(1.))
-                .w(px(7.))
-                .h(px(6.))
-                .rounded(px(1.))
-                .bg(rgb(MUTED)),
-        )
+        .child(div().mt(px(1.)).w(px(7.)).h(px(6.)).rounded(px(1.)).bg(rgb(MUTED)))
 }
 
 fn file_path(path: &Path) -> Div {
     row()
         .min_w_0()
         .text_size(px(12.))
-        .when_some(
-            path.parent().filter(|dir| !dir.as_os_str().is_empty()),
-            |row, directory| {
-                row.child(
-                    div()
-                        .min_w_0()
-                        .text_ellipsis()
-                        .text_color(rgb(MUTED))
-                        .child(format!("{}/", directory.display())),
-                )
-            },
-        )
+        .when_some(path.parent().filter(|dir| !dir.as_os_str().is_empty()), |row, directory| {
+            row.child(
+                div()
+                    .min_w_0()
+                    .text_ellipsis()
+                    .text_color(rgb(MUTED))
+                    .child(format!("{}/", directory.display())),
+            )
+        })
         .child(
             div()
                 .min_w_0()

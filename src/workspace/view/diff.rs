@@ -13,13 +13,10 @@ pub(super) fn view(patch: &str, split: bool) -> impl IntoElement {
     let body = if split {
         split_view(&visible, &spans).into_any_element()
     } else {
-        let rows = visible
-            .iter()
-            .zip(&spans)
-            .map(|(line, span)| match line.kind {
-                Kind::Note => hunk(line.text),
-                _ => code_row(line, span.clone(), [line.old, line.new]),
-            });
+        let rows = visible.iter().zip(&spans).map(|(line, span)| match line.kind {
+            Kind::Note => hunk(line.text),
+            _ => code_row(line, span.clone(), [line.old, line.new]),
+        });
         diff_pane("patch", rows).into_any_element()
     };
     column()
@@ -28,9 +25,7 @@ pub(super) fn view(patch: &str, split: bool) -> impl IntoElement {
         .line_height(px(17.))
         .whitespace_nowrap()
         .child(body)
-        .when(lines.next().is_some(), |body| {
-            body.child(notice("Preview truncated"))
-        })
+        .when(lines.next().is_some(), |body| body.child(notice("Preview truncated")))
 }
 
 fn split_view(lines: &[Line<'_>], spans: &[Range<usize>]) -> Div {
@@ -44,11 +39,7 @@ fn split_view(lines: &[Line<'_>], spans: &[Range<usize>]) -> Div {
                         return div().h(px(17.)).bg(rgb(0xf0f3f5));
                     };
                     let line = &lines[index];
-                    code_row(
-                        line,
-                        spans[index].clone(),
-                        [if old { line.old } else { line.new }],
-                    )
+                    code_row(line, spans[index].clone(), [if old { line.old } else { line.new }])
                 }
             });
             diff_pane(id, cells).flex_1().min_w_0()
@@ -57,10 +48,7 @@ fn split_view(lines: &[Line<'_>], spans: &[Range<usize>]) -> Div {
 }
 
 fn diff_pane(id: &'static str, rows: impl IntoIterator<Item = Div>) -> Stateful<Div> {
-    column()
-        .id(id)
-        .overflow_x_scroll()
-        .child(column().min_w_full().flex_shrink_0().children(rows))
+    column().id(id).overflow_x_scroll().child(column().min_w_full().flex_shrink_0().children(rows))
 }
 
 fn code_row<const N: usize>(
@@ -89,14 +77,7 @@ fn code_row<const N: usize>(
                 .text_color(rgb(MUTED))
                 .child(number.map(|n| n.to_string()).unwrap_or_default())
         }))
-        .child(
-            div()
-                .w(px(18.))
-                .flex_shrink_0()
-                .text_center()
-                .text_color(rgb(ink))
-                .child(marker),
-        )
+        .child(div().w(px(18.)).flex_shrink_0().text_center().text_color(rgb(ink)).child(marker))
         .child(code(line.text, span, highlight))
 }
 
@@ -108,10 +89,7 @@ fn code(text: &str, span: Range<usize>, highlight: u32) -> StyledText {
     let offset = |index| index + 3 * text[..index].bytes().filter(|byte| *byte == b'\t').count();
     styled.with_highlights([(
         offset(span.start)..offset(span.end),
-        HighlightStyle {
-            background_color: Some(rgb(highlight).into()),
-            ..Default::default()
-        },
+        HighlightStyle { background_color: Some(rgb(highlight).into()), ..Default::default() },
     )])
 }
 
