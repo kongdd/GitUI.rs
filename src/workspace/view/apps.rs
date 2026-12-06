@@ -17,9 +17,11 @@ use super::{
 };
 
 static VSCODE: LazyLock<Arc<Image>> =
-    LazyLock::new(|| svg_image(include_bytes!("icons/vscode.svg")));
-static ZED: LazyLock<Arc<Image>> = LazyLock::new(|| svg_image(include_bytes!("icons/zed.svg")));
-static REX: LazyLock<Arc<Image>> = LazyLock::new(|| svg_image(include_bytes!("icons/rex.svg")));
+    LazyLock::new(|| svg_image(include_bytes!("../../../assets/icons/vscode.svg")));
+static ZED: LazyLock<Arc<Image>> =
+    LazyLock::new(|| svg_image(include_bytes!("../../../assets/icons/zed.svg")));
+static REX: LazyLock<Arc<Image>> =
+    LazyLock::new(|| svg_image(include_bytes!("../../../assets/icons/rex.svg")));
 
 impl Workspace {
     pub(super) fn app_buttons(&self, width: f32, cx: &Context<Self>) -> Option<Div> {

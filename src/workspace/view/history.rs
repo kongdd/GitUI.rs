@@ -1,5 +1,5 @@
 use chrono::{DateTime, Local};
-use gitui_rs::{chrome::history_time, git::CommitSummary};
+use gitui_rs::{git::CommitSummary, ui::history_time};
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
 
 use gpui_component::menu::ContextMenuExt;

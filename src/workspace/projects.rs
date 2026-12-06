@@ -5,9 +5,9 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use gitui_rs::{
-    chrome::{repo_name, tab_after_close},
     git::Repository,
     session::Session,
+    ui::{repo_name, tab_after_close},
 };
 use gpui::{AppContext, Context, EntityId, PathPromptOptions, PromptLevel, ScrollHandle, Window};
 use gpui_component::input::TextareaState;

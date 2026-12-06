@@ -1,4 +1,4 @@
-use gitui_rs::patch::{Kind, SplitRow::*, lines, replacement_spans, split_rows};
+use gitui_rs::patch::{Kind, SplitRow::*, lines, path_change_spans, replacement_spans, split_rows};
 
 #[test]
 fn split_diff_aligns_context_and_replacements_and_keeps_hunks_separate() {
@@ -43,6 +43,29 @@ fn highlights_only_the_changed_bytes_of_balanced_replacements() {
     assert_eq!(&lines[2].text[spans[2][0].clone()], "unchang");
     assert_eq!(&lines[4].text[spans[4][0].clone()], "edit");
     assert!(spans[0].is_empty());
+}
+
+#[test]
+fn path_highlights_keep_the_shared_directory_and_filename_neutral() {
+    let old = "src/旧版/icons/GitUI.svg";
+    let new = "src/新版/icons/GitUI.svg";
+    let (removed, added) = path_change_spans(old, new);
+    assert_eq!(&old[removed[0].clone()], "旧");
+    assert_eq!(&new[added[0].clone()], "新");
+    assert_eq!((removed.len(), added.len()), (1, 1));
+}
+
+#[test]
+fn path_highlights_work_without_shared_edges() {
+    assert_eq!(path_change_spans("old", "new"), (vec![0..3], vec![0..3]));
+    assert_eq!(path_change_spans("x-y", "a-b"), (vec![0..1, 2..3], vec![0..1, 2..3]));
+}
+
+#[test]
+fn path_highlights_only_the_inserted_suffix() {
+    let (removed, added) = path_change_spans("main.rs", "main_test.rs");
+    assert!(removed.is_empty());
+    assert_eq!(added, vec![4..9]);
 }
 
 #[test]

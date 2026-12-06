@@ -121,9 +121,9 @@ fn names<'a>(apps: &[&'a RepositoryApp]) -> Vec<&'a str> {
 fn bundled_icons_rasterize_in_color() {
     let renderer = SvgRenderer::new(Arc::new(()));
     let icons: [&[u8]; 3] = [
-        include_bytes!("../src/workspace/view/icons/vscode.svg"),
-        include_bytes!("../src/workspace/view/icons/zed.svg"),
-        include_bytes!("../src/workspace/view/icons/rex.svg"),
+        include_bytes!("../assets/icons/vscode.svg"),
+        include_bytes!("../assets/icons/zed.svg"),
+        include_bytes!("../assets/icons/rex.svg"),
     ];
     for svg in icons {
         let image = renderer.render_single_frame(svg, 1.).unwrap();

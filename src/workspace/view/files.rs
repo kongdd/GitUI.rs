@@ -1,7 +1,12 @@
-use std::path::Path;
-
-use gitui_rs::{chrome::repo_name, git::Area, patch::Preview};
-use gpui::{AnyElement, Context, Div, FontWeight, Stateful, div, prelude::*, px, rgb};
+use gitui_rs::{
+    git::{Area, ChangedFile},
+    patch::{Preview, path_change_spans},
+    ui::repo_name,
+};
+use gpui::{
+    AnyElement, Context, Div, FontWeight, HighlightStyle, Stateful, StyledText, div, prelude::*,
+    px, rgb,
+};
 
 use super::{
     ChangeSelection, HOVER, MUTED, PAPER, UNTRACKED, Workspace, Worktree, column, diff, disclosure,
@@ -9,6 +14,7 @@ use super::{
 };
 
 pub(super) const EXPAND_CONTROL_HEIGHT: f32 = 29.;
+const RENAME_ARROW: &str = " → ";
 
 impl Workspace {
     pub(super) fn focused_file(
@@ -28,7 +34,7 @@ impl Workspace {
                     .px_3()
                     .gap_2()
                     .bg(rgb(0xd8e9f5))
-                    .child(div().flex_1().min_w_0().child(file_path(&file.path)))
+                    .child(div().flex_1().min_w_0().child(file_path(file, false)))
                     .when_some(file.stats, |row, stats| row.child(line_counts(stats)))
                     .children(self.change_actions(ChangeSelection::File(index), cx)),
             )
@@ -75,7 +81,6 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let (file, change) = tree.file(index);
-        let path = &file.path;
         let expanded = tree.previews.is_expanded(index);
         let working = change.is_some();
         let area = change.map(|change| change.area);
@@ -106,10 +111,10 @@ impl Workspace {
                 row()
                     .id("show-diff")
                     .role(gpui::Role::Button)
-                    .aria_label(if file.code == 'D' {
-                        format!("Deleted: {}", path.display())
-                    } else {
-                        path.to_string_lossy().into_owned()
+                    .aria_label(match file.code {
+                        'D' => format!("Deleted: {}", file.path.display()),
+                        'R' => format!("Renamed: {}", file_label(file)),
+                        _ => file_label(file),
                     })
                     .aria_expanded(expanded)
                     .h_full()
@@ -123,7 +128,7 @@ impl Workspace {
                         if file.code == 'D' {
                             label.child(trash_icon())
                         } else {
-                            label.when(change.is_some(), |label| {
+                            label.when(working || file.old_path.is_some(), |label| {
                                 label.child(
                                     div()
                                         .w(px(17.))
@@ -136,11 +141,7 @@ impl Workspace {
                             })
                         }
                     })
-                    .child(if working {
-                        div().min_w_0().text_ellipsis().child(path.to_string_lossy().into_owned())
-                    } else {
-                        file_path(path)
-                    })
+                    .child(file_path(file, working))
                     .when_some(file.stats, |label, stats| label.child(line_counts(stats)))
                     .on_click(cx.listener(move |this, _, _, cx| this.select_file(index, pin, cx))),
             )
@@ -183,7 +184,35 @@ fn trash_icon() -> Div {
         .child(div().mt(px(1.)).w(px(7.)).h(px(6.)).rounded(px(1.)).bg(rgb(MUTED)))
 }
 
-fn file_path(path: &Path) -> Div {
+fn file_label(file: &ChangedFile) -> String {
+    match &file.old_path {
+        Some(old) => format!("{}{RENAME_ARROW}{}", old.display(), file.path.display()),
+        None => file.path.display().to_string(),
+    }
+}
+
+fn rename_path(old: &str, new: &str) -> StyledText {
+    let (removed, added) = path_change_spans(old, new);
+    let offset = old.len() + RENAME_ARROW.len();
+    let style = |color| HighlightStyle { color: Some(rgb(color).into()), ..Default::default() };
+    let red = style(0xff0000);
+    let green = style(0x009900);
+    let removed = removed.into_iter().map(|span| (span, red));
+    let added = added.into_iter().map(|span| (span.start + offset..span.end + offset, green));
+    StyledText::new(format!("{old}{RENAME_ARROW}{new}")).with_highlights(removed.chain(added))
+}
+
+fn file_path(file: &ChangedFile, working: bool) -> Div {
+    if let Some(old) = &file.old_path {
+        return div()
+            .min_w_0()
+            .text_ellipsis()
+            .child(rename_path(&old.to_string_lossy(), &file.path.to_string_lossy()));
+    }
+    if working {
+        return div().min_w_0().text_ellipsis().child(file_label(file));
+    }
+    let path = file.path.as_path();
     row()
         .min_w_0()
         .text_size(px(12.))

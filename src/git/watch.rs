@@ -34,11 +34,11 @@ impl RefreshScope {
     pub fn affects(&self, change: &Change) -> bool {
         match self {
             Self::Paths(paths) => {
-                let file = &change.file.path;
                 change.area != Area::Staged
-                    && (paths.contains(file)
-                        || file.ancestors().skip(1).any(|parent| paths.contains(parent))
-                        || paths.iter().any(|path| path.starts_with(file)))
+                    && change.file.paths().any(|file| {
+                        file.ancestors().any(|parent| paths.contains(parent))
+                            || paths.iter().any(|path| path.starts_with(file))
+                    })
             }
             Self::Working | Self::Repository => true,
         }

@@ -101,7 +101,7 @@ pub fn replacement_spans(lines: &[Line<'_>]) -> Vec<Vec<Range<usize>>> {
         if deleted == inserted {
             for old in index..index + deleted {
                 let new = old + deleted;
-                (spans[old], spans[new]) = changed_spans(lines[old].text, lines[new].text);
+                (spans[old], spans[new]) = changed_spans(lines[old].text, lines[new].text, true);
             }
         }
         index += (deleted + inserted).max(1);
@@ -118,11 +118,19 @@ fn run_len(lines: &[Line<'_>], kind: Kind) -> usize {
     lines.iter().take_while(|line| line.kind == kind).count()
 }
 
-fn changed_spans(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+pub fn path_change_spans(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+    changed_spans(old, new, false)
+}
+
+fn changed_spans(
+    old: &str,
+    new: &str,
+    require_shared_edge: bool,
+) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
     let prefix = matching_bytes(old.chars(), new.chars());
     let suffix = matching_bytes(old[prefix..].chars().rev(), new[prefix..].chars().rev());
     let (mut removed, mut added) = (Vec::new(), Vec::new());
-    if prefix + suffix == 0 {
+    if require_shared_edge && prefix + suffix == 0 {
         return (removed, added);
     }
     let (old, new) = (&old[prefix..old.len() - suffix], &new[prefix..new.len() - suffix]);

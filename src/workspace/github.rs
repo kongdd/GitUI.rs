@@ -1,10 +1,10 @@
 use anyhow::bail;
 use gitui_rs::{
-    chrome::repo_name,
     git::{
         Repository,
         github::{GitHub, GitHubTarget, Visibility, valid_name},
     },
+    ui::repo_name,
 };
 use gpui::{AppContext, Context, Entity, WeakEntity, Window, div, prelude::*, px};
 use gpui_component::{

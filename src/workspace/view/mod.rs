@@ -19,8 +19,8 @@ pub use tab_drag::WorkspaceWindow;
 
 use std::sync::Arc;
 
-use gitui_rs::chrome::{ChangeSelection, FileDirection, Sidebar};
 use gitui_rs::git::LineStats;
+use gitui_rs::ui::{ChangeSelection, FileDirection, Sidebar};
 use gpui::{
     Context, Div, ElementId, Image, ImageFormat, MouseButton, Pixels, SharedString, Stateful, Svg,
     Window, div, prelude::*, px, rgb, svg,

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     io::{Seek, Write},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use super::{Area, Change, IndexAction, Repository, finish, git_command};
+use super::{Area, Change, IndexAction, Repository, file_pathspec, finish, git_command};
 
 impl Repository {
     pub fn change_index(&self, change: &Change) -> Result<()> {
@@ -34,15 +34,17 @@ impl Repository {
         for change in changes {
             let path = &change.file.path;
             ensure!(
-                change.area == Area::Working && working.contains(path),
+                change.area == Area::Working && working.get(path) == Some(&change.file.old_path),
                 "{} is no longer an unstaged tracked change. Refresh and try again.",
                 path.display()
             );
-            ensure!(
-                !self.root().join(path).symlink_metadata().is_ok_and(|meta| meta.is_dir()),
-                "Refusing to discard a directory: {}",
-                path.display()
-            );
+            for path in change.file.paths() {
+                ensure!(
+                    !self.root().join(path).symlink_metadata().is_ok_and(|meta| meta.is_dir()),
+                    "Refusing to discard a directory: {}",
+                    path.display()
+                );
+            }
         }
         self.run_on_changes(&["restore", "--worktree", "--no-recurse-submodules"], changes)
     }
@@ -58,7 +60,7 @@ impl Repository {
         for change in changes {
             let path = &change.file.path;
             ensure!(
-                change.area == Area::Untracked && untracked.contains(path),
+                change.area == Area::Untracked && untracked.contains_key(path),
                 "{} is no longer untracked. Refresh and try again.",
                 path.display()
             );
@@ -75,24 +77,25 @@ impl Repository {
         Ok(())
     }
 
-    fn paths_in(&self, area: Area) -> Result<HashSet<PathBuf>> {
+    fn paths_in(&self, area: Area) -> Result<HashMap<PathBuf, Option<PathBuf>>> {
         Ok(self
             .changes()?
             .into_iter()
             .filter(|change| change.area == area)
-            .map(|change| change.file.path)
+            .map(|change| (change.file.path, change.file.old_path))
             .collect())
     }
 
     fn run_on_changes(&self, args: &[&str], changes: &[Change]) -> Result<()> {
         ensure!(!changes.is_empty(), "No files selected");
         let mut paths = tempfile::tempfile()?;
-        for change in changes {
-            paths.write_all(change.file.path.as_os_str().as_bytes())?;
+        for path in changes.iter().flat_map(|change| change.file.paths()) {
+            paths.write_all(file_pathspec(path).as_bytes())?;
             paths.write_all(b"\0")?;
         }
         paths.rewind()?;
         let output = git_command(self.root())
+            .arg("--no-literal-pathspecs")
             .args(args)
             .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
             .stdin(paths)

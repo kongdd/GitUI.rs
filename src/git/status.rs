@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 
-use super::{ChangedFile, CommitState, LineStats, Repository, git_path};
+use super::{ChangedFile, CommitState, LineStats, Repository, diff::FIND_RENAMES, git_path};
 
 #[derive(PartialEq, Eq)]
 pub struct Status {
@@ -211,7 +211,7 @@ impl Repository {
             "status",
             "--porcelain=v1",
             "-z",
-            "--no-renames",
+            FIND_RENAMES,
             "--untracked-files=all",
         ])?;
         Ok(parse_status(&bytes))
@@ -220,13 +220,23 @@ impl Repository {
 
 fn parse_status(bytes: &[u8]) -> Vec<Change> {
     let mut changes = Vec::new();
-    for entry in bytes.split(|&byte| byte == 0) {
+    let mut records = bytes.split(|&byte| byte == 0);
+    while let Some(entry) = records.next() {
         let [index, work, b' ', path @ ..] = entry else {
             continue;
         };
+        let paired = |code| matches!(code, 'R' | 'C');
+        // Porcelain -z puts the destination before the source.
+        let old_path = if paired(char::from(*index)) || paired(char::from(*work)) {
+            let Some(source) = records.next() else { break };
+            Some(git_path(source))
+        } else {
+            None
+        };
         let mut add = |area, code| {
+            let old_path = if paired(code) { old_path.clone() } else { None };
             changes.push(Change {
-                file: ChangedFile { path: git_path(path), code, stats: None },
+                file: ChangedFile { path: git_path(path), old_path, code, stats: None },
                 area,
             })
         };

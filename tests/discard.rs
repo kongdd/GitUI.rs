@@ -1,10 +1,10 @@
 use gitui_rs::{
-    chrome::{ChangeSelection::*, RemovalConfirmation},
     git::{Area, Change, ChangedFile, RemovalAction},
+    ui::{ChangeSelection::*, RemovalConfirmation},
 };
 
 fn change(area: Area, path: &str) -> Change {
-    Change { area, file: ChangedFile { path: path.into(), code: 'M', stats: None } }
+    Change { area, file: ChangedFile { path: path.into(), old_path: None, code: 'M', stats: None } }
 }
 
 #[test]

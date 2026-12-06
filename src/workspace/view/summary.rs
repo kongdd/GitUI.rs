@@ -1,4 +1,4 @@
-use gitui_rs::{chrome::pinned_file_top, git::ChangeGroup};
+use gitui_rs::{git::ChangeGroup, ui::pinned_file_top};
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Canvas, Context, Div, FontWeight, ListAlignment,
     ListState, Pixels, Stateful, Window, canvas, div, list, point, prelude::*, px,

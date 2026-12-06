@@ -182,6 +182,96 @@ fn stages_and_unstages_a_batch_without_touching_unselected_paths() {
 }
 
 #[test]
+fn shows_an_exact_rename_as_one_file_without_text_changes() {
+    let dir = init();
+    let root = dir.path();
+    let (old, new) = ("?? old\t[.]\n.txt", "assets/-new.txt");
+    fs::write(root.join(old), "original\n").unwrap();
+    git(root, &["add", "--", old]);
+    git(root, &["commit", "-m", "Add original file"]);
+    fs::create_dir(root.join("assets")).unwrap();
+    git(root, &["mv", "--", old, new]);
+
+    let repo = Repository::open(root).unwrap();
+    let status = repo.status().unwrap();
+    assert_eq!(status.commit_state(), CommitState::Ready(1));
+    let [rename] = status.changes.as_slice() else { panic!("expected one rename") };
+    assert_eq!(rename.area, Area::Staged);
+    assert_eq!(rename.file.code, 'R');
+    assert_eq!(rename.file.old_path.as_deref(), Some(Path::new(old)));
+    assert_eq!(rename.file.path, Path::new(new));
+    assert_eq!(rename.file.stats, Some(LineStats::default()));
+    let patch = repo.diff(rename).unwrap();
+    assert!(patch.contains("similarity index 100%\nrename from "));
+    assert!(patch.contains(&format!("\nrename to {new}\n")));
+    assert!(!patch.contains("\n@@"));
+
+    fs::write(root.join(new), "working edit\n").unwrap();
+    let working = find(&repo, new, Area::Working);
+    assert_eq!(working.file.code, 'M');
+    assert_eq!(working.file.old_path, None);
+    assert!(repo.diff(&working).unwrap().contains("-original\n+working edit"));
+    assert_eq!(repo.diff(rename).unwrap(), patch);
+
+    repo.commit("Move file").unwrap();
+    let commits = repo.recent_commits().unwrap();
+    assert_eq!(commits.len(), 2);
+    assert!(repo.commit_files(&commits[0]).unwrap() == [rename.file.clone()]);
+    assert_eq!(repo.commit_diff(&commits[0], Path::new(new)).unwrap(), patch);
+}
+
+#[test]
+fn stages_and_unstages_both_paths_of_a_rename() {
+    let dir = init();
+    let root = dir.path();
+    fs::write(root.join("before"), "original\n").unwrap();
+    git(root, &["add", "before"]);
+    git(root, &["commit", "-m", "Add file"]);
+    fs::rename(root.join("before"), root.join("after")).unwrap();
+    git(root, &["add", "-N", "after"]);
+    fs::write(root.join("unrelated"), "separate\n").unwrap();
+    git(root, &["add", "unrelated"]);
+
+    let repo = Repository::open(root).unwrap();
+    let working = find(&repo, "after", Area::Working);
+    assert_eq!(working.file.old_path.as_deref(), Some(Path::new("before")));
+    repo.change_index(&working).unwrap();
+    let staged = find(&repo, "after", Area::Staged);
+    assert_eq!(working.file.old_path, staged.file.old_path);
+    assert_eq!(repo.status().unwrap().commit_state(), CommitState::Ready(2));
+
+    repo.change_index(&staged).unwrap();
+    assert_eq!(repo.status().unwrap().commit_state(), CommitState::Ready(1));
+    assert_eq!(find(&repo, "unrelated", Area::Staged).file.code, 'A');
+    assert_eq!(find(&repo, "after", Area::Untracked).file.code, '?');
+    assert_eq!(find(&repo, "before", Area::Working).file.code, 'D');
+    assert_eq!(fs::read(root.join("after")).unwrap(), b"original\n");
+}
+
+#[test]
+fn rename_does_not_include_sibling_changes_when_a_path_was_a_directory() {
+    let dir = init();
+    let root = dir.path();
+    fs::create_dir(root.join("folder")).unwrap();
+    fs::write(root.join("folder/old"), "original\n").unwrap();
+    fs::write(root.join("folder/sibling"), "unrelated\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "Add files"]);
+    fs::rename(root.join("folder/old"), root.join("moved")).unwrap();
+    fs::remove_dir_all(root.join("folder")).unwrap();
+    fs::rename(root.join("moved"), root.join("folder")).unwrap();
+    git(root, &["add", "-A"]);
+
+    let repo = Repository::open(root).unwrap();
+    let rename = find(&repo, "folder", Area::Staged);
+    let patch = repo.diff(&rename).unwrap();
+    assert!(patch.contains("rename from folder/old\nrename to folder\n"));
+    assert!(!patch.contains("folder/sibling"));
+    let _ = repo.change_index(&rename);
+    assert_eq!(find(&repo, "folder/sibling", Area::Staged).file.code, 'D');
+}
+
+#[test]
 fn discards_only_selected_unstaged_tracked_changes() {
     let dir = init();
     let root = dir.path();

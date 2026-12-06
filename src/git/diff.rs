@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    ffi::OsStr,
+    ffi::OsString,
     io::Read,
     path::{Path, PathBuf},
     process::Stdio,
@@ -9,17 +9,20 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 
 use super::{
-    Area, Change, CommitSummary, Repository, command, finish, git_command, git_path, text,
+    Area, Change, CommitSummary, Repository, command, file_pathspec, finish, git_command, git_path,
+    text,
 };
 
 const COMMIT_SHOW: [&str; 5] =
     ["show", "--diff-merges=first-parent", "--format=", "--no-notes", "--no-show-signature"];
 
+pub(super) const FIND_RENAMES: &str = "--find-renames=100%";
+
 const DIFF_OPTIONS: [&str; 8] = [
     "--no-ext-diff",
     "--no-textconv",
     "--no-color",
-    "--no-renames",
+    FIND_RENAMES,
     "--unified=3",
     "--output-indicator-new=+",
     "--output-indicator-old=-",
@@ -27,13 +30,20 @@ const DIFF_OPTIONS: [&str; 8] = [
 ];
 
 const NUMSTAT_OPTIONS: [&str; 5] =
-    ["--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z"];
+    ["--no-ext-diff", "--no-textconv", FIND_RENAMES, "--numstat", "-z"];
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct ChangedFile {
     pub path: PathBuf,
+    pub old_path: Option<PathBuf>,
     pub code: char,
     pub stats: Option<LineStats>,
+}
+
+impl ChangedFile {
+    pub(super) fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.old_path.as_deref().into_iter().chain([self.path.as_path()])
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,17 +86,23 @@ impl Repository {
     }
 
     pub(super) fn untracked_stats(&self, path: &Path) -> Option<LineStats> {
-        let bytes = self.file_diff(Area::Untracked, path, &NUMSTAT_OPTIONS).ok()?;
+        let bytes = self.file_diff(Area::Untracked, [path], &NUMSTAT_OPTIONS).ok()?;
         parse_numstat(&bytes).remove(path)
     }
 
     pub fn commit_diff(&self, commit: &CommitSummary, path: &Path) -> Result<String> {
-        let args = COMMIT_SHOW
+        let old_path = commit
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .and_then(|file| file.old_path.as_deref());
+        let args = ["--no-literal-pathspecs"]
             .into_iter()
+            .chain(COMMIT_SHOW)
             .chain(DIFF_OPTIONS)
             .chain([commit.id(), "--"])
-            .map(OsStr::new)
-            .chain([path.as_os_str()]);
+            .map(OsString::from)
+            .chain(old_path.into_iter().chain([path]).map(file_pathspec));
         Ok(text(&self.run(args)?))
     }
 
@@ -113,11 +129,16 @@ impl Repository {
     }
 
     pub fn diff(&self, change: &Change) -> Result<String> {
-        let bytes = self.file_diff(change.area, &change.file.path, &DIFF_OPTIONS)?;
+        let bytes = self.file_diff(change.area, change.file.paths(), &DIFF_OPTIONS)?;
         Ok(text(&bytes))
     }
 
-    fn file_diff(&self, area: Area, path: &Path, options: &[&str]) -> Result<Vec<u8>> {
+    fn file_diff<'a>(
+        &self,
+        area: Area,
+        paths: impl IntoIterator<Item = &'a Path>,
+        options: &[&'a str],
+    ) -> Result<Vec<u8>> {
         let mode = match area {
             Area::Working => None,
             Area::Staged => Some("--cached"),
@@ -125,14 +146,16 @@ impl Repository {
             Area::Conflicted => bail!("Resolve this conflict outside GitUI, then refresh."),
         };
         let untracked = area == Area::Untracked;
-        let args = ["--no-optional-locks", "diff"]
+        let args = ["--no-literal-pathspecs", "--no-optional-locks", "diff"]
             .into_iter()
             .chain(mode)
             .chain(options.iter().copied())
             .chain(["--"])
-            .map(OsStr::new)
-            .chain(untracked.then_some(OsStr::new("/dev/null")))
-            .chain([path.as_os_str()]);
+            .chain(untracked.then_some("/dev/null"))
+            .map(OsString::from)
+            .chain(paths.into_iter().map(|path| {
+                if untracked { path.as_os_str().to_os_string() } else { file_pathspec(path) }
+            }));
         finish(command(self.root(), args)?, untracked)
     }
 }
@@ -148,7 +171,7 @@ fn parse_numstat(bytes: &[u8]) -> HashMap<PathBuf, LineStats> {
         else {
             continue;
         };
-        // A no-index diff emits an empty path followed by the old and new paths.
+        // Renames and no-index diffs put both paths after the empty path field.
         if path.is_empty() {
             let Some(new_path) = records.nth(1) else {
                 break;

@@ -131,6 +131,18 @@ fn git_path(bytes: &[u8]) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(bytes))
 }
 
+fn file_pathspec(path: &Path) -> OsString {
+    // Literal pathspecs also select descendants; an escaped glob matches only this file.
+    let mut spec = b":(top,glob)".to_vec();
+    for (index, byte) in path.as_os_str().as_bytes().iter().copied().enumerate() {
+        if index == 0 || matches!(byte, b'\\' | b'*' | b'?' | b'[') {
+            spec.push(b'\\');
+        }
+        spec.push(byte);
+    }
+    OsString::from_vec(spec)
+}
+
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }

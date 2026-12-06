@@ -10,7 +10,7 @@ APP=target/GitUI.app
 cargo build --locked --release --target-dir target
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/gitui-rs "$APP/Contents/MacOS/"
-cp packaging/Info.plist "$APP/Contents/"
+cp assets/Info.plist "$APP/Contents/"
 install -m 755 scripts/gitui "$APP/Contents/Resources/gitui"
 ./scripts/build-icon.sh "$APP/Contents/Resources/GitUI.icns"
 codesign --force --options runtime --sign "$SIGN_IDENTITY" "$APP"

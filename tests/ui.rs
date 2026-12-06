@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use chrono::DateTime;
-use gitui_rs::chrome::{
+use gitui_rs::ui::{
     FileDirection::*, Sidebar, display_path, history_time, pinned_file_top, step_detail_file,
     tab_after_close,
 };

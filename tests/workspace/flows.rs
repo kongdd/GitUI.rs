@@ -6,7 +6,6 @@ use std::{
 };
 
 use gitui_rs::{
-    chrome::ChangeSelection,
     git::{
         Area, CommitMode, SyncAction,
         history::{CommitAction, HistoryEdit, HistoryOperation, ResetMode, history_edits},
@@ -14,6 +13,7 @@ use gitui_rs::{
     patch::Preview,
     session::Session,
     settings::Settings,
+    ui::ChangeSelection,
 };
 use gpui::{
     Action, App, AppContext, Bounds, Context, Entity, Modifiers, MouseButton, MouseMoveEvent,
@@ -131,6 +131,18 @@ fn renders_highlighted_replacements_in_both_diff_layouts() {
         window.draw();
         inspect(&window, |this, _| assert_eq!(this.tab().unwrap().split_diff, split));
     }
+}
+
+#[test]
+fn renders_a_unicode_rename_in_the_list_and_focused_view() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "same content\n", "Add file");
+    git(&repo, &["mv", "file.txt", "改名.txt"]);
+
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    dispatch(&mut window, NextFile);
+    assert_patch(&mut window, &app, "similarity index 100%");
 }
 
 #[test]

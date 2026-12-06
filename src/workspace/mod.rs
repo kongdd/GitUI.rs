@@ -9,7 +9,7 @@ mod view;
 mod watch;
 
 #[cfg(test)]
-#[path = "../tests/workspace/flows.rs"]
+#[path = "../../tests/workspace/flows.rs"]
 mod tests;
 
 use std::{
@@ -20,7 +20,6 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-use gitui_rs::chrome::{ChangeSelection, FileDirection, RemovalConfirmation, step_detail_file};
 use gitui_rs::git::history::HistoryFilter;
 use gitui_rs::git::{
     Change, ChangedFile, CommitMode, CommitSummary, LineStats, PendingStats, RefGroup, Reference,
@@ -31,6 +30,7 @@ use gitui_rs::patch::{Patch, Previews};
 use gitui_rs::repository_app::RepositoryApp;
 use gitui_rs::session::Session;
 use gitui_rs::settings::Settings;
+use gitui_rs::ui::{ChangeSelection, FileDirection, RemovalConfirmation, step_detail_file};
 use gpui::{
     AppContext, Context, Entity, EntityId, FocusHandle, Image, PromptLevel, ScrollHandle,
     SharedString, Task, Window, WindowHandle,

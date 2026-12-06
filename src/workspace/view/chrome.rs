@@ -1,5 +1,5 @@
-use gitui_rs::chrome::{display_path, repo_name};
 use gitui_rs::git::{SyncAction, SyncTargets};
+use gitui_rs::ui::{display_path, repo_name};
 use gpui::{
     AccessibleAction, Anchor, Context, Div, ElementId, Entity, FontWeight, MouseButton, Role,
     ScrollHandle, SharedString, Stateful, StyleRefinement, Svg, WeakEntity, Window, div,

@@ -2,7 +2,7 @@
 set -eu
 
 output=${1:?Usage: build-icon.sh output.icns}
-svg="$(dirname "$0")/../packaging/GitUI.svg"
+svg="$(dirname "$0")/../assets/GitUI.svg"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 

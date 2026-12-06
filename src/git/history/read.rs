@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, FixedOffset};
 
 use super::HistoryFilter;
-use crate::git::{ChangedFile, Repository, git_path, text};
+use crate::git::{ChangedFile, Repository, diff::FIND_RENAMES, git_path, text};
 
 #[derive(PartialEq, Eq)]
 pub struct CommitSummary {
@@ -68,7 +68,7 @@ impl Repository {
             "--no-notes",
             "--no-show-signature",
             "--name-status",
-            "--no-renames",
+            FIND_RENAMES,
             "--diff-merges=first-parent",
             "--format=%x00%H%x00%T%x00%P%x00%aI%x00%an%x00%ae%x00%s%x00%b",
         ];
@@ -128,11 +128,7 @@ fn parse_history(bytes: &[u8]) -> Result<Vec<CommitSummary>> {
         let mut files = Vec::new();
         // The empty field after name-status records is the next commit marker.
         while let Some(status) = fields.next().filter(|field| !field.is_empty()) {
-            let path = fields.next().context("Missing changed path")?;
-            let [code] = status.strip_prefix(b"\n").unwrap_or(status) else {
-                bail!("Invalid changed-file status");
-            };
-            files.push(ChangedFile { path: git_path(path), code: char::from(*code), stats: None });
+            files.push(read_changed_file(status, &mut fields)?);
         }
         commits.push(CommitSummary {
             id: text(id),
@@ -148,4 +144,22 @@ fn parse_history(bytes: &[u8]) -> Result<Vec<CommitSummary>> {
         });
     }
     Ok(commits)
+}
+
+fn read_changed_file<'a>(
+    status: &[u8],
+    fields: &mut impl Iterator<Item = &'a [u8]>,
+) -> Result<ChangedFile> {
+    let [code, score @ ..] = status.strip_prefix(b"\n").unwrap_or(status) else {
+        bail!("Invalid changed-file status");
+    };
+    let old_path = if matches!(code, b'R' | b'C') {
+        ensure!(!score.is_empty() && score.iter().all(u8::is_ascii_digit), "Invalid rename score");
+        Some(git_path(fields.next().context("Missing original path")?))
+    } else {
+        ensure!(score.is_empty(), "Invalid changed-file status");
+        None
+    };
+    let path = git_path(fields.next().context("Missing changed path")?);
+    Ok(ChangedFile { path, old_path, code: char::from(*code), stats: None })
 }

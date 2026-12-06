@@ -22,7 +22,7 @@ use super::{
 };
 
 static SPARKLES: LazyLock<Arc<Image>> =
-    LazyLock::new(|| svg_image(include_bytes!("icons/sparkles.svg")));
+    LazyLock::new(|| svg_image(include_bytes!("../../../assets/icons/sparkles.svg")));
 
 fn compact_group(area: Area, compact: bool) -> bool {
     compact && area != Area::Conflicted
