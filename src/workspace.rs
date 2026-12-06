@@ -405,13 +405,11 @@ impl Workspace {
         self.run(window, cx, move || app.open(&root), |_, (), _, _| {});
     }
 
-    fn set_diff_layout(&mut self, split: bool, cx: &mut Context<Self>) {
+    fn toggle_diff_layout(&mut self, cx: &mut Context<Self>) {
         let tab = &mut self.tabs[self.active];
-        if tab.split_diff != split {
-            tab.split_diff = split;
-            tab.summary.remeasure();
-            cx.notify();
-        }
+        tab.split_diff = !tab.split_diff;
+        tab.summary.remeasure();
+        cx.notify();
     }
 
     fn toggle_all_files(&mut self, cx: &mut Context<Self>) {

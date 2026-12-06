@@ -12,7 +12,7 @@ use gpui_component::{
     tooltip::Tooltip,
 };
 
-use super::{MUTED, PANE_HEADER_HEIGHT, PAPER, SELECTED, Workspace, Worktree, band, column, row};
+use super::{MUTED, PANE_HEADER_HEIGHT, PAPER, Workspace, Worktree, band, column, row};
 use crate::workspace::{Tab, Update};
 
 const TAB_STRIP: u32 = 0xa8b1b9;
@@ -231,7 +231,7 @@ impl Workspace {
                                 this.update(Update::Refresh, window, cx)
                             })),
                     )
-                    .children(self.diff_modes(cx))
+                    .child(self.diff_mode_button(cx))
                     .child(
                         icon_button("github", "GitHub", GITHUB, !self.busy)
                             .bg(rgb(CONTROL))
@@ -256,17 +256,15 @@ impl Workspace {
             )
     }
 
-    fn diff_modes(&self, cx: &Context<Self>) -> [Button; 2] {
-        let split = self.tabs[self.active].split_diff;
-        [(false, "Unified diff", UNIFIED_DIFF), (true, "Side-by-side diff", SPLIT_DIFF)].map(
-            |(layout, label, asset)| {
-                let selected = layout == split;
-                icon_button(label, label, asset, true)
-                    .selected(selected)
-                    .bg(rgb(if selected { SELECTED } else { CONTROL }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_diff_layout(layout, cx)))
-            },
-        )
+    fn diff_mode_button(&self, cx: &Context<Self>) -> Button {
+        let (label, asset) = if self.tabs[self.active].split_diff {
+            ("Switch to unified diff", SPLIT_DIFF)
+        } else {
+            ("Switch to side-by-side diff", UNIFIED_DIFF)
+        };
+        icon_button("diff-mode", label, asset, true)
+            .bg(rgb(CONTROL))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_diff_layout(cx)))
     }
 
     fn sync_button(

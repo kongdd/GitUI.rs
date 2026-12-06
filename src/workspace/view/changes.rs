@@ -7,7 +7,7 @@ use gpui::{
 };
 use gpui_component::{
     Disableable, Sizable,
-    button::{Button, ButtonVariants},
+    button::{Button, ButtonCustomVariant, ButtonVariants},
     input::Textarea,
     menu::{DropdownMenu, PopupMenuItem},
     tooltip::Tooltip,
@@ -99,7 +99,7 @@ impl Workspace {
         };
         let removal =
             area.removal_action().map(|action| self.removal_button(action, selection, bulk, cx));
-        let index = change_button(label, !self.busy, bulk).on_click(cx.listener(
+        let index = change_button(label, !self.busy, bulk, false, cx).on_click(cx.listener(
             move |this, _, window, cx| {
                 if let Some(tree) = this.tree() {
                     let files = selection.files(&tree.catalog.status.changes);
@@ -128,19 +128,14 @@ impl Workspace {
             (RemovalAction::Delete, false) => ["Delete", "Delete!"],
             (RemovalAction::Delete, true) => ["Delete All", "Delete All!"],
         }[usize::from(armed)];
-        change_button("remove-change", !self.busy, bulk)
+        change_button("remove-change", !self.busy, bulk, armed, cx)
             .label(label)
             .when(armed, |button| {
-                button
-                    .danger()
-                    .bg(rgb(0xe84f59))
-                    .border_color(rgb(0xe84f59))
-                    .text_color(rgb(0xffffff))
-                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                        if this.removal.cancel() {
-                            cx.notify();
-                        }
-                    }))
+                button.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    if this.removal.cancel() {
+                        cx.notify();
+                    }
+                }))
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.press_removal(selection, window, cx);
@@ -314,16 +309,31 @@ fn action_lane() -> Div {
     row().w(relative(0.27)).min_w(px(162.)).max_w(px(224.)).flex_shrink_0().gap_1()
 }
 
-fn change_button(label: &'static str, enabled: bool, bulk: bool) -> Button {
-    let (fill, border) = if bulk { (0xebedef, 0xcdd2d6) } else { (0xaabfd0, 0xaabfd0) };
+fn change_button(
+    label: &'static str,
+    enabled: bool,
+    bulk: bool,
+    armed: bool,
+    cx: &Context<Workspace>,
+) -> Button {
+    let (fill, border, text) = match (armed, bulk) {
+        (true, _) => (0xe84f59, 0xe84f59, 0xffffff),
+        (false, true) => (0xebedef, 0xcdd2d6, 0x3d4852),
+        (false, false) => (0xaabfd0, 0xaabfd0, 0x3d4852),
+    };
+    let [fill, border, text] = [fill, border, text].map(|color| gpui::Hsla::from(rgb(color)));
+    let hover = gpui::Hsla { s: fill.s * 0.8, l: fill.l * 0.95, ..fill };
+    let style =
+        ButtonCustomVariant::new(cx).color(border).foreground(text).hover(hover).active(fill);
     action_button(label, enabled)
+        .custom(style)
         .label(label)
         .w_full()
         .rounded(px(if bulk { ACTION_RADIUS } else { 4. }))
         .when(bulk, |button| button.border_1())
-        .bg(rgb(fill))
-        .border_color(rgb(border))
-        .text_color(rgb(0x3d4852))
+        .bg(fill)
+        .border_color(border)
+        .text_color(text)
 }
 
 fn author_label(author: Option<&str>) -> Stateful<Div> {

@@ -125,9 +125,12 @@ fn renders_highlighted_replacements_in_both_diff_layouts() {
         assert!(!patch.tokens(2, true).is_empty());
         assert!(!patch.tokens(3, false).is_empty());
     });
-    window.draw();
-    update(&mut window, |this, _, cx| this.set_diff_layout(true, cx));
-    window.draw();
+    inspect(&window, |this, _| assert!(!this.tab().unwrap().split_diff));
+    for split in [true, false] {
+        update(&mut window, |this, _, cx| this.toggle_diff_layout(cx));
+        window.draw();
+        inspect(&window, |this, _| assert_eq!(this.tab().unwrap().split_diff, split));
+    }
 }
 
 #[test]
@@ -167,6 +170,64 @@ fn stages_and_commits_with_preview_navigation() {
     });
     dispatch(&mut window, NextFile);
     assert_patch(&mut window, &app, "+new content");
+}
+
+#[test]
+fn highlights_the_file_row_and_only_the_button_under_the_pointer() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    for name in ["first.txt", "second.txt"] {
+        fs::write(repo.join(name), "untracked\n").unwrap();
+    }
+    let (_app, mut window) = open_workspace(dir.path(), vec![repo]);
+    let fills = |window: &mut TestAppWindow<Root>, color: gpui::Hsla| {
+        window.draw();
+        window.update(|_, window, _| {
+            let scale = window.scale_factor();
+            let mut bounds: Vec<_> = window
+                .painted_quads()
+                .iter()
+                .filter(|quad| quad.background.as_solid() == Some(color))
+                .map(|quad| quad.bounds.map(|value| px(f64::from(value) as f32 / scale)))
+                .collect();
+            bounds.sort_by_key(|item| (item.top(), item.left()));
+            bounds.dedup();
+            bounds
+        })
+    };
+    let row_color = rgb(0xdde1e4);
+    let highlight = row_color.blend(rgb(0xffffff).opacity(0.5));
+    let button_color = gpui::Hsla::from(rgb(0xaabfd0));
+    let [first, second] = fills(&mut window, row_color.into()).try_into().unwrap();
+    let buttons = fills(&mut window, button_color);
+    let delete = buttons
+        .iter()
+        .filter(|button| first.contains(&button.center()))
+        .min_by_key(|button| button.left())
+        .copied()
+        .unwrap();
+    let row_edge = point(first.left() + px(2.), first.center().y);
+    window.simulate_mouse_move(row_edge);
+    assert_eq!(fills(&mut window, highlight.into()), [first]);
+    assert_eq!(fills(&mut window, row_color.into()), [second]);
+    assert_eq!(fills(&mut window, button_color), buttons);
+
+    window.simulate_mouse_move(delete.center());
+    let hover = gpui::Hsla { s: button_color.s * 0.8, l: button_color.l * 0.95, ..button_color };
+    assert_eq!(fills(&mut window, hover), [delete]);
+    let other_buttons: Vec<_> =
+        buttons.iter().copied().filter(|bounds| *bounds != delete).collect();
+    assert_eq!(fills(&mut window, button_color), other_buttons);
+    assert_eq!(fills(&mut window, highlight.into()), [first]);
+    window.simulate_mouse_down(delete.center(), MouseButton::Left);
+    assert_eq!(fills(&mut window, button_color), buttons);
+
+    let outside = point(px(0.), px(0.));
+    window.simulate_mouse_up(outside, MouseButton::Left);
+    window.simulate_click(row_edge, MouseButton::Left);
+    window.simulate_mouse_move(outside);
+    assert_eq!(fills(&mut window, highlight.into()), [first]);
+    assert_eq!(fills(&mut window, button_color), buttons);
 }
 
 #[test]

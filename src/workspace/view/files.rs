@@ -86,15 +86,21 @@ impl Workspace {
             (_, true) => 0xa7cce7,
             (_, false) => 0xb2d3ea,
         };
+        let background = rgb(background);
+        let highlight = background.blend(rgb(0xffffff).opacity(0.5));
         row()
             .id(("file-header", index))
+            .focusable()
+            .tab_stop(false)
+            .focus(|style| style.bg(highlight))
+            .hover(|style| style.bg(highlight))
             .h(px(file_header_height(working)))
             .border_t_1()
             .border_color(rgb(PAPER))
             .block_mouse_except_scroll()
             .flex_shrink_0()
             .px(if working { px(4.) } else { px(8.) })
-            .bg(rgb(background))
+            .bg(background)
             .gap_2()
             .child(
                 row()
