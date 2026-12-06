@@ -1,6 +1,6 @@
 mod workspace;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use gpui::{
     App, AppContext, Bounds, KeyBinding, Menu, MenuItem, WindowBounds, WindowOptions, actions, px,
@@ -98,6 +98,8 @@ fn open_workspace(paths: Vec<PathBuf>, cx: &mut App) {
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(800.), px(460.))),
+            // Keep interaction feedback at 60 Hz in Low Power Mode; idle windows still sleep.
+            low_power_frame_interval: Some(Duration::from_micros(16_667)),
             ..TitleBar::window_options()
         },
         |window, cx| {

@@ -1,6 +1,6 @@
 use gpui::{
-    Bounds, Context, Entity, EntityId, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    StyleRefinement, WeakEntity, Window, canvas, fill, point, prelude::*, px, rgb, size,
+    App, Bounds, Context, Entity, EntityId, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, StyleRefinement, WeakEntity, Window, canvas, fill, point, prelude::*, px, rgb, size,
 };
 
 use super::{INK, PAPER, Workspace, WorkspaceHeader, column};
@@ -101,11 +101,17 @@ impl TabDrag {
         let source = press.source;
         self.press = None;
         self.set_line(None, cx);
-        let _ = self.workspace.update(cx, |this, cx| {
+        let moved = self.workspace.update(cx, |this, cx| {
             if let Some((target, _)) = this.tab_drop_at(source, event.position) {
                 this.move_tab(source, target, cx);
+                true
+            } else {
+                false
             }
         });
+        if matches!(moved, Ok(true)) {
+            request_drop_frame(window, cx);
+        }
         cx.stop_propagation();
     }
 
@@ -113,6 +119,33 @@ impl TabDrag {
         if self.line != line {
             self.line = line;
             cx.notify();
+        }
+    }
+}
+
+fn request_drop_frame(_window: &Window, _cx: &App) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::rc::Retained;
+        use objc2_app_kit::NSView;
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        if let Ok(handle) = HasWindowHandle::window_handle(_window)
+            && let RawWindowHandle::AppKit(handle) = handle.as_raw()
+        {
+            // The live NSView belongs to this window and mouse dispatch runs on the main thread.
+            let view = unsafe { Retained::retain(handle.ns_view.cast::<NSView>().as_ptr()) };
+            if let Some(view) = view {
+                // AppKit can reenter GPUI to draw: run after mouse dispatch releases its borrow.
+                _cx.foreground_executor()
+                    .spawn(async move {
+                        if view.window().is_some() {
+                            view.setNeedsDisplay(true);
+                            view.displayIfNeeded();
+                        }
+                    })
+                    .detach();
+            }
         }
     }
 }
