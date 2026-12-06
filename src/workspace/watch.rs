@@ -119,6 +119,9 @@ impl Tab {
         let before = self.tree.catalog.clone();
         let changed = *before != catalog;
         if changed {
+            if before.commits != catalog.commits {
+                self.commit_selection = Default::default();
+            }
             self.tree.catalog = Arc::new(catalog);
         }
         match self.tree.page {

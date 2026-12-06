@@ -182,12 +182,16 @@ fn git_scope(path: &Path) -> Option<RefreshScope> {
     if name.ends_with(b".lock") {
         return None;
     }
-    if path.starts_with("refs") || path.starts_with("reftable") {
+    if ["refs", "reftable", "rebase-merge", "rebase-apply"]
+        .iter()
+        .any(|directory| path.starts_with(directory))
+    {
         return Some(RefreshScope::Repository);
     }
     match path.as_os_str().as_bytes() {
         b"index" | b"info/exclude" | b"info/attributes" => Some(RefreshScope::Working),
-        b"HEAD" | b"packed-refs" | b"config" | b"config.worktree" | b"shallow" => {
+        b"HEAD" | b"packed-refs" | b"config" | b"config.worktree" | b"shallow" | b"MERGE_HEAD"
+        | b"REVERT_HEAD" | b"CHERRY_PICK_HEAD" | b"sequencer" | b"BISECT_START" => {
             Some(RefreshScope::Repository)
         }
         _ => None,

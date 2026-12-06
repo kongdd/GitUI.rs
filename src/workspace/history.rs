@@ -3,17 +3,59 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use gitui_rs::git::{
     CommitSummary, Repository,
-    history::{BranchAction, BranchSearch, CommitAction, HistoryBranch, HistoryFilter, ResetMode},
+    history::{
+        BranchAction, BranchSearch, CommitAction, EditPlan, HistoryBranch, HistoryEdit,
+        HistoryFilter, ResetMode,
+    },
 };
 use gpui::{
-    App, AppContext, ClipboardItem, Context, PromptLevel, SharedString, Window, prelude::*,
+    App, AppContext, ClipboardItem, Context, Modifiers, PromptLevel, SharedString, Window,
+    prelude::*,
 };
 use gpui_component::{
     WindowExt,
     input::{Input, InputState, Textarea, TextareaState},
 };
 
-use super::{Catalog, Workspace, Worktree};
+use super::{Catalog, Page, Workspace, Worktree};
+
+#[derive(Default)]
+pub(super) struct CommitSelection {
+    rows: Vec<usize>,
+    anchor: Option<usize>,
+}
+
+impl CommitSelection {
+    pub fn contains(&self, index: usize) -> bool {
+        self.rows.contains(&index)
+    }
+
+    pub fn for_menu(&self, index: usize) -> Vec<usize> {
+        if self.contains(index) { self.rows.clone() } else { vec![index] }
+    }
+
+    fn click(&mut self, current: Option<usize>, index: usize, modifiers: Modifiers) -> Page {
+        if modifiers.shift {
+            let anchor = *self.anchor.get_or_insert(current.unwrap_or(index));
+            self.rows = (anchor.min(index)..=anchor.max(index)).collect();
+        } else if modifiers.platform {
+            if self.rows.is_empty() {
+                self.rows.extend(current);
+            }
+            if let Some(position) = self.rows.iter().position(|&row| row == index) {
+                self.rows.remove(position);
+                self.anchor = current.filter(|&row| row != index).or(self.rows.last().copied());
+                return self.anchor.map_or(Page::Working, Page::Commit);
+            }
+            self.rows.push(index);
+            self.anchor = Some(index);
+        } else {
+            self.rows = vec![index];
+            self.anchor = Some(index);
+        }
+        Page::Commit(index)
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct HistoryTarget {
@@ -40,12 +82,36 @@ impl HistoryTarget {
 #[derive(Clone)]
 pub(super) enum HistoryRequest {
     Commit(CommitAction),
+    Edit(EditPlan),
     Branch(BranchAction, HistoryBranch),
     HideBranches,
     ShowBranches,
 }
 
 impl Workspace {
+    pub(super) fn select_history(
+        &mut self,
+        page: Page,
+        modifiers: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get_mut(self.active).filter(|_| !self.busy) else { return };
+        let current = match tab.tree.page {
+            Page::Commit(index) => Some(index),
+            Page::Working => None,
+        };
+        let page = match page {
+            Page::Commit(index) => tab.commit_selection.click(current, index, modifiers),
+            Page::Working => {
+                tab.commit_selection = CommitSelection::default();
+                Page::Working
+            }
+        };
+        self.navigate(page, window, cx);
+        cx.notify();
+    }
+
     pub(super) fn history_request(
         &mut self,
         target: HistoryTarget,
@@ -59,8 +125,8 @@ impl Workspace {
         match &request {
             HistoryRequest::Commit(CommitAction::Copy) => copy(target.commit().id(), cx),
             HistoryRequest::Branch(BranchAction::Copy, branch) => copy(&branch.name, cx),
-            HistoryRequest::Commit(CommitAction::EditMessage) => {
-                self.edit_commit_message(target, window, cx)
+            HistoryRequest::Edit(plan) if plan.action() == HistoryEdit::Message => {
+                self.edit_commit_message(target, request, window, cx)
             }
             HistoryRequest::HideBranches => {
                 self.history_filter(window, cx, |filter| filter.hide(target.branches()))
@@ -115,6 +181,7 @@ impl Workspace {
     fn edit_commit_message(
         &mut self,
         target: HistoryTarget,
+        request: HistoryRequest,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -135,7 +202,7 @@ impl Workspace {
                     move || Textarea::new(&input).aria_label("Commit message"),
                     move |cx| state.read(cx).value(),
                     target,
-                    HistoryRequest::Commit(CommitAction::EditMessage),
+                    request,
                 );
             },
         );
@@ -149,9 +216,9 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tree) = self.tree().filter(|tree| tree.repo.root() == target.repo.root()) else {
+        if !self.tree().is_some_and(|tree| tree.repo.root() == target.repo.root()) {
             return;
-        };
+        }
         if let HistoryRequest::Branch(BranchAction::Search, branch) = request {
             let query = value.to_owned();
             self.history_filter(window, cx, |filter| {
@@ -159,14 +226,65 @@ impl Workspace {
             });
             return;
         }
-        let filter = tree.catalog.filter.clone();
         let value = value.to_owned();
+        self.run_history(target.repo.clone(), window, cx, move || request.apply(&target, &value));
+    }
+
+    pub(super) fn rebase_control(
+        &mut self,
+        abort: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tree) = self.tree().filter(|_| !self.busy) else { return };
+        let repo = tree.repo.clone();
+        if !abort {
+            return self.run_rebase(repo, false, window, cx);
+        }
+        let response = window.prompt(
+            PromptLevel::Warning,
+            "Abort rebase?",
+            Some("This restores the original branch and discards changes made during the rebase."),
+            &["Cancel", "Abort Rebase"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if response.await.ok() == Some(1) {
+                let _ =
+                    this.update_in(cx, |this, window, cx| this.run_rebase(repo, true, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn run_rebase(
+        &mut self,
+        repo: Repository,
+        abort: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let work = repo.clone();
+        self.run_history(repo, window, cx, move || work.finish_history_rebase(abort));
+    }
+
+    fn run_history(
+        &mut self,
+        repo: Repository,
+        window: &Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> Result<()> + Send + 'static,
+    ) {
+        let Some(tree) = self.tree().filter(|tree| tree.repo.root() == repo.root()) else {
+            return;
+        };
+        let filter = tree.catalog.filter.clone();
         self.run(
             window,
             cx,
             move || {
-                let error = request.apply(&target, &value).err();
-                let tree = Worktree::load(target.repo, filter, None)
+                let error = work().err();
+                let tree = Worktree::load(repo, filter, None)
                     .context("Refresh failed; use ⌘R to reload.")?;
                 Ok((tree, error))
             },
@@ -220,6 +338,14 @@ impl HistoryRequest {
 
     fn warning(&self, target: &HistoryTarget) -> Option<(String, String, &'static str)> {
         Some(match self {
+            Self::Edit(plan) => (
+                format!("{}?", plan.action().label()),
+                format!(
+                    "This rewrites the history of {}. Other branches are not changed.",
+                    target.catalog.status.branch
+                ),
+                "Rewrite History",
+            ),
             Self::Commit(CommitAction::Reset(mode)) => (
                 format!("Reset {}?", target.catalog.status.branch),
                 if *mode == ResetMode::Hard {
@@ -253,6 +379,7 @@ impl HistoryRequest {
                 target.catalog.status.local_branch(),
                 value,
             ),
+            Self::Edit(plan) => repo.edit_history(&plan, value),
             Self::Branch(action, branch) => repo.act_on_branch(action, &branch, value),
             _ => unreachable!("only Git actions run here"),
         }

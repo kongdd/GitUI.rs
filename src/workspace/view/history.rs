@@ -78,7 +78,9 @@ impl Workspace {
                 )
             }
         };
-        let selected = tree.page == page;
+        let selection = &self.tabs[self.active].commit_selection;
+        let selected =
+            tree.page == page || matches!(page, Page::Commit(index) if selection.contains(index));
         let is_head = tree.catalog.graph.head.map(Page::Commit) == Some(page);
         let key = match page {
             Page::Working => SharedString::from("working-changes"),
@@ -88,6 +90,7 @@ impl Workspace {
             .id(key)
             .role(gpui::Role::Button)
             .aria_label(title.clone())
+            .aria_selected(selected)
             .h(HISTORY_ROW_HEIGHT)
             .flex_shrink_0()
             .cursor_pointer()
@@ -122,12 +125,15 @@ impl Workspace {
                     )
                     .child(metadata),
             )
-            .on_click(cx.listener(move |this, _, window, cx| this.navigate(page, window, cx)));
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                this.select_history(page, event.modifiers(), window, cx)
+            }));
         if let Page::Commit(index) = page
             && !self.busy
         {
             let menu = HistoryMenu {
                 workspace: cx.weak_entity(),
+                selected: selection.for_menu(index),
                 target: HistoryTarget {
                     repo: tree.repo.clone(),
                     catalog: tree.catalog.clone(),

@@ -4,7 +4,10 @@ use anyhow::{Context, Result, ensure};
 
 use super::{CommitSummary, RefGroup, Repository, Status, text};
 
+mod edit;
 pub(super) mod read;
+
+pub use edit::{EditPlan, HistoryEdit, HistoryOperation, history_edits};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResetMode {
@@ -148,6 +151,12 @@ pub struct BranchSearch {
     pub query: String,
 }
 
+impl BranchSearch {
+    fn grep_args(&self) -> [String; 3] {
+        ["--fixed-strings".into(), "--regexp-ignore-case".into(), format!("--grep={}", self.query)]
+    }
+}
+
 impl HistoryFilter {
     pub fn hide(&mut self, branches: impl IntoIterator<Item = HistoryBranch>) {
         self.hidden.extend(branches.into_iter().map(|branch| branch.reference()));
@@ -189,13 +198,12 @@ impl Repository {
         let head = self.head_id()?;
         let mut args = Vec::new();
         if let Some(search) = &filter.search {
-            self.verify_commit(&search.branch.id)?;
-            args.extend([
-                "--fixed-strings".into(),
-                "--regexp-ignore-case".into(),
-                format!("--grep={}", search.query),
-                search.branch.id.clone(),
-            ]);
+            let reference = search.branch.reference();
+            let tip = self.run(["rev-parse", "--verify", "--end-of-options", &reference]);
+            let id =
+                tip.map_or_else(|_| search.branch.id.clone(), |id| text(&id).trim_end().to_owned());
+            args.extend(search.grep_args());
+            args.push(id);
         } else {
             for (namespace, flag) in [("refs/heads/", "--branches"), ("refs/remotes/", "--remotes")]
             {

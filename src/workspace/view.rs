@@ -6,11 +6,13 @@ mod files;
 mod history;
 mod history_graph;
 mod history_menu;
+mod push_menu;
 mod sidebar;
 mod summary;
 mod tab_drag;
 
 pub(super) use chrome::WorkspaceHeader;
+pub(crate) use push_menu::init as init_push_menu;
 pub(super) use summary::Summary;
 pub(super) use tab_drag::TabDrag;
 pub use tab_drag::WorkspaceWindow;

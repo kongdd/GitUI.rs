@@ -7,7 +7,21 @@ pub enum SyncAction {
     Fetch,
     Pull,
     Push,
-    CheckPush,
+    ForcePush,
+    ForcePushWithLease,
+    PushNoVerify,
+}
+
+impl SyncAction {
+    fn push_flag(self) -> Option<&'static str> {
+        match self {
+            Self::Push => None,
+            Self::ForcePush => Some("--force"),
+            Self::ForcePushWithLease => Some("--force-with-lease"),
+            Self::PushNoVerify => Some("--no-verify"),
+            Self::Fetch | Self::Pull => unreachable!(),
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -69,7 +83,7 @@ impl Repository {
         }))
     }
 
-    pub fn sync(&self, action: SyncAction, expected: &SyncTargets) -> Result<Option<String>> {
+    pub fn sync(&self, action: SyncAction, expected: &SyncTargets) -> Result<()> {
         let current = self.sync_targets()?;
         ensure!(
             current.allows(action),
@@ -77,7 +91,7 @@ impl Repository {
         );
         if action == SyncAction::Fetch {
             self.run(["fetch", "--all", "--no-recurse-submodules"])?;
-            return Ok(None);
+            return Ok(());
         }
         ensure!(
             current.upstream == expected.upstream,
@@ -97,32 +111,21 @@ impl Repository {
                     &target.remote,
                     &target.branch,
                 ])?;
-                Ok(None)
-            }
-            SyncAction::Push | SyncAction::CheckPush => {
-                self.push(&target, action == SyncAction::CheckPush)
+                Ok(())
             }
             SyncAction::Fetch => unreachable!(),
+            action => self.push(&target, action),
         }
     }
 
-    fn push(&self, target: &Upstream, dry_run: bool) -> Result<Option<String>> {
+    fn push(&self, target: &Upstream, action: SyncAction) -> Result<()> {
         let refspec = format!("{}:{}", target.local, target.branch);
-        let options =
-            ["push", "--porcelain", "--no-mirror", "--no-follow-tags", "--recurse-submodules=no"];
-        let preview = dry_run.then_some(["--dry-run", "--no-verify"]).into_iter().flatten();
-        let output =
-            self.run(options.into_iter().chain(preview).chain(["--", &target.remote, &refspec]))?;
-        Ok(dry_run.then(|| {
-            text(&output)
-                .lines()
-                .filter_map(|line| {
-                    let (_, fields) = line.split_once('\t')?;
-                    let (refs, status) = fields.split_once('\t')?;
-                    Some(format!("{refs} {status}"))
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        }))
+        let options = ["push", "--no-mirror", "--no-follow-tags", "--recurse-submodules=no"];
+        self.run(options.into_iter().chain(action.push_flag()).chain([
+            "--",
+            &target.remote,
+            &refspec,
+        ]))?;
+        Ok(())
     }
 }

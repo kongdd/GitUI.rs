@@ -8,16 +8,16 @@ use std::{
 use gitui_rs::{
     chrome::ChangeSelection,
     git::{
-        Area, CommitMode,
-        history::{CommitAction, ResetMode},
+        Area, CommitMode, SyncAction,
+        history::{CommitAction, HistoryEdit, HistoryOperation, ResetMode, history_edits},
     },
     patch::Preview,
     session::Session,
     settings::Settings,
 };
 use gpui::{
-    Action, App, AppContext, Bounds, Context, Entity, MouseButton, MouseMoveEvent, Pixels, Point,
-    TestApp, TestAppWindow, Window, point, px, rgb, size,
+    Action, App, AppContext, Bounds, Context, Entity, Modifiers, MouseButton, MouseMoveEvent,
+    Pixels, Point, TestApp, TestAppWindow, Window, point, px, rgb, size,
 };
 use gpui_component::Root;
 use tempfile::tempdir;
@@ -55,7 +55,7 @@ fn open_workspace(config: &Path, paths: Vec<PathBuf>) -> (TestApp, TestAppWindow
         Arc::new(gpui::NoopTextSystem::new()),
         Arc::new(gpui_kit_assets::Assets),
     );
-    app.update(gpui_component::init);
+    app.update(crate::init_ui);
     let window = app.open_window(|window, cx| {
         let view = cx.new(|cx| {
             Workspace::with_paths(
@@ -172,6 +172,22 @@ fn stages_and_commits_with_preview_navigation() {
     assert_patch(&mut window, &app, "+new content");
 }
 
+fn fills(window: &mut TestAppWindow<Root>, color: gpui::Hsla) -> Vec<Bounds<Pixels>> {
+    window.draw();
+    window.update(|_, window, _| {
+        let scale = window.scale_factor();
+        let mut bounds: Vec<_> = window
+            .painted_quads()
+            .iter()
+            .filter(|quad| quad.background.as_solid() == Some(color))
+            .map(|quad| quad.bounds.map(|value| px(f64::from(value) as f32 / scale)))
+            .collect();
+        bounds.sort_by_key(|item| (item.top(), item.left()));
+        bounds.dedup();
+        bounds
+    })
+}
+
 #[test]
 fn highlights_the_file_row_and_only_the_button_under_the_pointer() {
     let dir = tempdir().unwrap();
@@ -180,21 +196,6 @@ fn highlights_the_file_row_and_only_the_button_under_the_pointer() {
         fs::write(repo.join(name), "untracked\n").unwrap();
     }
     let (_app, mut window) = open_workspace(dir.path(), vec![repo]);
-    let fills = |window: &mut TestAppWindow<Root>, color: gpui::Hsla| {
-        window.draw();
-        window.update(|_, window, _| {
-            let scale = window.scale_factor();
-            let mut bounds: Vec<_> = window
-                .painted_quads()
-                .iter()
-                .filter(|quad| quad.background.as_solid() == Some(color))
-                .map(|quad| quad.bounds.map(|value| px(f64::from(value) as f32 / scale)))
-                .collect();
-            bounds.sort_by_key(|item| (item.top(), item.left()));
-            bounds.dedup();
-            bounds
-        })
-    };
     let row_color = rgb(0xdde1e4);
     let highlight = row_color.blend(rgb(0xffffff).opacity(0.5));
     let button_color = gpui::Hsla::from(rgb(0xaabfd0));
@@ -260,6 +261,141 @@ fn refresh_and_discard_keep_the_staged_version() {
     });
 }
 
+fn open_older_commit_menu(window: &mut TestAppWindow<Root>) {
+    update(window, |this, window, cx| this.navigate(Page::Commit(1), window, cx));
+    let [row] = fills(window, rgb(0xc8dff1).into()).try_into().unwrap();
+    window.simulate_click(row.center(), MouseButton::Right);
+    window.simulate_mouse_move(point(px(0.), px(0.)));
+}
+
+#[test]
+fn commit_menu_highlights_the_parent_and_submenu_in_blue() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "first\n", "First commit");
+    commit_file(&repo, "second\n", "Second commit");
+    let (_app, mut window) = open_workspace(dir.path(), vec![repo]);
+    open_older_commit_menu(&mut window);
+
+    let blue = rgb(0x006bd6).into();
+    let surface = rgb(0xfcfcfd).into();
+    assert_eq!(fills(&mut window, surface).len(), 1);
+    window.simulate_keystrokes("down down down down down down down");
+    let [parent] = fills(&mut window, blue).try_into().unwrap();
+    let [_, submenu] = fills(&mut window, surface).try_into().unwrap();
+    assert!(submenu.size.width < px(280.));
+    window.simulate_keystroke("right");
+    let selected = fills(&mut window, blue);
+    assert!(selected.contains(&parent));
+    let child = selected.iter().find(|bounds| **bounds != parent).unwrap();
+    assert!(submenu.contains(&child.center()));
+    let next = child.center() + point(px(0.), child.size.height + px(2.));
+    window.simulate_mouse_move(next);
+    let hovered = fills(&mut window, blue);
+    assert!(hovered.contains(&parent));
+    assert!(!hovered.contains(child));
+    assert!(hovered.iter().any(|bounds| bounds.contains(&next)));
+}
+
+#[test]
+fn dirty_worktree_allows_selecting_only_reword_in_the_edit_submenu() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "first\n", "First commit");
+    commit_file(&repo, "second\n", "Second commit");
+    fs::write(repo.join("file.txt"), "dirty\n").unwrap();
+    let (_app, mut window) = open_workspace(dir.path(), vec![repo]);
+    open_older_commit_menu(&mut window);
+
+    let surface = rgb(0xfcfcfd).into();
+    assert_eq!(fills(&mut window, surface).len(), 1);
+    window.simulate_keystrokes("down down down down down down");
+    assert_eq!(fills(&mut window, surface).len(), 2);
+    window.simulate_keystroke("right");
+    let blue = rgb(0x006bd6).into();
+    let selected = fills(&mut window, blue);
+    assert_eq!(selected.len(), 2);
+    window.simulate_keystroke("down");
+    assert_eq!(fills(&mut window, blue), selected);
+}
+
+fn push_fixture(dir: &Path) -> (PathBuf, PathBuf) {
+    let repo = repository(&dir.join("repo"));
+    let remote = dir.join("remote");
+    git(dir, &["init", "--bare", remote.to_str().unwrap()]);
+    git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    commit_file(&repo, "initial", "Initial");
+    git(&repo, &["push", "-u", "origin", "main"]);
+    (repo, remote)
+}
+
+#[test]
+fn push_menu_retains_selection_and_esc_dismisses_it() {
+    let dir = tempdir().unwrap();
+    let (repo, _) = push_fixture(dir.path());
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    let trigger = fills(&mut window, rgb(0xdce1e5).into())
+        .into_iter()
+        .filter(|bounds| bounds.size.width == px(19.))
+        .max_by_key(|bounds| bounds.right())
+        .expect("push options button")
+        .center();
+    let blue = rgb(0x006bd6).into();
+    let surface = rgb(0xfcfcfd).into();
+    window.simulate_click(trigger, MouseButton::Left);
+    let [first] = fills(&mut window, blue).try_into().unwrap();
+    let next = first.center() + point(px(0.), first.size.height + px(2.));
+    window.simulate_mouse_move(next);
+    let [hovered] = fills(&mut window, blue).try_into().unwrap();
+    assert!(hovered.contains(&next));
+    assert_ne!(first, hovered);
+
+    window.simulate_mouse_move(point(px(0.), px(0.)));
+    assert_eq!(fills(&mut window, blue), [hovered]);
+    window.simulate_keystroke("down");
+    let [selected] = fills(&mut window, blue).try_into().unwrap();
+    assert!(selected.top() > hovered.top());
+    window.simulate_keystroke("escape");
+    assert!(fills(&mut window, surface).is_empty());
+    assert!(!app.has_pending_prompt());
+
+    window.simulate_click(trigger, MouseButton::Left);
+    assert_eq!(fills(&mut window, blue), [first]);
+    window.simulate_keystrokes("down enter");
+    assert!(app.has_pending_prompt());
+    app.simulate_prompt_answer("Cancel");
+    app.run_until_parked();
+
+    window.simulate_click(trigger, MouseButton::Left);
+    window.draw();
+    window.simulate_click(next, MouseButton::Left);
+    assert!(app.has_pending_prompt());
+    app.simulate_prompt_answer("Cancel");
+}
+
+#[test]
+fn force_push_waits_for_confirmation() {
+    let dir = tempdir().unwrap();
+    let (repo, remote) = push_fixture(dir.path());
+    let remote_tip = || git(&remote, &["rev-parse", "refs/heads/main"]);
+    let before = remote_tip();
+    git(&repo, &["commit", "--amend", "-m", "Rewritten"]);
+    let (app, mut window) = open_workspace(dir.path(), vec![repo.clone()]);
+
+    for action in [SyncAction::ForcePush, SyncAction::ForcePushWithLease] {
+        update(&mut window, |this, window, cx| this.sync(action, window, cx));
+        assert!(app.has_pending_prompt());
+        assert_eq!(remote_tip(), before);
+        app.simulate_prompt_answer("Cancel");
+        app.run_until_parked();
+        assert_eq!(remote_tip(), before);
+    }
+    update(&mut window, |this, window, cx| this.sync(SyncAction::ForcePushWithLease, window, cx));
+    app.simulate_prompt_answer("push --force-with-lease");
+    app.run_until_parked();
+    assert_eq!(remote_tip(), git(&repo, &["rev-parse", "HEAD"]));
+}
+
 #[test]
 fn history_reset_cancels_or_returns_to_the_selected_commit() {
     let dir = tempdir().unwrap();
@@ -298,6 +434,78 @@ fn history_reset_cancels_or_returns_to_the_selected_commit() {
         assert_eq!(tree.catalog.head.as_deref(), Some(first.as_str()));
         assert!(tree.page == Page::Commit(0));
     });
+}
+
+#[test]
+fn commit_history_supports_range_selection_and_command_click() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    for content in ["first", "second", "third", "fourth"] {
+        commit_file(&repo, content, content);
+    }
+    let (_app, mut window) = open_workspace(dir.path(), vec![repo]);
+    update(&mut window, |this, window, cx| {
+        this.select_history(Page::Commit(1), Modifiers::default(), window, cx);
+        this.select_history(Page::Commit(3), Modifiers::shift(), window, cx);
+    });
+    inspect(&window, |this, _| {
+        let selection = &this.tab().unwrap().commit_selection;
+        assert_eq!(selection.for_menu(2), [1, 2, 3]);
+        assert_eq!(selection.for_menu(0), [0]);
+    });
+    update(&mut window, |this, window, cx| {
+        this.select_history(Page::Commit(2), Modifiers::command(), window, cx);
+    });
+    inspect(&window, |this, _| {
+        assert_eq!(this.tab().unwrap().commit_selection.for_menu(1), [1, 3])
+    });
+    update(&mut window, |this, window, cx| {
+        this.select_history(Page::Commit(0), Modifiers::default(), window, cx);
+    });
+    inspect(&window, |this, _| assert!(!this.tab().unwrap().commit_selection.contains(1)));
+}
+
+#[test]
+fn history_edit_contents_can_continue_in_the_working_view() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "before\n", "Commit to edit");
+    let (app, mut window) = open_workspace(dir.path(), vec![repo.clone()]);
+    update(&mut window, |this, window, cx| {
+        let tree = this.tree().unwrap();
+        let catalog = &tree.catalog;
+        let plan = history_edits(
+            &catalog.commits,
+            catalog.head.as_deref(),
+            &catalog.ancestors,
+            &catalog.status,
+            catalog.operation,
+            &[0],
+        )
+        .into_iter()
+        .find(|plan| plan.action() == HistoryEdit::Contents)
+        .unwrap();
+        let target = HistoryTarget { repo: tree.repo.clone(), catalog: catalog.clone(), index: 0 };
+        this.history_request(target, HistoryRequest::Edit(plan), window, cx);
+    });
+    assert!(app.has_pending_prompt());
+    app.simulate_prompt_answer("Rewrite History");
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        let tree = this.tree().unwrap();
+        assert!(this.error.is_none(), "{:?}", this.error);
+        assert!(tree.page == Page::Working);
+        assert_eq!(tree.catalog.operation, Some(HistoryOperation::Rebase));
+    });
+    fs::write(repo.join("file.txt"), "after\n").unwrap();
+    git(&repo, &["add", "file.txt"]);
+    update(&mut window, |this, window, cx| this.rebase_control(false, window, cx));
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        assert!(this.error.is_none(), "{:?}", this.error);
+        assert_eq!(this.tree().unwrap().catalog.operation, None);
+    });
+    assert_eq!(git(&repo, &["show", "HEAD:file.txt"]), "after\n");
 }
 
 #[test]

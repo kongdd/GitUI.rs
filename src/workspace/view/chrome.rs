@@ -12,7 +12,9 @@ use gpui_component::{
     tooltip::Tooltip,
 };
 
-use super::{MUTED, PANE_HEADER_HEIGHT, PAPER, Workspace, Worktree, band, column, row};
+use super::{
+    MUTED, PANE_HEADER_HEIGHT, PAPER, Workspace, Worktree, band, column, push_menu::PushMenu, row,
+};
 use crate::workspace::{Tab, Update};
 
 const TAB_STRIP: u32 = 0xa8b1b9;
@@ -273,13 +275,9 @@ impl Workspace {
         targets: &SyncTargets,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let (id, label, arrow, options, extra, extra_label) = match action {
-            SyncAction::Pull => {
-                ("pull", "Pull", DOWN, "Pull options", SyncAction::Fetch, "Fetch All Remotes")
-            }
-            SyncAction::Push => {
-                ("push", "Push", UP, "Push options", SyncAction::CheckPush, "Check Push (Dry Run)")
-            }
+        let (id, label, arrow) = match action {
+            SyncAction::Pull => ("pull", "Pull", DOWN),
+            SyncAction::Push => ("push", "push", UP),
             _ => unreachable!(),
         };
         let tooltip = targets.upstream_label().map_or_else(
@@ -292,7 +290,7 @@ impl Workspace {
                 }
             },
         );
-        let workspace = cx.weak_entity();
+        let options = self.sync_options(action, targets, cx);
         row()
             .id(id)
             .flex_shrink_0()
@@ -309,21 +307,48 @@ impl Workspace {
                     ),
             )
             .child(div().w(px(1.)).h(px(27.)).bg(rgb(0xcbd3d9)))
-            .child(
-                icon_button("options", options, CARET, !self.busy && targets.allows(extra))
-                    .bg(rgb(CONTROL))
-                    .px_0()
-                    .w(px(19.))
-                    .rounded_none()
-                    .rounded_tr(px(2.))
-                    .rounded_br(px(2.))
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                        let workspace = workspace.clone();
-                        menu.item(PopupMenuItem::new(extra_label).on_click(move |_, window, cx| {
-                            let _ = workspace.update(cx, |this, cx| this.sync(extra, window, cx));
-                        }))
-                    }),
-            )
+            .child(options)
+    }
+
+    fn sync_options(
+        &self,
+        action: SyncAction,
+        targets: &SyncTargets,
+        cx: &Context<Self>,
+    ) -> gpui::AnyElement {
+        let push = action == SyncAction::Push;
+        let (label, check) = if push {
+            ("push options", SyncAction::Push)
+        } else {
+            ("Pull options", SyncAction::Fetch)
+        };
+        let enabled = !self.busy && targets.allows(check);
+        let trigger = icon_button("options", label, CARET, enabled)
+            .bg(rgb(CONTROL))
+            .px_0()
+            .w(px(19.))
+            .rounded_none()
+            .rounded_tr(px(2.))
+            .rounded_br(px(2.));
+        if !enabled {
+            return trigger.into_any_element();
+        }
+        let workspace = cx.weak_entity();
+        if push {
+            return PushMenu(trigger, workspace).into_any_element();
+        }
+        trigger
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let workspace = workspace.clone();
+                menu.item(PopupMenuItem::new("Fetch All Remotes").on_click(move |_, window, cx| {
+                    let workspace = workspace.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = workspace
+                            .update(cx, |this, cx| this.sync(SyncAction::Fetch, window, cx));
+                    });
+                }))
+            })
+            .into_any_element()
     }
 
     pub(super) fn detail_tabs(&self, tree: &Worktree, cx: &Context<Self>) -> Div {

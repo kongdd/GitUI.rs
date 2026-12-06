@@ -221,6 +221,7 @@ impl Workspace {
             ai_error: None,
             open_groups: HashSet::from(["Branches"]),
             split_diff: false,
+            commit_selection: Default::default(),
         });
         index
     }

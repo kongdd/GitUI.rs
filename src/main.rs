@@ -29,12 +29,7 @@ fn main() {
     });
     app.on_reopen(|cx| open_workspace(Vec::new(), cx));
     app.run(move |cx| {
-        gpui_component::init(cx);
-        let theme = Theme::global_mut(cx);
-        theme.primary = rgb(0x176fbd).into();
-        theme.primary_hover = rgb(0x1563a8).into();
-        theme.primary_active = rgb(0x12548e).into();
-        theme.primary_foreground = rgb(0xffffff).into();
+        init_ui(cx);
         cx.bind_keys([
             KeyBinding::new("cmd-o", OpenRepository, None),
             KeyBinding::new("cmd-w", CloseRepository, None),
@@ -74,6 +69,21 @@ fn main() {
         .detach();
         cx.activate(true);
     });
+}
+
+fn init_ui(cx: &mut App) {
+    gpui_component::init(cx);
+    workspace::init_push_menu(cx);
+    Theme::update(cx, |theme| {
+        theme.accent = rgb(0x006bd6).into();
+        theme.accent_foreground = gpui::white();
+        theme.popover = rgb(0xfcfcfd).into();
+    });
+    let theme = Theme::global_mut(cx);
+    theme.primary = rgb(0x176fbd).into();
+    theme.primary_hover = rgb(0x1563a8).into();
+    theme.primary_active = rgb(0x12548e).into();
+    theme.primary_foreground = gpui::white();
 }
 
 fn open_workspace(paths: Vec<PathBuf>, cx: &mut App) {

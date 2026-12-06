@@ -1,6 +1,11 @@
-use gitui_rs::git::history::{BranchAction, CommitAction, HistoryBranch, ResetMode};
-use gpui::{Context, WeakEntity, Window};
-use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gitui_rs::git::history::{
+    BranchAction, CommitAction, HistoryBranch, HistoryEdit, ResetMode, history_edits,
+};
+use gpui::{Context, FontWeight, SharedString, WeakEntity, Window, div, prelude::*, px};
+use gpui_component::{
+    menu::{PopupMenu, PopupMenuItem},
+    v_flex,
+};
 
 use super::Workspace;
 use crate::workspace::history::{HistoryRequest, HistoryTarget};
@@ -9,6 +14,7 @@ use crate::workspace::history::{HistoryRequest, HistoryTarget};
 pub(super) struct HistoryMenu {
     pub workspace: WeakEntity<Workspace>,
     pub target: HistoryTarget,
+    pub selected: Vec<usize>,
 }
 
 impl HistoryMenu {
@@ -18,17 +24,20 @@ impl HistoryMenu {
         window: &mut Window,
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
+        menu = menu.min_w(px(196.));
+        if self.selected.len() > 1 {
+            return self.edit_submenu(menu, window, cx);
+        }
         let branches = self.target.branches();
         let multiple_local = branches.iter().filter(|branch| !branch.remote).count() > 1;
         for branch in &branches {
             menu = self.branch_section(menu, branch, multiple_local).separator();
         }
-        let short = &self.target.commit().id()[..8];
         for (action, label) in [
-            (CommitAction::Checkout, "Checkout Commit".into()),
-            (CommitAction::Revert, format!("Revert {short}")),
-            (CommitAction::CherryPick, format!("Cherry Pick {short}")),
-            (CommitAction::Copy, format!("Copy '{short}…'")),
+            (CommitAction::Checkout, "Checkout Commit"),
+            (CommitAction::Revert, "Revert Commit"),
+            (CommitAction::CherryPick, "Cherry-Pick Commit"),
+            (CommitAction::Copy, "Copy Commit Hash"),
         ] {
             if self.shows(action) {
                 let enabled =
@@ -102,43 +111,80 @@ impl HistoryMenu {
             menu.item(this.item("Branch…", HistoryRequest::Commit(CommitAction::CreateBranch)))
                 .item(this.item("Tag…", HistoryRequest::Commit(CommitAction::CreateTag)))
         });
-        if self.shows(CommitAction::EditMessage) {
-            let this = self.clone();
-            menu = menu.submenu("Edit", window, cx, move |menu, _, _| {
-                menu.item(this.item(
-                    "Edit Commit Message…",
-                    HistoryRequest::Commit(CommitAction::EditMessage),
-                ))
-            });
-        }
+        menu = self.edit_submenu(menu, window, cx);
         if let Some(branch) = self.target.catalog.status.local_branch() {
             let this = self.clone();
             menu = menu.submenu(
                 format!("Reset {branch} to This Commit"),
                 window,
                 cx,
-                move |mut menu, _, _| {
-                    for mode in ResetMode::ALL {
-                        let label = match mode {
-                            ResetMode::Soft => "Soft – Keep index and working tree",
-                            ResetMode::Mixed => "Mixed (Default) – Keep working tree",
-                            ResetMode::Keep => "Keep – Abort if local changes would be lost",
-                            ResetMode::Hard => "Hard – Discard local changes",
-                        };
-                        menu = menu.item(
-                            this.item(label, HistoryRequest::Commit(CommitAction::Reset(mode))),
-                        );
-                    }
-                    menu
+                move |menu, _, _| {
+                    ResetMode::ALL.into_iter().fold(menu.min_w(px(208.)), |menu, mode| {
+                        let menu = if mode == ResetMode::Hard { menu.separator() } else { menu };
+                        menu.item(this.with_request(
+                            reset_item(mode),
+                            HistoryRequest::Commit(CommitAction::Reset(mode)),
+                        ))
+                    })
                 },
             );
         }
         menu
     }
 
-    fn item(&self, label: impl Into<gpui::SharedString>, request: HistoryRequest) -> PopupMenuItem {
+    fn edit_submenu(
+        &self,
+        menu: PopupMenu,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let catalog = &self.target.catalog;
+        let actions = history_edits(
+            &catalog.commits,
+            catalog.head.as_deref(),
+            &catalog.ancestors,
+            &catalog.status,
+            catalog.operation,
+            &self.selected,
+        );
+        if actions.is_empty() {
+            return menu;
+        }
         let this = self.clone();
-        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        let dirty = catalog.status.has_changes();
+        menu.submenu("Edit", window, cx, move |menu, _, _| {
+            let blocker = actions.iter().find_map(|plan| plan.worktree_blocker(dirty));
+            let menu = match blocker {
+                Some(reason) => menu.label(reason).separator(),
+                None => menu,
+            };
+            let mut last_group = None;
+            actions.iter().fold(menu, |menu, plan| {
+                let action = plan.action();
+                let group = match action {
+                    HistoryEdit::Message | HistoryEdit::Contents => 0,
+                    HistoryEdit::SquashParent | HistoryEdit::Squash | HistoryEdit::Fixup => 1,
+                    HistoryEdit::MoveUp | HistoryEdit::MoveDown => 2,
+                    HistoryEdit::Drop => 3,
+                };
+                let menu = if last_group.replace(group).is_some_and(|last| last != group) {
+                    menu.separator()
+                } else {
+                    menu
+                };
+                let item = this.item(action.label(), HistoryRequest::Edit(plan.clone()));
+                menu.item(item.disabled(plan.worktree_blocker(dirty).is_some()))
+            })
+        })
+    }
+
+    fn item(&self, label: impl Into<SharedString>, request: HistoryRequest) -> PopupMenuItem {
+        self.with_request(PopupMenuItem::new(label), request)
+    }
+
+    fn with_request(&self, item: PopupMenuItem, request: HistoryRequest) -> PopupMenuItem {
+        let this = self.clone();
+        item.on_click(move |_, window, cx| {
             let (this, request) = (this.clone(), request.clone());
             window.defer(cx, move |window, cx| {
                 let _ = this.workspace.update(cx, |workspace, cx| {
@@ -147,4 +193,21 @@ impl HistoryMenu {
             });
         })
     }
+}
+
+fn reset_item(mode: ResetMode) -> PopupMenuItem {
+    let (title, detail) = match mode {
+        ResetMode::Soft => ("Soft", "Keep index and working tree"),
+        ResetMode::Mixed => ("Mixed (Default)", "Unstage changes; keep working tree"),
+        ResetMode::Keep => ("Keep", "Abort if local changes would be lost"),
+        ResetMode::Hard => ("Hard", "Discard local changes"),
+    };
+    PopupMenuItem::element(move |_, _| {
+        v_flex()
+            .py(px(3.))
+            .line_height(px(16.))
+            .child(div().font_weight(FontWeight::MEDIUM).child(title))
+            .child(div().text_size(px(11.)).opacity(0.85).child(detail))
+    })
+    .accessibility_label(format!("{title} — {detail}"))
 }

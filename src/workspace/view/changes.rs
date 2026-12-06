@@ -1,6 +1,9 @@
 use std::sync::{Arc, LazyLock};
 
-use gitui_rs::git::{Area, ChangeGroup, CommitMode, CommitState, IndexAction, RemovalAction};
+use gitui_rs::git::{
+    Area, ChangeGroup, CommitMode, CommitState, IndexAction, RemovalAction,
+    history::HistoryOperation,
+};
 use gpui::{
     Anchor, Context, Div, FontWeight, Image, Pixels, Role, SharedString, Stateful, div, img,
     prelude::*, px, relative, rgb,
@@ -143,6 +146,9 @@ impl Workspace {
     }
 
     pub(super) fn composer(&self, tree: &Worktree, cx: &Context<Self>) -> Div {
+        if tree.catalog.operation == Some(HistoryOperation::Rebase) {
+            return self.rebase_actions(cx);
+        }
         let stats = tree.catalog.pending_stats.total;
         let tab = &self.tabs[self.active];
         column()
@@ -181,6 +187,21 @@ impl Workspace {
             .when_some(tab.ai_error.clone(), |composer, error| {
                 composer.child(div().text_xs().text_color(rgb(0xa63131)).child(error))
             })
+    }
+
+    fn rebase_actions(&self, cx: &Context<Self>) -> Div {
+        let actions = [(false, "Continue Rebase"), (true, "Abort Rebase")].map(|(abort, label)| {
+            action_button(label, !self.busy).label(label).on_click(
+                cx.listener(move |this, _, window, cx| this.rebase_control(abort, window, cx)),
+            )
+        });
+        column()
+            .flex_shrink_0()
+            .p_2()
+            .gap_1()
+            .bg(rgb(PAPER))
+            .child("Rebase in progress. Stage your edits or conflict resolutions, then continue.")
+            .child(row().gap_1().children(actions))
     }
 
     fn ai_button(&self, cx: &Context<Self>) -> Button {

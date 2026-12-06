@@ -12,11 +12,13 @@ cargo test
 
 **⌘O** 添加仓库标签，**⌘W** 关闭当前标签，**⌘R** 刷新。重新打开时恢复上次的仓库标签。用 **← / →** 在详情摘要和文件 Diff 之间切换。Git 操作在后台调用系统 `git`。当前标签会自动刷新外部变化：本地用 macOS 文件通知，网络卷用约 5 秒一次的轮询。
 
+提交历史右键 **Edit** 可修改提交、合并、换序或丢弃。**⌘单击** 多选，**⇧单击** 选择范围。当前分支可达的提交（含合并提交）都可修改消息，不影响其他分支、工作区或暂存区。其他改写仅支持线性历史，需先提交或 stash 改动。所有改写都不会自动推送。修改提交内容时，编辑并暂存文件后点 **Continue Rebase**，或点 **Abort Rebase** 还原。
+
 Diff 自动高亮源码。统一视图自动折行，Markdown 保留标记与完整链接。
 
 拖动 Locations 和 Commits 的右侧分隔线可调整宽度。侧栏宽度和 Locations 的显示状态保存在 `~/.config/gitui/settings.json`，重启后恢复。
 
-工具栏的 Pull 仅允许快进，Push 仅推送当前分支到上游，不强推。下拉菜单可抓取远端或预检推送；未配置上游时仍可 Fetch。
+工具栏的 Pull 仅允许快进，Push 默认普通推送，只更新当前分支的上游。Push 下拉菜单提供强推、带租约强推和跳过 pre-push 钩子；两种强推都需确认。未配置上游时仍可 Fetch。
 
 在 **Settings → AI** 填写 OpenAI 兼容的 `/v1/chat/completions` 完整 URL、模型名、可选 API Key 和提交提示词。提示词留空使用默认规则。暂存后，点击提交框内的 ✨，发送提示词及暂存 diff（最多 64 KiB），生成草稿，不自动提交。API Key 按服务地址保存在 macOS 钥匙串；无需安装 Pi 或 Node.js。
 
@@ -26,4 +28,4 @@ Diff 自动高亮源码。统一视图自动折行，Markdown 保留标记与完
 SIGN_IDENTITY=<证书指纹> ./scripts/deploy-app.sh
 ```
 
-安装后用 `gitui /path/to/repository` 打开仓库；传入多个路径时分别打开标签。支持相对路径。命令安装在 `~/.local/bin`。
+安装后，在终端运行 `gitui` 默认打开当前目录所属的仓库。也可指定 `gitui /path/to/repository`，支持相对路径和多个仓库标签。命令安装在 `~/.local/bin`。

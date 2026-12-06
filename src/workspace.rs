@@ -37,7 +37,10 @@ use gpui::{
 };
 use gpui_component::input::TextareaState;
 
+use gitui_rs::git::history::HistoryOperation;
+use history::CommitSelection;
 pub use view::WorkspaceWindow;
+pub(crate) use view::init_push_menu;
 use view::{Summary, TabDrag, WorkspaceHeader};
 
 pub struct Workspace {
@@ -75,6 +78,7 @@ struct Tab {
     ai_error: Option<String>,
     open_groups: HashSet<&'static str>,
     split_diff: bool,
+    commit_selection: CommitSelection,
 }
 
 #[derive(PartialEq, Eq)]
@@ -84,7 +88,9 @@ struct Catalog {
     locations: Arc<[RefGroup]>,
     commits: Arc<[CommitSummary]>,
     graph: Arc<HistoryGraph>,
+    ancestors: Arc<HashSet<String>>,
     head: Option<String>,
+    operation: Option<HistoryOperation>,
     filter: HistoryFilter,
     has_remote_branches: bool,
     author: Option<String>,
@@ -95,6 +101,8 @@ impl Catalog {
     fn load(repo: &Repository, filter: HistoryFilter) -> Result<Self> {
         let status = repo.status()?;
         let (commits, head) = repo.filtered_history(&filter)?;
+        let ancestors =
+            repo.history_ancestors(&commits, head.as_deref(), filter.search.as_ref())?;
         let mut locations = repo.locations()?;
         let has_remote_branches =
             locations.iter().any(|group| group.title == "Remotes" && !group.refs.is_empty());
@@ -105,7 +113,9 @@ impl Catalog {
             status,
             locations: locations.into(),
             commits: commits.into(),
+            ancestors: Arc::new(ancestors),
             head,
+            operation: repo.history_operation()?,
             filter,
             has_remote_branches,
             author: repo.author_identity().ok(),
@@ -120,7 +130,9 @@ impl Catalog {
             locations: self.locations.clone(),
             commits: self.commits.clone(),
             graph: self.graph.clone(),
+            ancestors: self.ancestors.clone(),
             head: self.head.clone(),
+            operation: self.operation,
             filter: self.filter.clone(),
             has_remote_branches: self.has_remote_branches,
             author: self.author.clone(),
@@ -162,15 +174,12 @@ enum Update {
     Commit(CommitMode, SharedString),
 }
 
-enum SyncResult {
-    Updated(Worktree),
-    Preview(String),
-}
-
 impl Worktree {
     fn load(repo: Repository, filter: HistoryFilter, preferred: Option<&Change>) -> Result<Self> {
         let catalog = Arc::new(Catalog::load(&repo, filter)?);
-        let page = if catalog.status.has_changes() {
+        let page = if catalog.status.has_changes()
+            || catalog.operation == Some(HistoryOperation::Rebase)
+        {
             Page::Working
         } else if catalog.filter.search.is_some() && !catalog.commits.is_empty() {
             Page::Commit(0)
@@ -484,49 +493,73 @@ impl Workspace {
         }
     }
 
-    fn sync(&mut self, action: SyncAction, window: &Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tab() else { return };
+    fn sync(&mut self, action: SyncAction, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab().filter(|tab| !self.busy && tab.tree.catalog.sync.allows(action))
+        else {
+            return;
+        };
         let (repo, catalog) = (tab.tree.repo.clone(), tab.tree.catalog.clone());
+        let (label, warning) = match action {
+            SyncAction::ForcePush => ("push --force", "This can overwrite commits on the remote."),
+            SyncAction::ForcePushWithLease => (
+                "push --force-with-lease",
+                "This can overwrite remote commits, but Git refuses if the remote differs from the local tracking ref.",
+            ),
+            _ => return self.run_sync(action, repo, catalog, window, cx),
+        };
+        let Some(upstream) = catalog.sync.upstream_label() else { return };
+        let response = window.prompt(
+            PromptLevel::Warning,
+            &format!("{label} to {upstream}?"),
+            Some(warning),
+            &["Cancel", label],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if response.await.ok() == Some(1) {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.run_sync(action, repo, catalog, window, cx)
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn run_sync(
+        &mut self,
+        action: SyncAction,
+        repo: Repository,
+        catalog: Arc<Catalog>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy || !self.tree().is_some_and(|tree| tree.repo.root() == repo.root()) {
+            return;
+        }
         self.run(
             window,
             cx,
             move || {
-                if let Some(details) = repo.sync(action, &catalog.sync)? {
-                    return Ok(SyncResult::Preview(details));
-                }
-                let tree = Worktree::load(repo, catalog.filter.clone(), None)
-                    .context("Sync completed; use ⌘R to reload.")?;
-                Ok(SyncResult::Updated(tree))
+                repo.sync(action, &catalog.sync)?;
+                Worktree::load(repo, catalog.filter.clone(), None)
+                    .context("Sync completed; use ⌘R to reload.")
             },
-            move |this, result, window, cx| match result {
-                SyncResult::Updated(tree) => {
-                    this.replace_tree(tree);
-                    this.sync_status = Some(match action {
-                        SyncAction::Fetch => "Fetch complete",
-                        SyncAction::Pull => "Pull complete",
-                        SyncAction::Push => "Push complete",
-                        SyncAction::CheckPush => unreachable!(),
-                    });
-                }
-                SyncResult::Preview(details) => {
-                    let response = window.prompt(
-                        PromptLevel::Info,
-                        "Push check passed",
-                        Some(&details),
-                        &["OK"],
-                        cx,
-                    );
-                    cx.spawn(async move |_, _| {
-                        let _ = response.await;
-                    })
-                    .detach();
-                }
+            move |this, tree, _, _| {
+                this.replace_tree(tree);
+                this.sync_status = Some(match action {
+                    SyncAction::Fetch => "Fetch complete",
+                    SyncAction::Pull => "Pull complete",
+                    _ => "Push complete",
+                });
             },
         );
     }
 
     fn replace_tree(&mut self, tree: Worktree) -> &mut Tab {
         let tab = &mut self.tabs[self.active];
+        if tab.tree.catalog.commits != tree.catalog.commits || tree.page == Page::Working {
+            tab.commit_selection = CommitSelection::default();
+        }
         tab.preview_jobs.clear();
         tab.commit_stats_job.take();
         tab.summary = Summary::new(&tree);

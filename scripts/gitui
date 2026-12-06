@@ -2,7 +2,7 @@
 set -eu
 
 app=/Applications/GitUI.app
-[ "$#" -gt 0 ] || exec open -a "$app"
+[ "$#" -gt 0 ] || set -- "$PWD"
 
 for path do
     shift

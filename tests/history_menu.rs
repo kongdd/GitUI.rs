@@ -2,7 +2,10 @@ use std::{fs, path::Path, process::Command};
 
 use gitui_rs::git::{
     RefGroup, Repository,
-    history::{BranchAction, BranchSearch, CommitAction, HistoryBranch, HistoryFilter, ResetMode},
+    history::{
+        BranchAction, BranchSearch, CommitAction, EditPlan, HistoryBranch, HistoryEdit,
+        HistoryFilter, HistoryOperation, ResetMode, history_edits,
+    },
 };
 use tempfile::{TempDir, tempdir};
 
@@ -50,6 +53,31 @@ impl Repo {
             .flat_map(RefGroup::branches)
             .find(|branch| branch.name == name)
             .unwrap()
+    }
+
+    fn linear() -> Self {
+        let test = Self::new();
+        for name in ["a", "b", "c", "d"] {
+            test.commit(name, name, name);
+        }
+        test
+    }
+
+    fn edits(&self, indices: &[usize]) -> Vec<EditPlan> {
+        let (commits, head) = self.repo.branch_history().unwrap();
+        history_edits(
+            &commits,
+            head.as_deref(),
+            &self.repo.history_ancestors(&commits, head.as_deref(), None).unwrap(),
+            &self.repo.status().unwrap(),
+            self.repo.history_operation().unwrap(),
+            indices,
+        )
+    }
+
+    fn edit(&self, action: HistoryEdit, indices: &[usize], message: &str) -> anyhow::Result<()> {
+        let plan = self.edits(indices).into_iter().find(|plan| plan.action() == action).unwrap();
+        self.repo.edit_history(&plan, message)
     }
 
     fn remote(&self) -> TempDir {
@@ -110,6 +138,252 @@ fn commit_menu_hides_working_row_detached_reset_and_merge_only_actions() {
     assert!(Copy.shows(root, Some(&base), &detached));
     assert!(!CherryPick.enabled(&base, Some(&base)));
     assert!(CherryPick.enabled(&base, head.as_deref()));
+}
+
+#[test]
+fn edit_menu_matches_the_selection_and_worktree() {
+    use HistoryEdit::*;
+    let test = Repo::linear();
+    let actions = |indices: &[usize]| -> Vec<_> {
+        test.edits(indices).iter().map(EditPlan::action).collect()
+    };
+    assert!(actions(&[]).is_empty());
+    assert_eq!(actions(&[0]), [Message, Contents, SquashParent, MoveDown, Drop]);
+    assert_eq!(actions(&[1]), [Message, Contents, SquashParent, MoveUp, MoveDown, Drop]);
+    assert_eq!(actions(&[3]), [Message, Contents, MoveUp, Drop]);
+    assert_eq!(actions(&[2, 1]), [Squash, Fixup, Drop]);
+    assert_eq!(actions(&[0, 2]), [Drop]);
+    assert_eq!(actions(&[0, 1, 2, 3]), [Squash, Fixup]);
+
+    test.git(&["switch", "--detach"]);
+    assert_eq!(actions(&[0]), [Message]);
+    assert!(actions(&[1]).is_empty());
+}
+
+#[test]
+fn dirty_worktree_keeps_edit_commands_visible_but_blocks_rebase() {
+    use HistoryEdit::*;
+    let test = Repo::linear();
+    let enabled = |indices: &[usize]| -> Vec<_> {
+        let dirty = test.repo.status().unwrap().has_changes();
+        test.edits(indices)
+            .iter()
+            .filter(|plan| plan.worktree_blocker(dirty).is_none())
+            .map(EditPlan::action)
+            .collect()
+    };
+    assert!(enabled(&[1]).contains(&Message));
+
+    test.write("untracked", "dirty");
+    assert_eq!(enabled(&[0]), [Message]);
+    assert_eq!(enabled(&[1]), [Message]);
+    assert!(enabled(&[0, 1]).is_empty());
+    assert!(test.edits(&[1]).iter().any(|plan| plan.action() == Message));
+    assert!(test.edits(&[0, 1]).iter().any(|plan| plan.action() == Squash));
+
+    fs::remove_file(test.repo.root().join("untracked")).unwrap();
+    assert!(enabled(&[1]).contains(&Contents));
+}
+
+#[test]
+fn edit_menu_rewords_through_merges_but_hides_unmerged_branches() {
+    let test = Repo::new();
+    test.commit("root", "root", "root");
+    test.git(&["switch", "-c", "topic"]);
+    let side = test.commit("side", "side", "side");
+    test.git(&["switch", "main"]);
+    let main = test.commit("main", "main", "main");
+    let index = |id| {
+        let (commits, _) = test.repo.branch_history().unwrap();
+        commits.iter().position(|commit| commit.id() == id).unwrap()
+    };
+    let actions = |id| test.edits(&[index(id)]).iter().map(EditPlan::action).collect::<Vec<_>>();
+    assert!(actions(side.as_str()).is_empty());
+    test.git(&["merge", "--no-ff", "--no-edit", "topic"]);
+    let merge = test.git(&["rev-parse", "HEAD"]);
+    let merge_tree = test.git(&["rev-parse", "HEAD^{tree}"]);
+    test.commit("tip", "tip", "tip");
+
+    assert_eq!(actions(merge.as_str()), [HistoryEdit::Message]);
+    assert_eq!(actions(main.as_str()), [HistoryEdit::Message]);
+    assert_eq!(actions(side.as_str()), [HistoryEdit::Message]);
+    assert!(!test.edits(&[0]).iter().any(|plan| plan.action() == HistoryEdit::MoveDown));
+
+    test.write("tip", "dirty");
+    test.edit(HistoryEdit::Message, &[index(side.as_str())], "Updated side").unwrap();
+    assert_eq!(test.git(&["rev-parse", "HEAD~1^1"]), main);
+    let side_reworded = test.git(&["rev-parse", "HEAD~1^2"]);
+    assert_eq!(test.repo.commit_message(&side_reworded).unwrap(), "Updated side");
+    assert_eq!(test.git(&["rev-parse", "topic"]), side);
+
+    test.edit(HistoryEdit::Message, &[1], "Updated merge").unwrap();
+    assert_eq!(test.git(&["show", "-s", "--format=%s", "HEAD~1"]), "Updated merge");
+    assert_eq!(test.git(&["rev-parse", "HEAD~1^{tree}"]), merge_tree);
+    assert_eq!(
+        test.git(&["show", "-s", "--format=%P", "HEAD~1"]),
+        format!("{main} {side_reworded}")
+    );
+    assert_eq!(fs::read_to_string(test.repo.root().join("tip")).unwrap(), "dirty");
+}
+
+#[test]
+fn history_search_offers_reword_even_when_intervening_commits_are_hidden() {
+    let test = Repo::linear();
+    let mut filter = HistoryFilter::default();
+    filter.search = Some(BranchSearch { branch: test.branch("main"), query: "a".into() });
+    let (commits, head) = test.repo.filtered_history(&filter).unwrap();
+    assert_eq!(commits.len(), 1);
+    let ancestors =
+        test.repo.history_ancestors(&commits, head.as_deref(), filter.search.as_ref()).unwrap();
+    let plans = history_edits(
+        &commits,
+        head.as_deref(),
+        &ancestors,
+        &test.repo.status().unwrap(),
+        None,
+        &[0],
+    );
+    assert_eq!(plans.iter().map(EditPlan::action).collect::<Vec<_>>(), [HistoryEdit::Message]);
+    test.repo.edit_history(&plans[0], "amended root").unwrap();
+    let (commits, _) = test.repo.filtered_history(&filter).unwrap();
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0].subject, "amended root");
+}
+
+#[test]
+fn rewords_older_commit_without_touching_local_changes_or_other_refs() {
+    let test = Repo::linear();
+    test.git(&["branch", "other", "HEAD~1"]);
+    let other = test.git(&["rev-parse", "other"]);
+    let trees_and_authors = || test.git(&["log", "--format=%T %an %ae %aI"]);
+    let before = trees_and_authors();
+    let last_message = test.git(&["log", "-1", "--format=%B"]);
+    test.write("c", "staged");
+    test.git(&["add", "c"]);
+    test.write("c", "unstaged");
+    test.write("untracked", "untouched");
+
+    let plan =
+        test.edits(&[1]).into_iter().find(|plan| plan.action() == HistoryEdit::Message).unwrap();
+    let index = test.repo.root().join(".git/index");
+    let index_bytes = fs::read(&index).unwrap();
+    let message = "New subject\n\nQuotes: '$HOME' and $(echo test).\n你好";
+    test.repo.edit_history(&plan, message).unwrap();
+
+    assert_eq!(fs::read(index).unwrap(), index_bytes);
+    assert_eq!(fs::read_to_string(test.repo.root().join("c")).unwrap(), "unstaged");
+    assert_eq!(fs::read_to_string(test.repo.root().join("untracked")).unwrap(), "untouched");
+    let edited = test.git(&["rev-parse", "HEAD~1"]);
+    assert_eq!(test.repo.commit_message(&edited).unwrap(), message);
+    assert_eq!(test.git(&["log", "-1", "--format=%B"]), last_message);
+    assert_eq!(trees_and_authors(), before);
+    assert_eq!(test.git(&["rev-parse", "other"]), other);
+    assert_eq!(test.repo.history_operation().unwrap(), None);
+}
+
+#[test]
+fn reword_leaves_the_branch_in_place_if_signing_fails() {
+    let test = Repo::linear();
+    let head = test.git(&["rev-parse", "HEAD"]);
+    test.git(&["config", "commit.gpgsign", "true"]);
+    test.git(&["config", "gpg.format", "openpgp"]);
+    test.git(&["config", "gpg.program", "/nonexistent/gitui-signer"]);
+    assert!(test.edit(HistoryEdit::Message, &[1], "New message").is_err());
+    assert_eq!(test.git(&["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn edits_commit_contents_and_can_abort_without_moving_the_branch() {
+    let test = Repo::linear();
+    let before = test.git(&["rev-parse", "HEAD"]);
+    test.edit(HistoryEdit::Contents, &[2], "").unwrap();
+    assert_eq!(test.repo.history_operation().unwrap(), Some(HistoryOperation::Rebase));
+    assert_eq!(test.git(&["log", "-1", "--format=%s"]), "b");
+    assert!(test.edits(&[0]).is_empty());
+    test.write("b", "changed on rebase");
+    test.git(&["add", "b"]);
+    test.repo.finish_history_rebase(false).unwrap();
+    assert_eq!(test.git(&["log", "--format=%s"]), "d\nc\nb\na");
+    assert_eq!(test.git(&["show", "HEAD~2:b"]), "changed on rebase");
+    assert_ne!(test.git(&["rev-parse", "HEAD"]), before);
+
+    let before = test.git(&["rev-parse", "HEAD"]);
+    test.edit(HistoryEdit::Contents, &[3], "").unwrap();
+    test.write("a", "change to discard");
+    test.git(&["add", "a"]);
+    test.repo.finish_history_rebase(true).unwrap();
+    assert_eq!(test.git(&["rev-parse", "HEAD"]), before);
+    assert_eq!(fs::read_to_string(test.repo.root().join("a")).unwrap(), "a");
+    assert_eq!(test.repo.history_operation().unwrap(), None);
+}
+
+#[test]
+fn squash_and_fixup_keep_trees_and_only_fixup_discards_messages() {
+    use HistoryEdit::*;
+    for (action, indices, count, messages) in [
+        (SquashParent, &[1][..], "3", &["b", "c"][..]),
+        (Squash, &[0, 1, 2][..], "2", &["b", "c", "d"][..]),
+        (Fixup, &[0, 1, 2][..], "2", &["b"][..]),
+    ] {
+        let test = Repo::linear();
+        let tree = test.git(&["rev-parse", "HEAD^{tree}"]);
+        test.edit(action, indices, "").unwrap();
+        let commit = if action == SquashParent { "HEAD~1" } else { "HEAD" };
+        let message = test.repo.commit_message(&test.git(&["rev-parse", commit])).unwrap();
+        assert_eq!(message.lines().filter(|line| !line.is_empty()).collect::<Vec<_>>(), messages);
+        assert_eq!(test.git(&["rev-list", "--count", "HEAD"]), count);
+        assert_eq!(test.git(&["rev-parse", "HEAD^{tree}"]), tree);
+    }
+}
+
+#[test]
+fn moves_in_both_directions_and_drops_nonadjacent_commits() {
+    let test = Repo::linear();
+    let tree = test.git(&["rev-parse", "HEAD^{tree}"]);
+    test.edit(HistoryEdit::MoveUp, &[1], "").unwrap();
+    assert_eq!(test.git(&["log", "--format=%s"]), "c\nd\nb\na");
+    test.edit(HistoryEdit::MoveDown, &[0], "").unwrap();
+    assert_eq!(test.git(&["log", "--format=%s"]), "d\nc\nb\na");
+    assert_eq!(test.git(&["rev-parse", "HEAD^{tree}"]), tree);
+    test.edit(HistoryEdit::Drop, &[0, 2], "").unwrap();
+    assert_eq!(test.git(&["log", "--format=%s"]), "c\na");
+    assert_eq!(test.git(&["ls-files"]), "a\nc");
+    test.edit(HistoryEdit::Drop, &[0], "").unwrap();
+    assert_eq!(test.git(&["log", "--format=%s"]), "a");
+}
+
+#[test]
+fn conflicting_drop_pauses_for_resolution() {
+    let test = Repo::new();
+    test.commit("file", "base\n", "a");
+    test.commit("file", "second\n", "b");
+    test.commit("file", "third\n", "c");
+    assert!(test.edit(HistoryEdit::Drop, &[1], "").is_err());
+    assert_eq!(test.repo.history_operation().unwrap(), Some(HistoryOperation::Rebase));
+    assert!(!test.git(&["ls-files", "--unmerged"]).is_empty());
+    assert!(test.repo.finish_history_rebase(false).is_err());
+
+    test.write("file", "resolution\n");
+    test.git(&["add", "file"]);
+    test.repo.finish_history_rebase(false).unwrap();
+    assert_eq!(test.git(&["log", "--format=%s"]), "c\na");
+    assert_eq!(test.git(&["show", "HEAD:file"]), "resolution");
+    assert_eq!(test.repo.history_operation().unwrap(), None);
+}
+
+#[test]
+fn stale_or_dirty_edit_does_not_touch_history() {
+    let test = Repo::linear();
+    let plan =
+        test.edits(&[1]).into_iter().find(|plan| plan.action() == HistoryEdit::Drop).unwrap();
+    let head = test.git(&["rev-parse", "HEAD"]);
+    test.write("a", "dirty");
+    assert!(test.repo.edit_history(&plan, "").unwrap_err().to_string().contains("stash"));
+    assert_eq!(test.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(fs::read_to_string(test.repo.root().join("a")).unwrap(), "dirty");
+    test.git(&["switch", "-c", "other"]);
+    assert!(test.repo.edit_history(&plan, "").unwrap_err().to_string().contains("changed"));
+    assert_eq!(test.repo.history_operation().unwrap(), None);
 }
 
 #[test]

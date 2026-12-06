@@ -534,7 +534,7 @@ fn fetches_pulls_and_pushes_only_the_tracked_branch() {
     let target = tracking_clone(remote.path());
     let repo = Repository::open(target.path()).unwrap();
     let tracking = repo.sync_targets().unwrap();
-    for action in [SyncAction::Fetch, SyncAction::Pull, SyncAction::Push, SyncAction::CheckPush] {
+    for action in [SyncAction::Fetch, SyncAction::Pull, SyncAction::Push] {
         assert!(tracking.allows(action));
     }
     assert_eq!(tracking.upstream_label().as_deref(), Some("origin/main"));
@@ -550,15 +550,6 @@ fn fetches_pulls_and_pushes_only_the_tracked_branch() {
     git(target.path(), &["commit", "--allow-empty", "-m", "Local update"]);
     git(target.path(), &["-c", "tag.gpgSign=false", "tag", "-a", "local-tag", "-m", "Do not send"]);
     git(target.path(), &["config", "push.followTags", "true"]);
-    let preview = repo.sync(SyncAction::CheckPush, &tracking).unwrap().unwrap();
-    assert!(preview.contains("refs/heads/topic:refs/heads/main"));
-    git(source.path(), &["fetch", "origin"]);
-    git(source.path(), &["merge", "--ff-only", "origin/main"]);
-    assert_eq!(
-        Repository::open(source.path()).unwrap().recent_commits().unwrap()[0].subject,
-        "Remote update"
-    );
-
     repo.sync(SyncAction::Push, &tracking).unwrap();
     let witness = tracking_clone(remote.path());
     let witness = Repository::open(witness.path()).unwrap();
@@ -589,6 +580,58 @@ fn sync_rejects_diverged_histories_and_stale_upstreams() {
 }
 
 #[test]
+fn lease_refuses_an_unfetched_remote_update_and_force_overwrites_only_the_upstream() {
+    let (source, remote) = repository_with_remote();
+    let clone = tracking_clone(remote.path());
+    let repo = Repository::open(clone.path()).unwrap();
+    let targets = repo.sync_targets().unwrap();
+    git(source.path(), &["push", "origin", "main:keep"]);
+    let keep = git(remote.path(), &["rev-parse", "refs/heads/keep"]);
+    git(source.path(), &["commit", "--allow-empty", "-m", "Remote update"]);
+    git(source.path(), &["push", "origin", "main"]);
+    let remote_tip = || git(remote.path(), &["rev-parse", "refs/heads/main"]);
+    let remote_before = remote_tip();
+    git(clone.path(), &["commit", "--allow-empty", "-m", "Rewrite"]);
+
+    assert!(repo.sync(SyncAction::ForcePushWithLease, &targets).is_err());
+    assert_eq!(remote_tip(), remote_before);
+    repo.sync(SyncAction::Fetch, &targets).unwrap();
+    repo.sync(SyncAction::ForcePushWithLease, &targets).unwrap();
+    assert_eq!(remote_tip(), git(clone.path(), &["rev-parse", "HEAD"]));
+
+    git(
+        remote.path(),
+        &["update-ref", "refs/heads/main", String::from_utf8_lossy(&remote_before).trim()],
+    );
+    assert!(repo.sync(SyncAction::ForcePushWithLease, &targets).is_err());
+    repo.sync(SyncAction::ForcePush, &targets).unwrap();
+    assert_eq!(remote_tip(), git(clone.path(), &["rev-parse", "HEAD"]));
+    assert_eq!(git(remote.path(), &["rev-parse", "refs/heads/keep"]), keep);
+}
+
+#[test]
+fn push_no_verify_bypasses_only_the_local_pre_push_hook() {
+    let (local, remote) = repository_with_remote();
+    let repo = Repository::open(local.path()).unwrap();
+    let targets = repo.sync_targets().unwrap();
+    let hooks = tempdir().unwrap();
+    git(local.path(), &["config", "core.hooksPath", hooks.path().to_str().unwrap()]);
+    let hook = hooks.path().join("pre-push");
+    fs::write(&hook, "#!/bin/sh\necho 'Pre-push rejected' >&2\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let remote_tip = || git(remote.path(), &["rev-parse", "refs/heads/main"]);
+    let remote_before = remote_tip();
+    git(local.path(), &["commit", "--allow-empty", "-m", "Update"]);
+
+    for action in [SyncAction::Push, SyncAction::ForcePush, SyncAction::ForcePushWithLease] {
+        assert!(repo.sync(action, &targets).unwrap_err().to_string().contains("Pre-push rejected"));
+    }
+    assert_eq!(remote_tip(), remote_before);
+    repo.sync(SyncAction::PushNoVerify, &targets).unwrap();
+    assert_eq!(remote_tip(), git(local.path(), &["rev-parse", "HEAD"]));
+}
+
+#[test]
 fn fetch_is_available_without_an_upstream_but_requires_a_remote() {
     let local = init();
     let repo = Repository::open(local.path()).unwrap();
@@ -598,7 +641,13 @@ fn fetch_is_available_without_an_upstream_but_requires_a_remote() {
     git(repo_dir.path(), &["switch", "--detach", "HEAD"]);
     let targets = repo.sync_targets().unwrap();
     assert!(targets.allows(SyncAction::Fetch));
-    for action in [SyncAction::Pull, SyncAction::Push, SyncAction::CheckPush] {
+    for action in [
+        SyncAction::Pull,
+        SyncAction::Push,
+        SyncAction::ForcePush,
+        SyncAction::ForcePushWithLease,
+        SyncAction::PushNoVerify,
+    ] {
         assert!(!targets.allows(action));
         assert!(repo.sync(action, &targets).is_err());
     }
