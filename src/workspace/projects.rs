@@ -9,7 +9,7 @@ use gitui_rs::{
     git::Repository,
     session::Session,
 };
-use gpui::{AppContext, Context, PathPromptOptions, PromptLevel, ScrollHandle, Window};
+use gpui::{AppContext, Context, EntityId, PathPromptOptions, PromptLevel, ScrollHandle, Window};
 use gpui_component::input::TextareaState;
 
 use super::{Summary, Tab, Workspace, Worktree};
@@ -39,7 +39,7 @@ impl Workspace {
                 let added = this.insert_tabs(added, window, cx);
                 this.activate_tab(added.or(restored).unwrap_or(0), window, cx);
                 if added.is_some() {
-                    this.save_session();
+                    this.save_session(cx);
                 }
             },
         );
@@ -48,8 +48,27 @@ impl Workspace {
     pub(super) fn switch_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if !self.busy && index < self.tabs.len() && self.active != index {
             self.activate_tab(index, window, cx);
-            self.save_session();
+            self.save_session(cx);
         }
+    }
+
+    pub(super) fn move_tab(&mut self, source: EntityId, target: usize, cx: &mut Context<Self>) {
+        if self.busy || target >= self.tabs.len() {
+            return;
+        }
+        let Some(source) = self.tab_position(source).filter(|&index| index != target) else {
+            return;
+        };
+        let active = self.tabs[self.active].message.entity_id();
+        let tab = self.tabs.remove(source);
+        self.tabs.insert(target, tab);
+        self.active = self.tab_position(active).unwrap();
+        self.save_session(cx);
+        self.header.update(cx, |_, cx| cx.notify());
+    }
+
+    pub(super) fn tab_position(&self, id: EntityId) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.message.entity_id() == id)
     }
 
     fn activate_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -97,7 +116,7 @@ impl Workspace {
     fn remove_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.remove(index);
         self.activate_tab(tab_after_close(self.active, index, self.tabs.len()), window, cx);
-        self.save_session();
+        self.save_session(cx);
     }
 
     pub(super) fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -136,21 +155,30 @@ impl Workspace {
             |this, results, window, cx| {
                 if let Some(index) = this.insert_tabs(results, window, cx) {
                     this.activate_tab(index, window, cx);
-                    this.save_session();
+                    this.save_session(cx);
                 }
             },
         );
     }
 
-    pub(super) fn save_session(&mut self) {
-        let Some(path) = self.session_path.as_deref() else { return };
+    fn save_session(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.session_path.clone() else { return };
         let session = Session {
             projects: self.tabs.iter().map(|tab| tab.tree.repo.root().to_owned()).collect(),
             active: self.tree().map(|tree| tree.repo.root().to_owned()),
         };
-        if let Err(error) = session.save(path) {
-            self.error = Some(format!("Could not save session: {error:#}"));
-        }
+        let pending = self.session_save.take();
+        self.session_save = Some(cx.spawn(async move |workspace, cx| {
+            if let Some(pending) = pending {
+                pending.await;
+            }
+            if let Err(error) = cx.background_spawn(async move { session.save(&path) }).await {
+                let _ = workspace.update(cx, |this, cx| {
+                    this.error = Some(format!("Could not save session: {error:#}"));
+                    cx.notify();
+                });
+            }
+        }));
     }
 
     fn tab_index(&self, path: &Path) -> Option<usize> {
@@ -193,9 +221,16 @@ impl Workspace {
             ai_error: None,
             open_groups: HashSet::from(["Branches"]),
             split_diff: false,
-            markdown_previews: HashSet::new(),
         });
         index
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        if let Some(save) = self.session_save.take() {
+            save.detach();
+        }
     }
 }
 

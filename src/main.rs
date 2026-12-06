@@ -7,7 +7,7 @@ use gpui::{
     rgb, size,
 };
 use gpui_component::{Root, Theme, TitleBar};
-use workspace::Workspace;
+use workspace::{Workspace, WorkspaceWindow};
 
 actions!(
     gitui,
@@ -79,13 +79,16 @@ fn main() {
 fn open_workspace(paths: Vec<PathBuf>, cx: &mut App) {
     if let Some(window) =
         cx.windows().into_iter().filter_map(|window| window.downcast::<Root>()).find(|window| {
-            window.read(cx).is_ok_and(|root| root.view().clone().downcast::<Workspace>().is_ok())
+            window
+                .read(cx)
+                .is_ok_and(|root| root.view().clone().downcast::<WorkspaceWindow>().is_ok())
         })
     {
         let _ = window.update(cx, |root, window, cx| {
             window.activate_window();
-            if let Ok(view) = root.view().clone().downcast::<Workspace>() {
-                view.update(cx, |workspace, cx| workspace.open(paths, window, cx));
+            if let Ok(view) = root.view().clone().downcast::<WorkspaceWindow>() {
+                let workspace = view.read(cx).0.clone();
+                workspace.update(cx, |this, cx| this.open(paths, window, cx));
             }
         });
         return;
@@ -99,6 +102,7 @@ fn open_workspace(paths: Vec<PathBuf>, cx: &mut App) {
         },
         |window, cx| {
             let view = cx.new(|cx| Workspace::new(paths, window, cx));
+            let view = cx.new(|_| WorkspaceWindow(view));
             cx.new(|cx| Root::new(view, window, cx))
         },
     )

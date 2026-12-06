@@ -1,4 +1,3 @@
-use gitui_rs::patch::Preview;
 use gpui::Context;
 
 use super::{Page, Tab, Workspace};
@@ -6,13 +5,6 @@ use super::{Page, Tab, Workspace};
 const MAX_JOBS: usize = 4;
 
 impl Tab {
-    pub(super) fn markdown_preview(&self, index: usize) -> Option<bool> {
-        let Preview::Ready(Ok(patch)) = self.tree.previews.get(index)? else { return None };
-        patch
-            .has_markdown_preview()
-            .then(|| self.markdown_previews.contains(&self.tree.file(index).0.path))
-    }
-
     fn needs_preview(&self, index: usize) -> bool {
         self.preview_jobs.len() < MAX_JOBS
             && !self.preview_jobs.contains_key(&index)
@@ -50,19 +42,6 @@ impl Tab {
 }
 
 impl Workspace {
-    pub(super) fn toggle_markdown_preview(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get_mut(self.active) else { return };
-        let Some(rendered) = tab.markdown_preview(index) else { return };
-        let path = &tab.tree.file(index).0.path;
-        if rendered {
-            tab.markdown_previews.remove(path);
-        } else {
-            tab.markdown_previews.insert(path.clone());
-        }
-        tab.summary.remeasure();
-        cx.notify();
-    }
-
     pub(super) fn request_preview(&self, index: usize, cx: &mut Context<Self>) {
         if self.busy || !self.tab().is_some_and(|tab| tab.needs_preview(index)) {
             return;

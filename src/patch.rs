@@ -1,14 +1,16 @@
-mod markdown;
 mod preview;
 mod render;
 mod syntax;
 
-pub use markdown::{MarkdownLine, MarkdownStyle};
 pub use preview::{Preview, Previews};
 pub use render::{Patch, VISIBLE_LINES};
 pub use syntax::Token;
 
 use std::ops::Range;
+
+use similar::{ChangeTag, TextDiff};
+
+const MAX_INTRALINE_BYTES: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -91,8 +93,8 @@ pub fn split_rows(lines: &[Line<'_>]) -> Vec<SplitRow> {
     rows
 }
 
-pub fn replacement_spans(lines: &[Line<'_>]) -> Vec<Range<usize>> {
-    let mut spans = vec![0..0; lines.len()];
+pub fn replacement_spans(lines: &[Line<'_>]) -> Vec<Vec<Range<usize>>> {
+    let mut spans = vec![Vec::new(); lines.len()];
     let mut index = 0;
     while index < lines.len() {
         let (deleted, inserted) = change_run(&lines[index..]);
@@ -116,13 +118,48 @@ fn run_len(lines: &[Line<'_>], kind: Kind) -> usize {
     lines.iter().take_while(|line| line.kind == kind).count()
 }
 
-fn changed_spans(old: &str, new: &str) -> (Range<usize>, Range<usize>) {
+fn changed_spans(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
     let prefix = matching_bytes(old.chars(), new.chars());
     let suffix = matching_bytes(old[prefix..].chars().rev(), new[prefix..].chars().rev());
+    let (mut removed, mut added) = (Vec::new(), Vec::new());
     if prefix + suffix == 0 {
-        return (0..0, 0..0);
+        return (removed, added);
     }
-    (prefix..old.len() - suffix, prefix..new.len() - suffix)
+    let (old, new) = (&old[prefix..old.len() - suffix], &new[prefix..new.len() - suffix]);
+    if old.len() + new.len() > MAX_INTRALINE_BYTES {
+        append_span(&mut removed, prefix..prefix + old.len());
+        append_span(&mut added, prefix..prefix + new.len());
+        return (removed, added);
+    }
+    let (mut left, mut right) = (prefix, prefix);
+    for change in TextDiff::from_chars(old, new).iter_all_changes() {
+        let len = change.value().len();
+        match change.tag() {
+            ChangeTag::Equal => {
+                left += len;
+                right += len;
+            }
+            ChangeTag::Delete => {
+                append_span(&mut removed, left..left + len);
+                left += len;
+            }
+            ChangeTag::Insert => {
+                append_span(&mut added, right..right + len);
+                right += len;
+            }
+        }
+    }
+    (removed, added)
+}
+
+fn append_span(spans: &mut Vec<Range<usize>>, span: Range<usize>) {
+    if span.is_empty() {
+        return;
+    }
+    match spans.last_mut() {
+        Some(last) if last.end == span.start => last.end = span.end,
+        _ => spans.push(span),
+    }
 }
 
 fn matching_bytes(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {

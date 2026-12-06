@@ -38,10 +38,10 @@ fn highlights_only_the_changed_bytes_of_balanced_replacements() {
         "@@ -1,2 +1,2 @@\n-\t状态: 旧版!\n-unchanged suffix\n+\t状态: 新版!\n+edited suffix\n";
     let lines: Vec<_> = lines(patch).collect();
     let spans = replacement_spans(&lines);
-    assert_eq!(&lines[1].text[spans[1].clone()], "旧");
-    assert_eq!(&lines[3].text[spans[3].clone()], "新");
-    assert_eq!(&lines[2].text[spans[2].clone()], "unchang");
-    assert_eq!(&lines[4].text[spans[4].clone()], "edit");
+    assert_eq!(&lines[1].text[spans[1][0].clone()], "旧");
+    assert_eq!(&lines[3].text[spans[3][0].clone()], "新");
+    assert_eq!(&lines[2].text[spans[2][0].clone()], "unchang");
+    assert_eq!(&lines[4].text[spans[4][0].clone()], "edit");
     assert!(spans[0].is_empty());
 }
 

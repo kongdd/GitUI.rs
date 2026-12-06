@@ -2,11 +2,10 @@ use std::path::Path;
 
 use gitui_rs::{chrome::repo_name, git::Area, patch::Preview};
 use gpui::{AnyElement, Context, Div, FontWeight, Stateful, div, prelude::*, px, rgb};
-use gpui_component::button::Button;
 
 use super::{
-    ChangeSelection, HOVER, MUTED, PAPER, UNTRACKED, Workspace, Worktree, button, column, diff,
-    disclosure, line_counts, notice, row, scroll,
+    ChangeSelection, HOVER, MUTED, PAPER, UNTRACKED, Workspace, Worktree, column, diff, disclosure,
+    line_counts, notice, row, scroll,
 };
 
 pub(super) const EXPAND_CONTROL_HEIGHT: f32 = 29.;
@@ -31,7 +30,6 @@ impl Workspace {
                     .bg(rgb(0xd8e9f5))
                     .child(div().flex_1().min_w_0().child(file_path(&file.path)))
                     .when_some(file.stats, |row, stats| row.child(line_counts(stats)))
-                    .children(self.markdown_toggle(index, cx))
                     .children(self.change_actions(ChangeSelection::File(index), cx)),
             )
             .child(scroll(("focused-file", index)).children(self.patch_preview(tree, index, cx)))
@@ -140,22 +138,7 @@ impl Workspace {
                     .when_some(file.stats, |label, stats| label.child(line_counts(stats)))
                     .on_click(cx.listener(move |this, _, _, cx| this.select_file(index, pin, cx))),
             )
-            .children(self.markdown_toggle(index, cx))
             .children(self.change_actions(ChangeSelection::File(index), cx))
-    }
-
-    fn markdown_toggle(&self, index: usize, cx: &Context<Self>) -> Option<Button> {
-        let rendered = self.tab()?.markdown_preview(index)?;
-        let (label, description) = if rendered {
-            ("Source", "Show Markdown source")
-        } else {
-            ("Preview", "Show Markdown preview")
-        };
-        Some(
-            button("markdown-preview", label, true).accessibility_label(description).on_click(
-                cx.listener(move |this, _, _, cx| this.toggle_markdown_preview(index, cx)),
-            ),
-        )
     }
 
     fn patch_preview(
@@ -169,9 +152,7 @@ impl Workspace {
         Some(match preview {
             Preview::Loading => notice("Loading diff…").into_any_element(),
             Preview::Ready(Ok(patch)) if !patch.text().is_empty() => {
-                let tab = &self.tabs[self.active];
-                diff::view(patch, tab.split_diff, tab.markdown_preview(index) == Some(true))
-                    .into_any_element()
+                diff::view(patch, self.tabs[self.active].split_diff).into_any_element()
             }
             Preview::Ready(Ok(_)) => notice("No textual changes").into_any_element(),
             Preview::Ready(Err(error)) => notice(error.to_string()).into_any_element(),

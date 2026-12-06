@@ -12,7 +12,7 @@ cargo test
 
 **⌘O** 添加仓库标签，**⌘W** 关闭当前标签，**⌘R** 刷新。重新打开时恢复上次的仓库标签。用 **← / →** 在详情摘要和文件 Diff 之间切换。Git 操作在后台调用系统 `git`。当前标签会自动刷新外部变化：本地用 macOS 文件通知，网络卷用约 5 秒一次的轮询。
 
-Diff 按文件名、扩展名或首行识别语言并自动高亮。Markdown 默认显示源码；文件标题上的 **Preview** / **Source** 可切换渲染预览和源码。
+Diff 自动高亮源码。统一视图自动折行，Markdown 保留标记与完整链接。
 
 拖动 Locations 和 Commits 的右侧分隔线可调整宽度。侧栏宽度和 Locations 的显示状态保存在 `~/.config/gitui/settings.json`，重启后恢复。
 

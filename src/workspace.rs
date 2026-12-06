@@ -31,18 +31,23 @@ use gitui_rs::repository_app::RepositoryApp;
 use gitui_rs::session::Session;
 use gitui_rs::settings::Settings;
 use gpui::{
-    Context, Entity, EntityId, FocusHandle, Image, PromptLevel, ScrollHandle, SharedString, Task,
-    Window, WindowHandle,
+    AppContext, Context, Entity, EntityId, FocusHandle, Image, PromptLevel, ScrollHandle,
+    SharedString, Task, Window, WindowHandle,
 };
 use gpui_component::input::TextareaState;
 
-use view::Summary;
+pub use view::WorkspaceWindow;
+use view::{Summary, TabDrag, WorkspaceHeader};
 
 pub struct Workspace {
     tabs: Vec<Tab>,
     active: usize,
     watch: Option<Task<()>>,
     tab_scroll: ScrollHandle,
+    header: Entity<WorkspaceHeader>,
+    tab_drag: Entity<TabDrag>,
+    #[cfg(test)]
+    render_count: usize,
     pending_paths: Vec<PathBuf>,
     focus: FocusHandle,
     discard: DiscardConfirmation,
@@ -52,6 +57,7 @@ pub struct Workspace {
     settings: Settings,
     settings_path: Option<PathBuf>,
     session_path: Option<PathBuf>,
+    session_save: Option<Task<()>>,
     settings_dirty: bool,
     preferences: Option<WindowHandle<gpui_component::Root>>,
     app_icons: RefCell<HashMap<String, Option<Arc<Image>>>>,
@@ -68,7 +74,6 @@ struct Tab {
     ai_error: Option<String>,
     open_groups: HashSet<&'static str>,
     split_diff: bool,
-    markdown_previews: HashSet<PathBuf>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -257,11 +262,16 @@ impl Workspace {
                 (Settings::default(), Some(format!("Could not load settings: {error:#}")))
             }
         };
+        let owner = cx.entity();
         let mut workspace = Self {
             tabs: Vec::new(),
             active: 0,
             watch: None,
             tab_scroll: ScrollHandle::new(),
+            header: cx.new(|cx| WorkspaceHeader::new(&owner, cx)),
+            tab_drag: cx.new(|_| TabDrag::new(owner.downgrade())),
+            #[cfg(test)]
+            render_count: 0,
             pending_paths: Vec::new(),
             focus,
             discard: DiscardConfirmation::default(),
@@ -271,10 +281,20 @@ impl Workspace {
             settings,
             settings_path,
             session_path,
+            session_save: None,
             settings_dirty: false,
             preferences: None,
             app_icons: RefCell::default(),
         };
+        cx.on_app_quit(|this, _| {
+            let pending = this.session_save.take();
+            async move {
+                if let Some(pending) = pending {
+                    pending.await;
+                }
+            }
+        })
+        .detach();
         workspace.restore(paths, window, cx);
         workspace
     }

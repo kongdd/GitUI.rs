@@ -15,12 +15,15 @@ use gitui_rs::{
     session::Session,
     settings::Settings,
 };
-use gpui::{Action, App, AppContext, Context, Entity, TestApp, TestAppWindow, Window};
+use gpui::{
+    Action, App, AppContext, Bounds, Context, Entity, MouseButton, MouseMoveEvent, Pixels, Point,
+    TestApp, TestAppWindow, Window, point, px, rgb, size,
+};
 use gpui_component::Root;
 use tempfile::tempdir;
 
 use super::{
-    Page, Update, Workspace,
+    Page, Update, Workspace, WorkspaceWindow,
     history::{HistoryRequest, HistoryTarget},
 };
 use crate::{CloseRepository, NextFile, OpenSettings, PreviousFile, Refresh};
@@ -63,24 +66,25 @@ fn open_workspace(config: &Path, paths: Vec<PathBuf>) -> (TestApp, TestAppWindow
                 cx,
             )
         });
+        let view = cx.new(|_| WorkspaceWindow(view));
         Root::new(view, window, cx)
     });
     (app, window)
 }
 
-fn view(root: &Root) -> Entity<Workspace> {
-    root.view().clone().downcast().unwrap()
+fn view(root: &Root, cx: &App) -> Entity<Workspace> {
+    root.view().clone().downcast::<WorkspaceWindow>().unwrap().read(cx).0.clone()
 }
 
 fn inspect<R>(window: &TestAppWindow<Root>, f: impl FnOnce(&Workspace, &App) -> R) -> R {
-    window.read(|root, cx| f(view(root).read(cx), cx))
+    window.read(|root, cx| f(view(root, cx).read(cx), cx))
 }
 
 fn update(
     window: &mut TestAppWindow<Root>,
     f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
 ) {
-    window.update(|root, window, cx| view(root).update(cx, |this, cx| f(this, window, cx)));
+    window.update(|root, window, cx| view(root, cx).update(cx, |this, cx| f(this, window, cx)));
 }
 
 fn dispatch(window: &mut TestAppWindow<Root>, action: impl Action) {
@@ -120,46 +124,10 @@ fn renders_highlighted_replacements_in_both_diff_layouts() {
         };
         assert!(!patch.tokens(2, true).is_empty());
         assert!(!patch.tokens(3, false).is_empty());
-        assert_eq!(this.tab().unwrap().markdown_preview(0), None);
     });
     window.draw();
     update(&mut window, |this, _, cx| this.set_diff_layout(true, cx));
     window.draw();
-}
-
-#[test]
-fn markdown_starts_in_source_and_switches_in_both_diff_layouts() {
-    let dir = tempdir().unwrap();
-    let repo = repository(&dir.path().join("repo"));
-    let file = repo.join("README.md");
-    fs::write(&file, "# 标题\n\n**旧版** `git`\n").unwrap();
-    git(&repo, &["add", "README.md"]);
-    git(&repo, &["commit", "-qm", "Add README"]);
-    fs::write(&file, "# 标题\n\n**新版** `git`\n").unwrap();
-
-    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
-    dispatch(&mut window, NextFile);
-    assert_patch(&mut window, &app, "+**新版** `git`");
-    inspect(&window, |this, _| {
-        let Some(Preview::Ready(Ok(patch))) = this.tree().unwrap().previews.get(0) else {
-            panic!("selected file has no patch");
-        };
-        let line = patch.markdown(4, false).unwrap();
-        assert_eq!(line.text, "新版 git");
-        assert_eq!(&line.text[line.changed.clone()], "新");
-        assert_eq!(this.tab().unwrap().markdown_preview(0), Some(false));
-    });
-    for split in [false, true] {
-        update(&mut window, |this, _, cx| this.set_diff_layout(split, cx));
-        window.draw();
-        for preview in [true, false] {
-            update(&mut window, |this, _, cx| this.toggle_markdown_preview(0, cx));
-            window.draw();
-            inspect(&window, |this, _| {
-                assert_eq!(this.tab().unwrap().markdown_preview(0), Some(preview));
-            });
-        }
-    }
 }
 
 #[test]
@@ -311,6 +279,123 @@ fn restores_tabs_and_only_closes_a_draft_after_confirmation() {
         Session::load(&session).unwrap(),
         Session { projects: vec![first.clone()], active: Some(first) }
     );
+}
+
+fn tab_bounds(window: &TestAppWindow<Root>, index: usize) -> Bounds<Pixels> {
+    inspect(window, |this, _| this.tab_scroll.bounds_for_item(index).unwrap())
+}
+
+fn tab_point(bounds: Bounds<Pixels>) -> Point<Pixels> {
+    point(bounds.left() + px(10.), bounds.center().y)
+}
+
+fn drag_tab(
+    window: &mut TestAppWindow<Root>,
+    from: Bounds<Pixels>,
+    to: Point<Pixels>,
+    insertion_x: Option<Pixels>,
+) {
+    let start = tab_point(from);
+    let move_event = |position| MouseMoveEvent {
+        position,
+        pressed_button: Some(MouseButton::Left),
+        modifiers: Default::default(),
+    };
+    window.simulate_mouse_down(start, MouseButton::Left);
+    let renders = inspect(window, |this, _| this.render_count);
+    window.simulate_event(move_event(start + point(px(12.), px(0.))));
+    window.simulate_event(move_event(to));
+    window.update(|_, window, _| {
+        let expected = insertion_x.map(|x| {
+            Bounds::new(point(x, from.top()), size(px(2.), from.size.height))
+                .scale(window.scale_factor())
+        });
+        let lines: Vec<_> = window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background.as_solid() == Some(rgb(0x0066cc).into()))
+            .map(|quad| quad.bounds.intersect(&quad.content_mask.bounds))
+            .collect();
+        assert_eq!(lines, expected.as_slice());
+    });
+    for dx in [1., 2., 3.] {
+        window.simulate_event(move_event(to + point(px(dx), px(0.))));
+    }
+    assert_eq!(inspect(window, |this, _| this.render_count), renders);
+    window.simulate_mouse_up(to, MouseButton::Left);
+    assert_eq!(
+        inspect(window, |this, _| this.render_count),
+        renders,
+        "release {to:?} {insertion_x:?}"
+    );
+    let active = tab_bounds(window, inspect(window, |this, _| this.active));
+    window.update(|_, window, _| {
+        let active = active.scale(window.scale_factor());
+        let quads = window.painted_quads();
+        assert!(!quads.iter().any(|quad| quad.background.as_solid() == Some(rgb(0x0066cc).into())));
+        assert!(quads.iter().any(|quad| {
+            quad.bounds == active && quad.background.as_solid() == Some(rgb(0xc4cad0).into())
+        }));
+    });
+}
+
+#[test]
+fn dragging_repository_tabs_preserves_selection_and_saves_order() {
+    let dir = tempdir().unwrap();
+    let [first, second, third] =
+        ["first", "second", "third"].map(|name| repository(&dir.path().join(name)));
+    let (_app, mut window) =
+        open_workspace(dir.path(), vec![first.clone(), second.clone(), third.clone()]);
+    update(&mut window, |this, window, cx| {
+        this.tab()
+            .unwrap()
+            .message
+            .update(cx, |message, cx| message.set_value("Draft", window, cx));
+    });
+    let session = dir.path().join("session.json");
+    window.draw();
+
+    let (from, to) = (tab_bounds(&window, 0), tab_bounds(&window, 2));
+    drag_tab(&mut window, from, tab_point(from), None);
+    drag_tab(&mut window, from, tab_point(from) + point(px(0.), px(40.)), None);
+    assert_eq!(
+        Session::load(&session).unwrap(),
+        Session {
+            projects: vec![first.clone(), second.clone(), third.clone()],
+            active: Some(third.clone()),
+        }
+    );
+    drag_tab(&mut window, from, tab_point(to), Some(to.right() - px(2.)));
+    assert_eq!(
+        Session::load(&session).unwrap(),
+        Session {
+            projects: vec![second.clone(), third.clone(), first.clone()],
+            active: Some(third.clone())
+        }
+    );
+
+    let (from, to) = (tab_bounds(&window, 1), tab_bounds(&window, 0));
+    drag_tab(&mut window, from, tab_point(to), Some(to.left()));
+    inspect(&window, |this, cx| {
+        assert_eq!(this.active, 0);
+        assert_eq!(this.tree().unwrap().repo.root(), third);
+        assert_eq!(this.tab().unwrap().message.read(cx).value(), "Draft");
+    });
+    assert_eq!(
+        Session::load(&session).unwrap(),
+        Session {
+            projects: vec![third.clone(), second.clone(), first],
+            active: Some(third.clone())
+        }
+    );
+    let second_tab = tab_point(tab_bounds(&window, 1));
+    window.simulate_click(second_tab, MouseButton::Left);
+    assert_eq!(Session::load(&session).unwrap().active, Some(second));
+    update(&mut window, |this, window, cx| {
+        this.switch_tab(2, window, cx);
+        this.switch_tab(0, window, cx);
+    });
+    assert_eq!(Session::load(&session).unwrap().active, Some(third));
 }
 
 #[test]

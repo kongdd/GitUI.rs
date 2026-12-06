@@ -8,8 +8,12 @@ mod history_graph;
 mod history_menu;
 mod sidebar;
 mod summary;
+mod tab_drag;
 
+pub(super) use chrome::WorkspaceHeader;
 pub(super) use summary::Summary;
+pub(super) use tab_drag::TabDrag;
+pub use tab_drag::WorkspaceWindow;
 
 use std::sync::Arc;
 
@@ -42,12 +46,12 @@ const CHIP_PADDING: Pixels = px(4.);
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.render_count += 1;
+        }
         column()
             .size_full()
-            .bg(rgb(PAPER))
-            .text_color(rgb(INK))
-            .text_size(px(13.))
-            .line_height(px(18.))
             .track_focus(&self.focus)
             .key_context("GitUI")
             .capture_any_mouse_up(cx.listener(Self::finish_resize))
@@ -68,8 +72,6 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CloseRepository, window, cx| {
                 this.close_tab(this.active, window, cx);
             }))
-            .child(self.titlebar())
-            .child(self.repo_tabs(cx))
             .when_some(self.tree(), |root, tree| root.child(self.toolbar(tree, window, cx)))
             .when_some(self.error.as_ref(), |root, error| {
                 root.child(div().p_2().bg(rgb(0xfae6e8)).child(error.clone()))

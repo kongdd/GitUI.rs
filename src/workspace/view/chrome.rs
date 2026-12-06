@@ -1,20 +1,22 @@
 use gitui_rs::chrome::{display_path, repo_name};
 use gitui_rs::git::{SyncAction, SyncTargets};
 use gpui::{
-    Anchor, Context, Div, ElementId, FontWeight, Role, ScrollHandle, SharedString, Stateful, Svg,
-    Window, div, prelude::*, px, relative, rgb, svg,
+    AccessibleAction, Anchor, Context, Div, ElementId, Entity, FontWeight, MouseButton, Role,
+    ScrollHandle, SharedString, Stateful, StyleRefinement, Svg, WeakEntity, Window, div,
+    prelude::*, px, relative, rgb, svg,
 };
 use gpui_component::{
-    Disableable, Selectable, Sizable, TitleBar,
+    Disableable, Selectable, Sizable, TITLE_BAR_HEIGHT, TitleBar,
     button::{Button, ButtonVariants},
     menu::{DropdownMenu, PopupMenuItem},
     tooltip::Tooltip,
 };
 
-use super::{MUTED, PANE_HEADER_HEIGHT, PAPER, SELECTED, Workspace, Worktree, band, row};
-use crate::workspace::Update;
+use super::{MUTED, PANE_HEADER_HEIGHT, PAPER, SELECTED, Workspace, Worktree, band, column, row};
+use crate::workspace::{Tab, Update};
 
 const TAB_STRIP: u32 = 0xa8b1b9;
+const TAB_HEIGHT: f32 = 32.;
 const TOOLBAR: u32 = 0xc4cad0;
 pub(super) const CONTROL: u32 = 0xdce1e5;
 const CHROME_RULE: u32 = 0xb1bac1;
@@ -56,8 +58,31 @@ const BRANCH: &str = outline!(
     "M4 6v4m2.5-1c3 0 5.5-1.5 5.5-4M6 4a2 2 0 1 1-4 0 2 2 0 0 1 4 0m0 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0m8-9a2 2 0 1 1-4 0 2 2 0 0 1 4 0"
 );
 
+pub(in crate::workspace) struct WorkspaceHeader(WeakEntity<Workspace>);
+
+impl WorkspaceHeader {
+    pub(in crate::workspace) fn new(owner: &Entity<Workspace>, cx: &mut Context<Self>) -> Self {
+        cx.observe(owner, |_, _, cx| cx.notify()).detach();
+        Self(owner.downgrade())
+    }
+
+    pub(super) fn style() -> StyleRefinement {
+        StyleRefinement::default().w_full().h(TITLE_BAR_HEIGHT + px(TAB_HEIGHT)).flex_shrink_0()
+    }
+}
+
+impl Render for WorkspaceHeader {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.0
+            .update(cx, |workspace, cx| {
+                column().size_full().child(workspace.titlebar()).child(workspace.repo_tabs(cx))
+            })
+            .unwrap_or_else(|_| div())
+    }
+}
+
 impl Workspace {
-    pub(super) fn titlebar(&self) -> TitleBar {
+    fn titlebar(&self) -> TitleBar {
         let title = self.tree().map_or_else(
             || "GitUI".into(),
             |tree| {
@@ -83,19 +108,14 @@ impl Workspace {
         )
     }
 
-    pub(super) fn repo_tabs(&self, cx: &Context<Self>) -> Div {
+    fn repo_tabs(&self, cx: &Context<Self>) -> Div {
         row()
-            .h(px(32.))
+            .h(px(TAB_HEIGHT))
             .flex_shrink_0()
             .bg(rgb(TAB_STRIP))
-            .child(
-                tab_strip("repositories", &self.tab_scroll).children(
-                    self.tabs
-                        .iter()
-                        .enumerate()
-                        .map(|(index, tab)| self.repo_tab(index, &tab.tree, cx)),
-                ),
-            )
+            .child(tab_strip("repositories", &self.tab_scroll).children(
+                self.tabs.iter().enumerate().map(|(index, tab)| self.repo_tab(index, tab, cx)),
+            ))
             .child(
                 row().h_full().border_l_1().border_color(rgb(0x95a0a9)).child(
                     icon_button("open", "Open Repository…", ADD, !self.busy)
@@ -108,13 +128,19 @@ impl Workspace {
             )
     }
 
-    fn repo_tab(&self, index: usize, tree: &Worktree, cx: &Context<Self>) -> Stateful<Div> {
+    fn repo_tab(&self, index: usize, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
+        let tree = &tab.tree;
+        let id = tab.message.entity_id();
+        let reorderable = !self.busy && self.tabs.len() > 1;
         let root = tree.repo.root();
         let name = repo_name(root).into_owned();
         let path = root.display().to_string();
         let active = self.active == index;
+        let drag = self.tab_drag.clone();
+        let select =
+            cx.listener(move |this, _: &(), window, cx| this.switch_tab(index, window, cx));
         row()
-            .id(("repository", index))
+            .id(("repository", id))
             .h_full()
             .max_w(px(208.))
             .flex_shrink_0()
@@ -148,9 +174,27 @@ impl Workspace {
                         tab.aria_description("Uncommitted changes").child(change_dot())
                     })
                     .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.switch_tab(index, window, cx)),
-                    ),
+                    .when(reorderable, |tab| {
+                        tab.cursor_grab()
+                            .capture_any_mouse_down(move |event, window, cx| {
+                                if event.button == MouseButton::Left {
+                                    // Skip GPUI's pressed state, which refreshes the whole window.
+                                    window.prevent_default();
+                                    drag.update(cx, |drag, _| drag.press(id, event.position));
+                                }
+                            })
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    if this.tab_drag.update(cx, |drag, _| drag.take_click(id)) {
+                                        this.switch_tab(index, window, cx);
+                                    }
+                                }),
+                            )
+                    })
+                    .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                        select(&(), window, cx)
+                    }),
             )
             .child(
                 icon_button("close", &format!("Close {name}"), CLOSE, !self.busy)
