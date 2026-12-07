@@ -6,25 +6,35 @@ use std::ops::Range;
 
 use gitui_rs::patch::{self, Kind, Line, Patch, SplitRow, Token, VISIBLE_LINES};
 use gpui::{
-    Div, FontStyle, FontWeight, HighlightStyle, IntoElement, StyledText, UnderlineStyle,
+    Div, FontStyle, FontWeight, HighlightStyle, IntoElement, Pixels, StyledText, UnderlineStyle,
     combine_highlights, div, prelude::*, px, rgb,
 };
 
 use super::{BORDER, PAPER, column, notice, row};
 
 const LINE_HEIGHT: f32 = 15.;
-const GUTTER_WIDTH: f32 = 28.;
+const GUTTER_PADDING: f32 = 8.;
+const DIGIT_WIDTH: f32 = 7.; // Rounded up for 11 px Menlo.
 const GUTTER: u32 = 0xf1f3f4;
 
 pub(super) fn view(patch: &Patch, split: bool) -> impl IntoElement {
     let mut lines = patch::lines(patch.text());
     let visible: Vec<_> = lines.by_ref().take(VISIBLE_LINES).collect();
+    let gutter_width = gutter_width(&visible, split);
     let body = if split {
-        split_view(patch, &visible)
+        split_view(patch, &visible, gutter_width)
     } else {
         column().min_w_0().whitespace_normal().children(visible.iter().enumerate().map(
             |(index, line)| {
-                code_row(line, patch, index, line.kind == Kind::Removed, line.new, true)
+                code_row(
+                    line,
+                    patch,
+                    index,
+                    line.kind == Kind::Removed,
+                    line.new,
+                    true,
+                    gutter_width,
+                )
             },
         ))
     };
@@ -38,19 +48,31 @@ pub(super) fn view(patch: &Patch, split: bool) -> impl IntoElement {
         .when(lines.next().is_some(), |body| body.child(notice("Preview truncated")))
 }
 
-fn split_view(patch: &Patch, lines: &[Line<'_>]) -> Div {
+fn gutter_width(lines: &[Line<'_>], split: bool) -> Pixels {
+    let max = lines
+        .iter()
+        .filter_map(|line| if split { line.old.max(line.new) } else { line.new })
+        .max()
+        .unwrap_or(0);
+    let digits = (max.checked_ilog10().unwrap_or(0) + 1).max(2);
+    px(2. * GUTTER_PADDING + digits as f32 * DIGIT_WIDTH)
+}
+
+fn split_view(patch: &Patch, lines: &[Line<'_>], gutter_width: Pixels) -> Div {
     let rows = patch::split_rows(lines);
     row().items_start().gap_x(px(1.)).bg(rgb(BORDER)).whitespace_nowrap().children(
         [("patch-old", true), ("patch-new", false)].map(|(id, old)| {
             let cells = rows.iter().map(|row| match *row {
-                SplitRow::Note(index) => hunk(if old { lines[index].text } else { "" }),
+                SplitRow::Note(index) => {
+                    hunk(if old { lines[index].text } else { "" }, gutter_width)
+                }
                 SplitRow::Code(left, right) => {
                     let Some(index) = (if old { left } else { right }) else {
                         return div().h(px(LINE_HEIGHT)).bg(rgb(GUTTER));
                     };
                     let line = &lines[index];
                     let number = if old { line.old } else { line.new };
-                    code_row(line, patch, index, old, number, false)
+                    code_row(line, patch, index, old, number, false, gutter_width)
                 }
             });
             column()
@@ -70,6 +92,7 @@ fn code_row(
     old: bool,
     number: Option<usize>,
     wrap: bool,
+    gutter_width: Pixels,
 ) -> Div {
     let changed = patch.changed(index);
     let (background, highlight) = match line.kind {
@@ -77,7 +100,7 @@ fn code_row(
         Kind::Added => (0xdff8e3, 0xb7e9bd),
         Kind::Removed => (0xfce1e0, 0xf4c1bf),
         Kind::Context => (PAPER, PAPER),
-        Kind::Note => return hunk(line.text),
+        Kind::Note => return hunk(line.text, gutter_width),
     };
     let tokens = patch.tokens(index, old);
     row()
@@ -85,7 +108,7 @@ fn code_row(
         .min_h(px(LINE_HEIGHT))
         .flex_shrink_0()
         .bg(rgb(background))
-        .child(gutter(number))
+        .child(gutter(number, gutter_width))
         .child(div().when(wrap, |text| text.flex_1().min_w_0()).child(code(
             line.text,
             tokens,
@@ -95,11 +118,11 @@ fn code_row(
         )))
 }
 
-fn gutter(number: Option<usize>) -> Div {
+fn gutter(number: Option<usize>, width: Pixels) -> Div {
     div()
-        .w(px(GUTTER_WIDTH))
+        .w(width)
         .self_stretch()
-        .pr_2()
+        .px(px(GUTTER_PADDING))
         .flex_shrink_0()
         .bg(rgb(GUTTER))
         .text_right()
@@ -149,11 +172,12 @@ fn expand_tabs<'a>(
     highlights.map(move |(range, style)| (offset(range.start)..offset(range.end), style))
 }
 
-fn hunk(text: &str) -> Div {
+fn hunk(text: &str, gutter_width: Pixels) -> Div {
     row()
-        .h(px(28.))
+        .h(px(LINE_HEIGHT))
         .flex_shrink_0()
-        .pl(px(GUTTER_WIDTH))
+        .whitespace_nowrap()
+        .pl(gutter_width)
         .bg(rgb(0xe0ebf5))
         .text_color(rgb(0x54616b))
         .child(text.to_owned())
