@@ -156,5 +156,5 @@ fn hunk(text: &str) -> Div {
         .pl(px(GUTTER_WIDTH))
         .bg(rgb(0xe0ebf5))
         .text_color(rgb(0x54616b))
-        .child(if text.starts_with("@@ ") { String::new() } else { text.to_owned() })
+        .child(text.to_owned())
 }
