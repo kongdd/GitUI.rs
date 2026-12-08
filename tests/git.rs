@@ -191,7 +191,8 @@ fn stages_and_unstages_a_batch_without_touching_unselected_paths() {
 fn shows_an_exact_rename_as_one_file_without_text_changes() {
     let dir = init();
     let root = dir.path();
-    let (old, new) = ("?? old\t[.]\n.txt", "assets/-new.txt");
+    let old = if cfg!(windows) { "旧文件 [.].txt" } else { "?? old\t[.]\n.txt" };
+    let new = "assets/-new.txt";
     fs::write(root.join(old), "original\n").unwrap();
     git(root, &["add", "--", old]);
     git(root, &["commit", "-m", "Add original file"]);
@@ -281,7 +282,7 @@ fn rename_does_not_include_sibling_changes_when_a_path_was_a_directory() {
 fn discards_only_selected_unstaged_tracked_changes() {
     let dir = init();
     let root = dir.path();
-    let file = "literal*\n.txt";
+    let file = if cfg!(windows) { "字面 [a].txt" } else { "literal*\n.txt" };
     for name in [file, "deleted.txt", "untouched.txt", "replaced"] {
         fs::write(root.join(name), "original\n").unwrap();
     }
@@ -590,10 +591,9 @@ fn history_retains_empty_commits_and_counts_deleted_text_and_binary_files() {
     let files = repo.commit_files(&commits[1]).unwrap();
     assert_eq!(files.len(), 2);
     assert!(files.iter().all(|file| file.code == 'D'));
-    assert_eq!(files[0].path, Path::new(name));
-    assert_eq!(files[0].stats, Some(LineStats { additions: 0, deletions: 2 }));
-    assert_eq!(files[1].path, Path::new("binary"));
-    assert_eq!(files[1].stats, None);
+    let stats = |path| files.iter().find(|file| file.path == Path::new(path)).unwrap().stats;
+    assert_eq!(stats(name), Some(LineStats { additions: 0, deletions: 2 }));
+    assert_eq!(stats("binary"), None);
     let locations = repo.locations().unwrap();
     assert_eq!(locations[1].refs.len(), 1);
     assert_eq!(locations[1].refs[0].name, "origin/main");
