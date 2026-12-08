@@ -1,7 +1,10 @@
 use std::{collections::HashMap, path::PathBuf};
 
 use anyhow::Result;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+mod cache;
+pub use cache::CiCache;
 
 use super::{GitHubTarget, gh_output, gh_path};
 use crate::{
@@ -9,12 +12,24 @@ use crate::{
     settings::CiScope,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CiStatus {
     Skipped,
     Passed,
     Pending,
     Failed,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct CiSummary {
+    pub status: CiStatus,
+    #[serde(default)]
+    pub pending: bool,
+    #[serde(default)]
+    pub passed: usize,
+    #[serde(default)]
+    pub total: usize,
 }
 
 pub struct CiQuery {
@@ -55,7 +70,7 @@ impl CiQuery {
         &self.commits
     }
 
-    pub fn status(&self, id: &str) -> Result<Option<CiStatus>> {
+    pub fn summary(&self, id: &str) -> Result<Option<CiSummary>> {
         let slug = self.target.url.trim_start_matches("https://github.com/");
         let json = gh_output(
             &self.gh,
@@ -161,7 +176,7 @@ impl Run {
     }
 }
 
-fn summarize(json: &str) -> Result<Option<CiStatus>> {
+fn summarize(json: &str) -> Result<Option<CiSummary>> {
     let pages: Vec<RunPage> = serde_json::from_str(json)?;
     let mut latest = HashMap::new();
     for run in pages.iter().flat_map(|page| &page.workflow_runs) {
@@ -170,7 +185,14 @@ fn summarize(json: &str) -> Result<Option<CiStatus>> {
             *current = run;
         }
     }
-    Ok(latest.values().map(|run| run.result()).max())
+    let mut summary =
+        CiSummary { status: CiStatus::Skipped, pending: false, passed: 0, total: latest.len() };
+    for status in latest.into_values().map(Run::result) {
+        summary.status = summary.status.max(status);
+        summary.pending |= status == CiStatus::Pending;
+        summary.passed += usize::from(status == CiStatus::Passed);
+    }
+    Ok((summary.total > 0).then_some(summary))
 }
 
 #[cfg(test)]

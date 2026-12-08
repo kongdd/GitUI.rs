@@ -7,7 +7,7 @@ use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, prel
 
 use gpui_component::{
     Icon, IconName, Sizable,
-    button::{Button, ButtonVariants},
+    button::{Button, ButtonCustomVariant, ButtonVariants},
     menu::ContextMenuExt,
 };
 
@@ -15,7 +15,7 @@ use super::{
     HISTORY_ROW_HEIGHT, HOVER, MUTED, PANE_TOP_INSET, Page, SELECTED, Sidebar, Workspace, Worktree,
     change_stats, chip, column, history_graph, history_menu::HistoryMenu, row, scroll,
 };
-use crate::workspace::history::HistoryTarget;
+use crate::workspace::{ci::CiBadge, history::HistoryTarget};
 
 impl Workspace {
     pub(super) fn history(&self, tree: &Worktree, window: &Window, cx: &Context<Self>) -> Div {
@@ -68,6 +68,10 @@ impl Workspace {
         now: &DateTime<Local>,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let key = match page {
+            Page::Working => SharedString::from("working-changes"),
+            Page::Commit(index) => SharedString::from(tree.catalog.commits[index].id().to_owned()),
+        };
         let (id, title, metadata, count) = match page {
             Page::Working => (
                 0,
@@ -77,10 +81,12 @@ impl Workspace {
             ),
             Page::Commit(index) => {
                 let commit = &tree.catalog.commits[index];
+                let badge = self.tabs[self.active].ci.get(key.as_ref(), now.timestamp());
+                let ci = badge.map(|badge| ci_badge(key.clone(), badge, cx));
                 (
                     index + 1,
                     commit.subject.clone().into(),
-                    commit_metadata(tree, index, now),
+                    commit_metadata(tree, index, now, ci),
                     Some(commit.files.len()),
                 )
             }
@@ -89,14 +95,6 @@ impl Workspace {
         let selected =
             tree.page == page || matches!(page, Page::Commit(index) if selection.contains(index));
         let is_head = tree.catalog.graph.head.map(Page::Commit) == Some(page);
-        let key = match page {
-            Page::Working => SharedString::from("working-changes"),
-            Page::Commit(index) => SharedString::from(tree.catalog.commits[index].id().to_owned()),
-        };
-        let ci = self.tabs[self.active]
-            .ci
-            .get(key.as_ref(), now.timestamp())
-            .map(|badge| ci_badge(key.clone(), badge.status, badge.url.clone()));
         let row = row()
             .id(key)
             .role(gpui::Role::Button)
@@ -125,7 +123,6 @@ impl Workspace {
                                     .when(is_head, |text| text.font_weight(FontWeight::BOLD))
                                     .child(title),
                             )
-                            .children(ci)
                             .when_some(count, |header, count| {
                                 header.child(
                                     chip(count.to_string())
@@ -220,14 +217,19 @@ fn commit_field(label: &'static str, value: impl IntoElement) -> Div {
         .child(div().min_w_0().child(value))
 }
 
-fn commit_metadata(tree: &Worktree, index: usize, now: &DateTime<Local>) -> Div {
+fn commit_metadata(
+    tree: &Worktree,
+    index: usize,
+    now: &DateTime<Local>,
+    ci: Option<Button>,
+) -> Div {
     let commit = &tree.catalog.commits[index];
     let mut refs = tree.catalog.commit_refs(index).peekable();
-    let author = metadata(&commit.author);
+    let details = metadata(&commit.author).children(ci);
     if refs.peek().is_none() {
-        author.child(div().flex_shrink_0().italic().child(history_time(commit.authored_at, now)))
+        details.child(div().flex_shrink_0().italic().child(history_time(commit.authored_at, now)))
     } else {
-        author.children(refs.take(2).map(|(group, reference)| {
+        details.children(refs.take(2).map(|(group, reference)| {
             chip(reference.name.clone())
                 .max_w(px(100.))
                 .truncate()
@@ -239,20 +241,39 @@ fn commit_metadata(tree: &Worktree, index: usize, now: &DateTime<Local>) -> Div 
     }
 }
 
-fn ci_badge(id: SharedString, status: CiStatus, url: String) -> Button {
-    let (icon, color, label) = match status {
-        CiStatus::Passed => (IconName::CircleCheck, 0x1a7f37, "CI passed"),
-        CiStatus::Failed => (IconName::CircleX, 0xcf222e, "CI failed"),
-        CiStatus::Pending => (IconName::LoaderCircle, 0x9a6700, "CI queued or running"),
+fn ci_badge(id: SharedString, badge: &CiBadge, cx: &Context<Workspace>) -> Button {
+    let summary = badge.summary;
+    let (icon, color, label) = match summary.status {
+        CiStatus::Passed => (IconName::Check, 0x1a7f37, "CI passed"),
+        CiStatus::Failed => (IconName::Close, 0xb4232d, "CI failed"),
+        CiStatus::Pending => (IconName::LoaderCircle, 0x805600, "CI queued or running"),
         CiStatus::Skipped => (IconName::Minus, MUTED, "CI skipped or cancelled"),
     };
+    let style = ButtonCustomVariant::new(cx)
+        .foreground(rgb(color).into())
+        .hover(rgb(0xe6eaee).into())
+        .active(rgb(0xd8dee4).into());
+    let (passed, total) = (summary.passed, summary.total);
+    let url = badge.url.clone();
     Button::new(SharedString::from(format!("ci-checks-{id}")))
-        .ghost()
-        .compact()
-        .size(px(18.))
-        .child(Icon::new(icon).with_size(px(14.)).text_color(rgb(color)))
-        .accessibility_label(label.to_owned())
-        .tooltip(label)
+        .custom(style)
+        .cursor_pointer()
+        .rounded(px(5.))
+        .h(px(20.))
+        .with_size(px(20.))
+        .child(
+            row()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED))
+                        .child(format!("{passed}/{total}")),
+                )
+                .child(Icon::new(icon).with_size(px(14.))),
+        )
+        .accessibility_label(format!("{label}: {passed} of {total} workflows passed"))
+        .when(summary.status != CiStatus::Passed, |button| button.tooltip(label))
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             cx.open_url(&url);

@@ -106,14 +106,16 @@ fn summarizes_latest_attempt_per_workflow_across_pages() {
     let pending = run(2, 8, 1, "queued", None);
     let failure = run(3, 2, 1, "completed", Some("timed_out"));
     let skipped = run(4, 2, 1, "completed", Some("skipped"));
-    for (runs, expected) in [
-        (vec![], None),
-        (vec![skipped.clone()], Some(CiStatus::Skipped)),
-        (vec![success.clone(), old_failure.clone(), skipped], Some(CiStatus::Passed)),
-        (vec![old_failure, pending.clone(), success.clone()], Some(CiStatus::Pending)),
-        (vec![success, pending, failure], Some(CiStatus::Failed)),
+    for (runs, status, pending, passed, total) in [
+        (vec![], None, false, 0, 0),
+        (vec![skipped.clone()], Some(CiStatus::Skipped), false, 0, 1),
+        (vec![success.clone(), old_failure.clone(), skipped], Some(CiStatus::Passed), false, 1, 2),
+        (vec![old_failure, pending.clone(), success.clone()], Some(CiStatus::Pending), true, 1, 2),
+        (vec![success.clone(), failure.clone(), pending], Some(CiStatus::Failed), true, 1, 3),
+        (vec![success, failure], Some(CiStatus::Failed), false, 1, 2),
     ] {
         let pages: Vec<_> = runs.into_iter().map(|run| json!({"workflow_runs": [run]})).collect();
+        let expected = status.map(|status| CiSummary { status, pending, passed, total });
         assert_eq!(summarize(&json!(pages).to_string()).unwrap(), expected);
     }
 }
@@ -173,6 +175,6 @@ printf '%s' '[{"workflow_runs":[]}]'
         },
         commits: Vec::new(),
     };
-    assert_eq!(query.status("abc").unwrap(), None);
+    assert_eq!(query.summary("abc").unwrap(), None);
     assert_eq!(query.checks_url("abc"), "https://github.com/owner/repo/commit/abc/checks");
 }

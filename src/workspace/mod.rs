@@ -563,7 +563,7 @@ impl Workspace {
                     _ => tree.catalog.head.clone(),
                 };
                 this.replace_tree(tree);
-                this.start_ci_refresh(pushed, cx);
+                this.start_ci_refresh(pushed, false, cx);
                 this.sync_status = Some(match action {
                     SyncAction::Fetch => "Fetch complete",
                     SyncAction::Pull => "Pull complete",
@@ -602,7 +602,7 @@ impl Workspace {
                 tab.message.update(cx, |message, cx| message.set_value("", window, cx));
             }
             if refresh_ci {
-                this.refresh_ci(cx);
+                this.start_ci_refresh(None, force_ci, cx);
             }
         });
     }
