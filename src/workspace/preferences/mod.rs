@@ -4,7 +4,7 @@ use ai::AiPreferences;
 use anyhow::{Context as _, Result};
 use gitui_rs::{
     repository_app::{AppEdit, AppPlacement, RepositoryApp, RepositoryApps},
-    settings::Settings,
+    settings::{CiScope, Settings},
 };
 use gpui::{
     App, Bounds, Context, Div, FocusHandle, Stateful, WeakEntity, Window, WindowBounds,
@@ -36,7 +36,7 @@ impl Workspace {
                 && handle
                     .update(cx, |root, window, cx| {
                         if show_ai && let Ok(view) = root.view().clone().downcast::<Preferences>() {
-                            view.update(cx, |view, cx| view.select_tab(true, cx));
+                            view.update(cx, |view, cx| view.select_tab(PreferencesTab::Ai, cx));
                         }
                         window.activate_window();
                     })
@@ -45,7 +45,8 @@ impl Workspace {
                 return;
             }
             let ai = entity.read(cx).settings.ai.clone();
-            let result = settings_window(workspace, ai, show_ai, cx);
+            let tab = if show_ai { PreferencesTab::Ai } else { PreferencesTab::Apps };
+            let result = settings_window(workspace, ai, tab, cx);
             entity.update(cx, |this, cx| match result {
                 Ok(handle) => this.preferences = Some(handle),
                 Err(error) => {
@@ -85,7 +86,7 @@ impl Workspace {
 fn settings_window(
     workspace: WeakEntity<Workspace>,
     settings: gitui_rs::ai::AiSettings,
-    show_ai: bool,
+    tab: PreferencesTab,
     cx: &mut App,
 ) -> Result<WindowHandle<Root>> {
     let bounds = Bounds::centered(None, size(px(560.), px(480.)), cx);
@@ -101,39 +102,91 @@ fn settings_window(
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
                 let ai = AiPreferences::new(settings, window, cx);
-                Preferences { workspace, focus, ai, show_ai, choosing: false, error: None }
+                Preferences { workspace, focus, ai, tab, choosing: false, error: None }
             });
             cx.new(|cx| Root::new(view, window, cx))
         },
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreferencesTab {
+    Apps,
+    History,
+    Ai,
+}
+
 struct Preferences {
     workspace: WeakEntity<Workspace>,
     focus: FocusHandle,
     ai: AiPreferences,
-    show_ai: bool,
+    tab: PreferencesTab,
     choosing: bool,
     error: Option<String>,
 }
 
 impl Preferences {
-    fn select_tab(&mut self, show_ai: bool, cx: &mut Context<Self>) {
-        if self.show_ai != show_ai {
-            self.show_ai = show_ai;
+    fn select_tab(&mut self, tab: PreferencesTab, cx: &mut Context<Self>) {
+        if self.tab != tab {
+            self.tab = tab;
             self.error = None;
             cx.notify();
         }
     }
 
     fn tabs(&self, cx: &Context<Self>) -> Div {
-        div().flex().gap_2().children([("Applications", false), ("AI", true)].map(
-            |(label, show_ai)| {
-                let tab = Button::new(label).small().label(label);
-                let tab = if show_ai == self.show_ai { tab.secondary() } else { tab.ghost() };
-                tab.on_click(cx.listener(move |this, _, _, cx| this.select_tab(show_ai, cx)))
-            },
-        ))
+        let tabs = [
+            ("Applications", PreferencesTab::Apps),
+            ("Commit History", PreferencesTab::History),
+            ("AI", PreferencesTab::Ai),
+        ];
+        div().flex().gap_2().children(tabs.map(|(label, tab)| {
+            let button = Button::new(label).small().label(label);
+            let button = if self.tab == tab { button.secondary() } else { button.ghost() };
+            button.on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)))
+        }))
+    }
+
+    fn history_form(&self, selected: CiScope, cx: &Context<Self>) -> Div {
+        let preferences = cx.weak_entity();
+        div().flex().items_center().justify_between().gap_3().child("CI badges").child(
+            Button::new("ci-scope")
+                .small()
+                .secondary()
+                .label(ci_scope_label(selected))
+                .icon(IconName::ChevronDown)
+                .dropdown_menu(move |menu, _, _| {
+                    CiScope::ALL.into_iter().fold(menu, |menu, scope| {
+                        let preferences = preferences.clone();
+                        menu.item(
+                            PopupMenuItem::new(ci_scope_label(scope))
+                                .checked(scope == selected)
+                                .on_click(move |_, _, cx| {
+                                    let _ = preferences.update(cx, |this, cx| {
+                                        this.set_ci_scope(scope, cx);
+                                    });
+                                }),
+                        )
+                    })
+                }),
+        )
+    }
+
+    fn set_ci_scope(&mut self, scope: CiScope, cx: &mut Context<Self>) {
+        let result = self
+            .workspace
+            .update(cx, |workspace, cx| {
+                let mut settings = workspace.settings.clone();
+                if settings.ci_scope != scope {
+                    settings.ci_scope = scope;
+                    workspace.store_preferences(settings, cx)?;
+                    workspace.refresh_ci(cx);
+                }
+                Ok(())
+            })
+            .and_then(|result| result);
+        self.error = result.err().map(|error| format!("{error:#}"));
+        cx.notify();
     }
 
     fn update_apps(
@@ -295,8 +348,13 @@ impl Render for Preferences {
                     .p_5()
                     .gap_3()
                     .child(self.tabs(cx))
-                    .when(self.show_ai, |body| body.child(self.ai.form(cx)))
-                    .when(!self.show_ai, |body| {
+                    .when(self.tab == PreferencesTab::Ai, |body| body.child(self.ai.form(cx)))
+                    .when(self.tab == PreferencesTab::History, |body| {
+                        body.when_some(workspace.as_ref(), |body, workspace| {
+                            body.child(self.history_form(workspace.read(cx).settings.ci_scope, cx))
+                        })
+                    })
+                    .when(self.tab == PreferencesTab::Apps, |body| {
                         body.child(
                             div().text_sm().text_color(theme.muted_foreground).child(description),
                         )
@@ -305,12 +363,25 @@ impl Render for Preferences {
                     .when_some(self.error.clone(), |body, error| {
                         body.child(div().text_sm().text_color(theme.danger).child(error))
                     })
-                    .child(if self.show_ai {
-                        self.ai.footer(workspace.is_some(), cx)
-                    } else {
-                        self.app_footer(workspace.is_some() && !self.choosing, cx)
+                    .when(self.tab == PreferencesTab::Ai, |body| {
+                        body.child(self.ai.footer(workspace.is_some(), cx))
+                    })
+                    .when(self.tab == PreferencesTab::Apps, |body| {
+                        body.child(self.app_footer(workspace.is_some() && !self.choosing, cx))
                     }),
             )
+    }
+}
+
+fn ci_scope_label(scope: CiScope) -> &'static str {
+    match scope {
+        CiScope::Off => "Off",
+        CiScope::Hours24 => "Last 24 hours",
+        CiScope::Days3 => "Last 3 days",
+        CiScope::Days7 => "Last 7 days",
+        CiScope::Commits5 => "Last 5 commits",
+        CiScope::Commits10 => "Last 10 commits",
+        CiScope::Commits20 => "Last 20 commits",
     }
 }
 

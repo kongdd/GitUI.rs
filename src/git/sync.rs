@@ -46,9 +46,13 @@ impl SyncTargets {
     }
 
     pub fn upstream_label(&self) -> Option<String> {
+        let (remote, branch) = self.upstream_branch()?;
+        Some(format!("{remote}/{branch}"))
+    }
+
+    pub(super) fn upstream_branch(&self) -> Option<(&str, &str)> {
         let upstream = self.upstream.as_ref()?;
-        let branch = upstream.branch.strip_prefix("refs/heads/")?;
-        Some(format!("{}/{branch}", upstream.remote))
+        Some((&upstream.remote, upstream.branch.strip_prefix("refs/heads/")?))
     }
 }
 

@@ -75,6 +75,7 @@ impl Workspace {
         self.removal.cancel();
         self.active = index;
         self.watch_active(cx);
+        self.refresh_ci(cx);
         self.sync_status = None;
         self.update_title(window);
         self.tab_scroll.scroll_to_item(index);
@@ -212,6 +213,7 @@ impl Workspace {
         let summary = Summary::new(&tree);
         self.tabs.push(Tab {
             tree,
+            ci: Default::default(),
             summary,
             detail_scroll: ScrollHandle::new(),
             preview_jobs: Default::default(),

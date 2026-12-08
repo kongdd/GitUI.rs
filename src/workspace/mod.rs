@@ -1,4 +1,5 @@
 mod ai;
+mod ci;
 mod github;
 mod history;
 mod preferences;
@@ -47,6 +48,7 @@ pub struct Workspace {
     tabs: Vec<Tab>,
     active: usize,
     watch: Option<Task<()>>,
+    ci_job: Option<Task<()>>,
     tab_scroll: ScrollHandle,
     header: Entity<WorkspaceHeader>,
     tab_drag: Entity<TabDrag>,
@@ -69,6 +71,7 @@ pub struct Workspace {
 
 struct Tab {
     tree: Worktree,
+    ci: ci::CiBadges,
     summary: Summary,
     detail_scroll: ScrollHandle,
     preview_jobs: HashMap<usize, Task<()>>,
@@ -277,6 +280,7 @@ impl Workspace {
             tabs: Vec::new(),
             active: 0,
             watch: None,
+            ci_job: None,
             tab_scroll: ScrollHandle::new(),
             header: cx.new(|cx| WorkspaceHeader::new(&owner, cx)),
             tab_drag: cx.new(|_| TabDrag::new(owner.downgrade())),
@@ -445,7 +449,8 @@ impl Workspace {
         let repo = tree.repo.clone();
         let filter = tree.catalog.filter.clone();
         let clear_message = matches!(action, Update::Commit(..));
-        self.replace(window, cx, clear_message, move || {
+        let force_ci = matches!(action, Update::Refresh);
+        self.replace(window, cx, clear_message, force_ci, move || {
             let preferred = match action {
                 Update::Refresh => None,
                 Update::Index(files) => {
@@ -544,8 +549,13 @@ impl Workspace {
                 Worktree::load(repo, catalog.filter.clone(), None)
                     .context("Sync completed; use ⌘R to reload.")
             },
-            move |this, tree, _, _| {
+            move |this, tree, _, cx| {
+                let pushed = match action {
+                    SyncAction::Fetch | SyncAction::Pull => None,
+                    _ => tree.catalog.head.clone(),
+                };
                 this.replace_tree(tree);
+                this.start_ci_refresh(pushed, cx);
                 this.sync_status = Some(match action {
                     SyncAction::Fetch => "Fetch complete",
                     SyncAction::Pull => "Pull complete",
@@ -573,12 +583,17 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
         clear_message: bool,
+        force_ci: bool,
         work: impl FnOnce() -> Result<Worktree> + Send + 'static,
     ) {
         self.run(window, cx, work, move |this, tree, window, cx| {
+            let refresh_ci = force_ci || this.ci_branch_changed(&tree.catalog);
             let tab = this.replace_tree(tree);
             if clear_message {
                 tab.message.update(cx, |message, cx| message.set_value("", window, cx));
+            }
+            if refresh_ci {
+                this.refresh_ci(cx);
             }
         });
     }

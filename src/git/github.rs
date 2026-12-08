@@ -8,6 +8,8 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use url::Url;
 
+pub mod actions;
+
 use super::{Repository, finish, git_command, text};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -40,28 +42,42 @@ impl Repository {
             .filter(|&name| name == "origin")
             .chain(remotes.lines().filter(|&name| name != "origin"));
         for name in ordered {
-            let urls = text(&self.run(["remote", "get-url", "--all", "--", name])?);
-            if let Some(url) = urls.lines().find_map(github_url) {
+            if let Some(url) = self.github_remote(name, false)? {
                 return Ok(GitHubTarget::Open(url));
             }
         }
         Ok(GitHubTarget::Unavailable)
     }
+
+    fn github_remote(&self, name: &str, push: bool) -> Result<Option<String>> {
+        let urls = text(
+            &self.run(
+                ["remote", "get-url", "--all"]
+                    .into_iter()
+                    .chain(push.then_some("--push"))
+                    .chain(["--", name]),
+            )?,
+        );
+        Ok(urls.lines().find_map(github_url))
+    }
+}
+
+fn gh_path() -> Result<PathBuf> {
+    // Finder-launched apps do not inherit the shell's Homebrew PATH.
+    env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("gh"))
+        .find(|path| {
+            path.metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+        .context("Install GitHub CLI (gh), then run `gh auth login` in Terminal.")
 }
 
 impl GitHub {
     pub fn discover() -> Result<Self> {
-        // Finder-launched apps do not inherit the shell's Homebrew PATH.
-        let gh = env::split_paths(&env::var_os("PATH").unwrap_or_default())
-            .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
-            .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join("gh"))
-            .find(|path| {
-                path.metadata()
-                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-            })
-            .context("Install GitHub CLI (gh), then run `gh auth login` in Terminal.")?;
-        Self::authenticate(gh)
+        Self::authenticate(gh_path()?)
     }
 
     pub fn authenticate(gh: PathBuf) -> Result<Self> {

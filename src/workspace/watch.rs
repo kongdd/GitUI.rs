@@ -88,7 +88,11 @@ async fn reload(
                     let changes = &catalog.status.changes;
                     let selection_changed = changes != &before.status.changes
                         || changes.iter().any(|change| scope.affects(change));
+                    let refresh_ci = before.ci_branch_changed(&catalog);
                     let refreshed = tab.apply_refresh(catalog, &scope);
+                    if refresh_ci {
+                        this.refresh_ci(cx);
+                    }
                     let disarmed = selection_changed && this.removal.cancel();
                     if refreshed || disarmed {
                         cx.notify();

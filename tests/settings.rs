@@ -1,6 +1,6 @@
 use gitui_rs::{
     repository_app::{AppEdit, AppPlacement},
-    settings::Settings,
+    settings::{CiScope, Settings},
 };
 
 #[test]
@@ -38,6 +38,19 @@ fn remembers_application_order_and_placement_even_when_all_are_removed() {
     }
     settings.save(&path).unwrap();
     assert!(Settings::load(&path).unwrap().repository_apps.all().is_empty());
+}
+
+#[test]
+fn remembers_ci_scope_and_defaults_older_settings_to_24_hours() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, "{}").unwrap();
+    assert_eq!(Settings::load(&path).unwrap().ci_scope, CiScope::Hours24);
+
+    for ci_scope in CiScope::ALL {
+        Settings { ci_scope, ..Settings::default() }.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap().ci_scope, ci_scope);
+    }
 }
 
 #[test]

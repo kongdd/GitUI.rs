@@ -1,8 +1,15 @@
 use chrono::{DateTime, Local};
-use gitui_rs::{git::CommitSummary, ui::history_time};
+use gitui_rs::{
+    git::{CommitSummary, github::actions::CiStatus},
+    ui::history_time,
+};
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
 
-use gpui_component::menu::ContextMenuExt;
+use gpui_component::{
+    Icon, IconName, Sizable,
+    button::{Button, ButtonVariants},
+    menu::ContextMenuExt,
+};
 
 use super::{
     HISTORY_ROW_HEIGHT, HOVER, MUTED, PANE_TOP_INSET, Page, SELECTED, Sidebar, Workspace, Worktree,
@@ -86,6 +93,10 @@ impl Workspace {
             Page::Working => SharedString::from("working-changes"),
             Page::Commit(index) => SharedString::from(tree.catalog.commits[index].id().to_owned()),
         };
+        let ci = self.tabs[self.active]
+            .ci
+            .get(key.as_ref(), now.timestamp())
+            .map(|badge| ci_badge(key.clone(), badge.status, badge.url.clone()));
         let row = row()
             .id(key)
             .role(gpui::Role::Button)
@@ -114,6 +125,7 @@ impl Workspace {
                                     .when(is_head, |text| text.font_weight(FontWeight::BOLD))
                                     .child(title),
                             )
+                            .children(ci)
                             .when_some(count, |header, count| {
                                 header.child(
                                     chip(count.to_string())
@@ -221,6 +233,26 @@ fn commit_metadata(tree: &Worktree, index: usize, now: &DateTime<Local>) -> Div 
                 })
         }))
     }
+}
+
+fn ci_badge(id: SharedString, status: CiStatus, url: String) -> Button {
+    let (icon, color, label) = match status {
+        CiStatus::Passed => (IconName::CircleCheck, 0x1a7f37, "CI passed"),
+        CiStatus::Failed => (IconName::CircleX, 0xcf222e, "CI failed"),
+        CiStatus::Pending => (IconName::LoaderCircle, 0x9a6700, "CI queued or running"),
+        CiStatus::Skipped => (IconName::Minus, MUTED, "CI skipped or cancelled"),
+    };
+    Button::new(SharedString::from(format!("ci-checks-{id}")))
+        .ghost()
+        .compact()
+        .size(px(18.))
+        .child(Icon::new(icon).with_size(px(14.)).text_color(rgb(color)))
+        .accessibility_label(label.to_owned())
+        .tooltip(label)
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            cx.open_url(&url);
+        })
 }
 
 fn metadata(label: &str) -> Div {

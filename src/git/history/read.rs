@@ -4,6 +4,8 @@ use chrono::{DateTime, FixedOffset};
 use super::HistoryFilter;
 use crate::git::{ChangedFile, Repository, diff::FIND_RENAMES, git_path, text};
 
+pub(in crate::git) const HISTORY_LIMIT: &str = "-80";
+
 #[derive(PartialEq, Eq)]
 pub struct CommitSummary {
     id: String,
@@ -60,7 +62,7 @@ impl Repository {
     ) -> Result<Vec<CommitSummary>> {
         let args = [
             "log",
-            "-80",
+            HISTORY_LIMIT,
             "--topo-order",
             "-z",
             "--root",

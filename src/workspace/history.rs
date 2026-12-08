@@ -288,8 +288,12 @@ impl Workspace {
                     .context("Refresh failed; use ⌘R to reload.")?;
                 Ok((tree, error))
             },
-            |this, (tree, error), _, _| {
+            |this, (tree, error), _, cx| {
+                let refresh_ci = this.ci_branch_changed(&tree.catalog);
                 this.replace_tree(tree);
+                if refresh_ci {
+                    this.refresh_ci(cx);
+                }
                 this.error = error.map(|error| format!("{error:#}"));
             },
         );
@@ -304,7 +308,7 @@ impl Workspace {
         let Some(tree) = self.tree() else { return };
         let (repo, mut filter) = (tree.repo.clone(), tree.catalog.filter.clone());
         edit(&mut filter);
-        self.replace(window, cx, false, move || Worktree::load(repo, filter, None));
+        self.replace(window, cx, false, false, move || Worktree::load(repo, filter, None));
     }
 }
 
