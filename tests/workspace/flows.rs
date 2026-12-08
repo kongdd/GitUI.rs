@@ -27,7 +27,7 @@ use super::{
     Page, Update, Workspace, WorkspaceWindow,
     history::{HistoryRequest, HistoryTarget},
 };
-use crate::{CloseRepository, NextFile, OpenRepository, OpenSettings, PreviousFile, Refresh};
+use crate::{CloseRepository, NextFile, OpenSettings, PreviousFile, Refresh};
 
 #[test]
 fn ssh_history_menu_keeps_read_actions_and_hides_mutations() {
@@ -52,6 +52,7 @@ fn git(path: &Path, args: &[&str]) -> String {
 fn repository(path: &Path) -> PathBuf {
     fs::create_dir(path).unwrap();
     git(path, &["init", "-q", "-b", "main"]);
+    git(path, &["config", "core.autocrlf", "false"]);
     git(path, &["config", "user.name", "Workspace Test"]);
     git(path, &["config", "user.email", "test@example.test"]);
     git(path, &["config", "commit.gpgsign", "false"]);
@@ -108,11 +109,12 @@ fn dispatch(window: &mut TestAppWindow<Root>, action: impl Action) {
 }
 
 #[test]
-fn open_repository_action_shows_the_chooser() {
+fn open_repository_shortcut_shows_the_chooser() {
     let config = tempdir().unwrap();
     let (mut app, mut window) = open_workspace(config.path(), Vec::new());
     app.run_until_parked();
-    dispatch(&mut window, OpenRepository);
+    let shortcut = app.update(|cx| if cx.platform_info().is_mac() { "cmd-o" } else { "ctrl-o" });
+    window.simulate_keystroke(shortcut);
     let shown = app.update(|cx| {
         cx.update_window(window.handle().into(), |_, window, cx| window.has_active_dialog(cx))
             .unwrap()
@@ -595,7 +597,7 @@ fn commit_history_supports_range_selection_and_command_click() {
         assert_eq!(selection.for_menu(0), [0]);
     });
     update(&mut window, |this, window, cx| {
-        this.select_history(Page::Commit(2), Modifiers::command(), window, cx);
+        this.select_history(Page::Commit(2), Modifiers::secondary_key(cx), window, cx);
     });
     inspect(&window, |this, _| {
         assert_eq!(this.tab().unwrap().commit_selection.for_menu(1), [1, 3])

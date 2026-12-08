@@ -1,9 +1,12 @@
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+#[cfg(unix)]
+use std::{os::unix::fs::PermissionsExt, process::Command};
 
+#[cfg(unix)]
 use crate::git::{Area, SyncAction};
 
 use super::*;
 
+#[cfg(unix)]
 #[path = "ssh/loopback.rs"]
 mod loopback;
 
@@ -57,11 +60,13 @@ fn parses_directory_addresses_and_clone_sources_separately() {
     }
 }
 
+#[cfg(unix)]
 fn git(path: &Path, args: &[&str]) {
     let output = Command::new("git").current_dir(path).args(args).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
 
+#[cfg(unix)]
 fn mock_ssh(home: &Path, setup: &str) -> Connection {
     let client = home.join("ssh");
     fs::write(
@@ -78,6 +83,7 @@ fn mock_ssh(home: &Path, setup: &str) -> Connection {
 }
 
 #[test]
+#[cfg(unix)]
 fn browses_and_reads_a_worktree_through_the_ssh_command_boundary() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().canonicalize().unwrap();
@@ -95,6 +101,7 @@ fn browses_and_reads_a_worktree_through_the_ssh_command_boundary() {
 }
 
 #[test]
+#[cfg(unix)]
 fn reports_git_discovery_errors_instead_of_browsing_the_worktree() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().canonicalize().unwrap();
@@ -108,6 +115,7 @@ fn reports_git_discovery_errors_instead_of_browsing_the_worktree() {
 }
 
 #[test]
+#[cfg(unix)]
 fn lists_changes_even_when_line_statistics_fail() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().canonicalize().unwrap();
@@ -136,13 +144,20 @@ fn lists_changes_even_when_line_statistics_fail() {
 #[test]
 fn ssh_command_deadline_does_not_wait_for_inherited_output() {
     let now = std::time::Instant::now();
-    let mut command = Command::new("sh");
+    #[cfg(unix)]
+    let mut command = crate::process::command("sh");
+    #[cfg(unix)]
     command.args(["-c", "sleep 5; echo too-late"]);
+    #[cfg(windows)]
+    let mut command = crate::process::command("cmd.exe");
+    #[cfg(windows)]
+    command.args(["/d", "/c", "ping -n 6 127.0.0.1"]);
     let error = ssh_output(&mut command, Duration::from_millis(50)).unwrap_err();
     assert!(error.to_string().contains("timed out"));
     assert!(now.elapsed() < Duration::from_secs(3));
 }
 
+#[cfg(unix)]
 fn check_worktree(ssh: &Connection, home: &Path) -> Repository {
     const WORKING: &str = "name ' $(false).txt";
     const STAGED: &str = "staged.txt";
@@ -226,6 +241,7 @@ fn check_worktree(ssh: &Connection, home: &Path) -> Repository {
 }
 
 #[test]
+#[cfg(unix)]
 fn clones_an_ssh_source_after_a_timed_out_attempt() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("example.git");
@@ -256,6 +272,29 @@ fn clones_an_ssh_source_after_a_timed_out_attempt() {
     assert!(repo.is_local());
     assert_eq!(repo.root(), parent.canonicalize().unwrap().join("example"));
     assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+}
+
+#[test]
+fn publishes_a_clone_before_opening_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = temp.path().join("checkout");
+    let destination = temp.path().join("项目");
+    fs::create_dir(&checkout).unwrap();
+    fs::write(checkout.join("file.txt"), "cloned").unwrap();
+
+    publish_clone(&checkout, &destination).unwrap();
+
+    assert!(!checkout.exists());
+    assert_eq!(fs::read(destination.join("file.txt")).unwrap(), b"cloned");
+}
+
+#[cfg(windows)]
+#[test]
+fn refuses_ssh_clone_names_with_windows_path_syntax() {
+    for name in [r"folder\escape", "drive:folder", "trailing.", "star*", "nul", "COM1.txt", "LPT²"]
+    {
+        assert!(format!("ssh://lab/{name}.git").parse::<SshClone>().is_err(), "{name}");
+    }
 }
 
 #[test]

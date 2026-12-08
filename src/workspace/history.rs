@@ -34,11 +34,11 @@ impl CommitSelection {
         if self.contains(index) { self.rows.clone() } else { vec![index] }
     }
 
-    fn click(&mut self, current: Option<usize>, index: usize, modifiers: Modifiers) -> Page {
-        if modifiers.shift {
+    fn click(&mut self, current: Option<usize>, index: usize, extend: bool, toggle: bool) -> Page {
+        if extend {
             let anchor = *self.anchor.get_or_insert(current.unwrap_or(index));
             self.rows = (anchor.min(index)..=anchor.max(index)).collect();
-        } else if modifiers.platform {
+        } else if toggle {
             if self.rows.is_empty() {
                 self.rows.extend(current);
             }
@@ -102,7 +102,9 @@ impl Workspace {
             Page::Working => None,
         };
         let page = match page {
-            Page::Commit(index) => tab.commit_selection.click(current, index, modifiers),
+            Page::Commit(index) => {
+                tab.commit_selection.click(current, index, modifiers.shift, modifiers.secondary(cx))
+            }
             Page::Working => {
                 tab.commit_selection = CommitSelection::default();
                 Page::Working

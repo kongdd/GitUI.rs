@@ -65,6 +65,12 @@ impl Settings {
             .then(|| Duration::from_secs(self.ssh_refresh_seconds.into()))
     }
 
+    #[cfg(windows)]
+    pub fn path() -> Option<PathBuf> {
+        storage::windows_path("settings.json")
+    }
+
+    #[cfg(not(windows))]
     pub fn path() -> Option<PathBuf> {
         Some(std::env::home_dir()?.join(".config/gitui/settings.json"))
     }

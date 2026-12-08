@@ -1,8 +1,7 @@
 use std::{
     env,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -67,10 +66,18 @@ fn gh_path() -> Result<PathBuf> {
     env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("gh"))
+        .map(|dir| dir.join(if cfg!(windows) { "gh.exe" } else { "gh" }))
         .find(|path| {
-            path.metadata()
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            path.metadata().is_ok_and(|meta| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    if meta.permissions().mode() & 0o111 == 0 {
+                        return false;
+                    }
+                }
+                meta.is_file()
+            })
         })
         .context("Install GitHub CLI (gh), then run `gh auth login` in Terminal.")
 }
@@ -148,7 +155,7 @@ impl GitHub {
 }
 
 fn gh_output<const N: usize>(gh: &Path, args: [&str; N]) -> Result<String> {
-    let output = Command::new(gh)
+    let output = crate::process::command(gh)
         .args(args)
         .env("GH_HOST", "github.com")
         .env("GH_PROMPT_DISABLED", "1")

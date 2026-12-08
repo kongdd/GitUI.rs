@@ -1,4 +1,7 @@
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{path::Path, process::Command};
+
+#[cfg(unix)]
+use std::{fs, os::unix::fs::PermissionsExt as _};
 
 use gitui_rs::git::{
     Repository,
@@ -17,6 +20,7 @@ fn init(path: &Path) -> Repository {
     Repository::open(path).unwrap()
 }
 
+#[cfg(unix)]
 fn account(dir: &Path) -> GitHub {
     let gh = dir.join("fake gh");
     fs::write(
@@ -62,6 +66,7 @@ fn github_target_prefers_origin_and_normalizes_ssh_and_https() {
 }
 
 #[test]
+#[cfg(unix)]
 fn publishes_only_committed_changes_and_sets_upstream() {
     let dir = tempdir().unwrap();
     let repo = init(dir.path());
@@ -109,6 +114,7 @@ fn publishes_only_committed_changes_and_sets_upstream() {
 }
 
 #[test]
+#[cfg(unix)]
 fn publishes_empty_repositories_but_never_replaces_a_remote() {
     let dir = tempdir().unwrap();
     let repo = init(dir.path());

@@ -32,6 +32,16 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSBitm
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSError", "NSFileManager", "NSString", "NSURL"] }
 objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["UTCoreTypes", "UTType"] }
 
+[target.'cfg(windows)'.dependencies]
+trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Globalization",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
 

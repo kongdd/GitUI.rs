@@ -1,6 +1,5 @@
 use std::{
     ffi::{OsStr, OsString},
-    os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     process::{Command, Output},
 };
@@ -64,8 +63,10 @@ impl CommitMode {
 impl Repository {
     pub fn open(directory: &Path) -> Result<Self> {
         let bytes = finish(command(directory, ["rev-parse", "--show-toplevel"])?, false)?;
-        let path = OsString::from_vec(bytes.strip_suffix(b"\n").unwrap_or(&bytes).to_vec());
-        Ok(Self { root: PathBuf::from(path), ssh: None })
+        let root = git_output_path(&bytes)?;
+        #[cfg(windows)]
+        let root = root.canonicalize()?;
+        Ok(Self { root, ssh: None })
     }
 
     pub fn root(&self) -> &Path {
@@ -161,20 +162,37 @@ impl Repository {
     }
 }
 
-fn git_path(bytes: &[u8]) -> PathBuf {
-    PathBuf::from(OsStr::from_bytes(bytes))
+fn git_os_str(bytes: &[u8]) -> Result<&OsStr> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        Ok(OsStr::from_bytes(bytes))
+    }
+    #[cfg(windows)]
+    {
+        Ok(OsStr::new(std::str::from_utf8(bytes).context("Git returned invalid UTF-8")?))
+    }
 }
 
-fn file_pathspec(path: &Path) -> OsString {
+fn git_path(bytes: &[u8]) -> Result<PathBuf> {
+    Ok(PathBuf::from(git_os_str(bytes)?))
+}
+
+fn git_output_path(bytes: &[u8]) -> Result<PathBuf> {
+    // Git terminates paths with LF, even on Windows. Do not trim the path itself.
+    git_path(bytes.strip_suffix(b"\n").unwrap_or(bytes))
+}
+
+fn file_pathspec(path: &Path) -> Result<OsString> {
     // Literal pathspecs also select descendants; an escaped glob matches only this file.
     let mut spec = b":(top,glob)".to_vec();
-    for (index, byte) in path.as_os_str().as_bytes().iter().copied().enumerate() {
+    for (index, byte) in path.as_os_str().as_encoded_bytes().iter().copied().enumerate() {
         if index == 0 || matches!(byte, b'\\' | b'*' | b'?' | b'[') {
             spec.push(b'\\');
         }
         spec.push(byte);
     }
-    OsString::from_vec(spec)
+    Ok(git_os_str(&spec)?.to_owned())
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -188,7 +206,7 @@ fn command(directory: &Path, args: impl IntoIterator<Item = impl AsRef<OsStr>>) 
 const GIT_OPTIONS: [&str; 2] = ["--no-pager", "--literal-pathspecs"];
 
 fn git_command(directory: &Path) -> Command {
-    let mut command = Command::new("git");
+    let mut command = crate::process::command("git");
     command.current_dir(directory).args(GIT_OPTIONS).env("GIT_TERMINAL_PROMPT", "0");
     command
 }

@@ -1,6 +1,5 @@
 use std::{
     collections::HashSet,
-    os::unix::ffi::OsStrExt as _,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -13,7 +12,7 @@ use notify::{
     Config, Event, EventKind, EventKindMask, PathOp, PollWatcher, RecommendedWatcher, Watcher,
 };
 
-use super::{Area, Change, Repository, git_path};
+use super::{Area, Change, Repository, git_output_path};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum RefreshScope {
@@ -36,13 +35,45 @@ impl RefreshScope {
             Self::Paths(paths) => {
                 change.area != Area::Staged
                     && change.file.paths().any(|file| {
-                        file.ancestors().any(|parent| paths.contains(parent))
-                            || paths.iter().any(|path| path.starts_with(file))
+                        paths.contains(file)
+                            || paths.iter().any(|path| {
+                                path_starts_with(file, path) || path_starts_with(path, file)
+                            })
                     })
             }
             Self::Working | Self::Repository => true,
         }
     }
+}
+
+fn path_starts_with(path: &Path, prefix: &Path) -> bool {
+    if path.starts_with(prefix) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt as _;
+
+        use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+
+        let mut path = path.components();
+        prefix.components().all(|prefix| {
+            let Some(component) = path.next() else { return false };
+            if component == prefix {
+                return true;
+            }
+            let wide =
+                |part: std::path::Component<'_>| part.as_os_str().encode_wide().collect::<Vec<_>>();
+            let (a, b) = (wide(component), wide(prefix));
+            // Compare explicit UTF-16 slices without relying on Unicode conversion or locale.
+            unsafe {
+                CompareStringOrdinal(a.as_ptr(), a.len() as i32, b.as_ptr(), b.len() as i32, 1)
+                    == CSTR_EQUAL
+            }
+        })
+    }
+    #[cfg(not(windows))]
+    false
 }
 
 pub struct Watch {
@@ -118,7 +149,7 @@ impl Paths {
     fn resolve(repo: &Repository) -> Result<Self> {
         let resolve = |arg| -> Result<PathBuf> {
             let bytes = repo.run(["rev-parse", "--path-format=absolute", arg])?;
-            Ok(git_path(bytes.strip_suffix(b"\n").unwrap_or(&bytes)).canonicalize()?)
+            Ok(git_output_path(&bytes)?.canonicalize()?)
         };
         Ok(Self {
             root: repo.local_root()?.canonicalize()?,
@@ -178,7 +209,7 @@ impl Paths {
 }
 
 fn git_scope(path: &Path) -> Option<RefreshScope> {
-    let name = path.file_name()?.as_bytes();
+    let name = path.file_name()?.as_encoded_bytes();
     if name.ends_with(b".lock") {
         return None;
     }
@@ -188,21 +219,30 @@ fn git_scope(path: &Path) -> Option<RefreshScope> {
     {
         return Some(RefreshScope::Repository);
     }
-    match path.as_os_str().as_bytes() {
-        b"index" | b"info/exclude" | b"info/attributes" => Some(RefreshScope::Working),
-        b"HEAD" | b"packed-refs" | b"config" | b"config.worktree" | b"shallow" | b"MERGE_HEAD"
-        | b"REVERT_HEAD" | b"CHERRY_PICK_HEAD" | b"sequencer" | b"BISECT_START" => {
-            Some(RefreshScope::Repository)
-        }
-        _ => None,
+    if ["index", "info/exclude", "info/attributes"].iter().any(|name| path == Path::new(name)) {
+        return Some(RefreshScope::Working);
     }
+    matches!(
+        path.as_os_str().as_encoded_bytes(),
+        b"HEAD"
+            | b"packed-refs"
+            | b"config"
+            | b"config.worktree"
+            | b"shallow"
+            | b"MERGE_HEAD"
+            | b"REVERT_HEAD"
+            | b"CHERRY_PICK_HEAD"
+            | b"sequencer"
+            | b"BISECT_START"
+    )
+    .then_some(RefreshScope::Repository)
 }
 
 #[cfg(target_os = "macos")]
 fn is_local(path: &Path) -> bool {
     use std::{ffi::CString, mem::MaybeUninit};
 
-    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+    let Ok(path) = CString::new(path.as_os_str().as_encoded_bytes()) else {
         return false;
     };
     let mut fs = MaybeUninit::<libc::statfs>::uninit();

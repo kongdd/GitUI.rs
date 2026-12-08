@@ -7,4 +7,5 @@ pub mod session;
 pub mod settings;
 pub mod ui;
 
+mod process;
 mod storage;

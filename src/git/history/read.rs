@@ -157,11 +157,11 @@ fn read_changed_file<'a>(
     };
     let old_path = if matches!(code, b'R' | b'C') {
         ensure!(!score.is_empty() && score.iter().all(u8::is_ascii_digit), "Invalid rename score");
-        Some(git_path(fields.next().context("Missing original path")?))
+        Some(git_path(fields.next().context("Missing original path")?)?)
     } else {
         ensure!(score.is_empty(), "Invalid changed-file status");
         None
     };
-    let path = git_path(fields.next().context("Missing changed path")?);
+    let path = git_path(fields.next().context("Missing changed path")?)?;
     Ok(ChangedFile { path, old_path, code: char::from(*code), stats: None })
 }

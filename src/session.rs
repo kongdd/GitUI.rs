@@ -12,6 +12,12 @@ pub struct Session {
 }
 
 impl Session {
+    #[cfg(windows)]
+    pub fn path() -> Option<PathBuf> {
+        storage::windows_path("session.json")
+    }
+
+    #[cfg(not(windows))]
     pub fn path() -> Option<PathBuf> {
         Some(
             std::env::home_dir()?

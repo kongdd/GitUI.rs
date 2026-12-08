@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod workspace;
 
 use std::{path::PathBuf, time::Duration};
@@ -30,15 +32,6 @@ fn main() {
     app.on_reopen(|cx| open_workspace(Vec::new(), cx));
     app.run(move |cx| {
         init_ui(cx);
-        cx.bind_keys([
-            KeyBinding::new("cmd-o", OpenRepository, None),
-            KeyBinding::new("cmd-w", CloseRepository, None),
-            KeyBinding::new("cmd-,", OpenSettings, None),
-            KeyBinding::new("cmd-r", Refresh, None),
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("left", PreviousFile, Some("GitUI && !Input")),
-            KeyBinding::new("right", NextFile, Some("GitUI && !Input")),
-        ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus(vec![
             Menu {
@@ -71,8 +64,26 @@ fn main() {
     });
 }
 
+fn bind_shortcuts(cx: &mut App) {
+    let shortcuts: [(&str, Box<dyn gpui::Action>); 5] = [
+        ("secondary-o", Box::new(OpenRepository)),
+        ("secondary-w", Box::new(CloseRepository)),
+        ("secondary-,", Box::new(OpenSettings)),
+        ("secondary-r", Box::new(Refresh)),
+        ("secondary-q", Box::new(Quit)),
+    ];
+    let shortcuts = shortcuts.map(|(key, action)| {
+        KeyBinding::load(key, action, None, false, None, cx).expect("Valid GitUI shortcut")
+    });
+    cx.bind_keys(shortcuts.into_iter().chain([
+        KeyBinding::new("left", PreviousFile, Some("GitUI && !Input")),
+        KeyBinding::new("right", NextFile, Some("GitUI && !Input")),
+    ]));
+}
+
 fn init_ui(cx: &mut App) {
     gpui_component::init(cx);
+    bind_shortcuts(cx);
     workspace::init_push_menu(cx);
     Theme::update(cx, |theme| {
         theme.accent = rgb(0x006bd6).into();

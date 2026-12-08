@@ -1,7 +1,4 @@
-use std::{
-    io::Write,
-    process::{Command, Stdio},
-};
+use std::{io::Write, process::Stdio};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -92,7 +89,8 @@ use keychain::api_key;
 
 fn complete(url: &Url, key: Option<&str>, body: &Value) -> Result<String> {
     let config = curl_config(key, body)?;
-    let mut curl = Command::new(if cfg!(target_os = "macos") { "/usr/bin/curl" } else { "curl" });
+    let mut curl =
+        crate::process::command(if cfg!(target_os = "macos") { "/usr/bin/curl" } else { "curl" });
     curl.args([
         "--disable",
         "--silent",

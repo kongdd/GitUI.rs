@@ -1,7 +1,6 @@
 use std::{
     collections::HashMap,
     io::{Seek, Write},
-    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -93,7 +92,7 @@ impl Repository {
         ensure!(!changes.is_empty(), "No files selected");
         let mut paths = tempfile::tempfile()?;
         for path in changes.iter().flat_map(|change| change.file.paths()) {
-            paths.write_all(file_pathspec(path).as_bytes())?;
+            paths.write_all(file_pathspec(path)?.as_encoded_bytes())?;
             paths.write_all(b"\0")?;
         }
         paths.rewind()?;

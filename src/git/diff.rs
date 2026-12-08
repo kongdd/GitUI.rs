@@ -108,13 +108,15 @@ impl Repository {
             .iter()
             .find(|file| file.path == path)
             .and_then(|file| file.old_path.as_deref());
+        let paths =
+            old_path.into_iter().chain([path]).map(file_pathspec).collect::<Result<Vec<_>>>()?;
         let args = ["--no-literal-pathspecs"]
             .into_iter()
             .chain(COMMIT_SHOW)
             .chain(DIFF_OPTIONS)
             .chain([commit.id(), "--"])
             .map(OsString::from)
-            .chain(old_path.into_iter().chain([path]).map(file_pathspec));
+            .chain(paths);
         Ok(text(&self.run(args)?))
     }
 
@@ -152,9 +154,15 @@ impl Repository {
         options: &[&'a str],
     ) -> Result<Vec<u8>> {
         let untracked = area == Area::Untracked;
-        let args = file_diff_args(area, options)?.chain(paths.into_iter().map(|path| {
-            if untracked { path.as_os_str().to_os_string() } else { file_pathspec(path) }
-        }));
+        let paths = paths
+            .into_iter()
+            .map(
+                |path| {
+                    if untracked { Ok(path.as_os_str().to_owned()) } else { file_pathspec(path) }
+                },
+            )
+            .collect::<Result<Vec<_>>>()?;
+        let args = file_diff_args(area, options)?.chain(paths);
         finish(self.output(args)?, untracked)
     }
 }
@@ -196,8 +204,10 @@ fn parse_numstat(bytes: &[u8]) -> HashMap<PathBuf, LineStats> {
             };
             path = new_path;
         }
-        if let (Some(additions), Some(deletions)) = (number(additions), number(deletions)) {
-            stats.insert(git_path(path), LineStats { additions, deletions });
+        if let (Some(additions), Some(deletions), Ok(path)) =
+            (number(additions), number(deletions), git_path(path))
+        {
+            stats.insert(path, LineStats { additions, deletions });
         }
     }
     stats

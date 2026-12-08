@@ -1,4 +1,7 @@
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{fs, path::Path, process::Command};
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -157,6 +160,7 @@ fn tracked_branch_queries_the_github_push_target_not_the_fetch_target() {
 }
 
 #[test]
+#[cfg(unix)]
 fn queries_exact_commit_and_tracking_branch_without_shell_interpretation() {
     let dir = tempdir().unwrap();
     let gh = dir.path().join("fake gh");

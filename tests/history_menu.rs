@@ -18,6 +18,7 @@ impl Repo {
     fn new() -> Self {
         let dir = tempdir().unwrap();
         git(dir.path(), &["init", "-b", "main"]);
+        git(dir.path(), &["config", "core.autocrlf", "false"]);
         let repo = Repository::open(dir.path()).unwrap();
         let test = Self { _dir: dir, repo };
         for (key, value) in [

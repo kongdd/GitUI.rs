@@ -1,4 +1,7 @@
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{fs, path::Path, process::Command};
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 
 use gitui_rs::git::{
     Area, Change, ChangeStats, CommitMode, CommitState, IndexAction, LineStats, PendingStats,
@@ -17,6 +20,7 @@ fn init() -> TempDir {
     let dir = tempdir().unwrap();
     let path = dir.path();
     git(path, &["init", "-b", "main"]);
+    git(path, &["config", "core.autocrlf", "false"]);
     git(path, &["config", "user.email", "test@example.com"]);
     git(path, &["config", "user.name", "GitUI Test"]);
     git(path, &["config", "commit.gpgsign", "false"]);
@@ -36,7 +40,7 @@ fn find(repo: &Repository, path: &str, area: Area) -> Change {
 fn stages_and_unstages_literal_paths_before_the_first_commit() {
     let dir = init();
     let repo = Repository::open(dir.path()).unwrap();
-    let name = "file*[.]\n.txt";
+    let name = if cfg!(windows) { "项目 [1].txt" } else { "file*[.]\n.txt" };
     fs::write(dir.path().join(name), "first\n").unwrap();
     let status = repo.status().unwrap();
     assert_eq!(status.branch, "main");
@@ -101,6 +105,7 @@ fn amends_with_the_previous_full_message_and_bypasses_hooks_only_on_request() {
     let hook = root.join(".git/hooks/pre-commit");
     git(root, &["config", "core.hooksPath", ".git/hooks"]);
     fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    #[cfg(unix)]
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
 
     let original = "Subject\n\nKeep the body.";
@@ -133,7 +138,7 @@ fn amends_with_the_previous_full_message_and_bypasses_hooks_only_on_request() {
 fn counts_untracked_text_and_empty_files_but_not_binary_files() {
     let dir = init();
     let root = dir.path();
-    let name = "-note\t.txt";
+    let name = if cfg!(windows) { "-笔记.txt" } else { "-note\t.txt" };
     fs::write(root.join(name), "first\nsecond").unwrap();
     fs::write(root.join("empty"), []).unwrap();
     fs::write(root.join("binary"), b"\0not text\n").unwrap();
@@ -162,7 +167,8 @@ fn counts_untracked_text_and_empty_files_but_not_binary_files() {
 fn stages_and_unstages_a_batch_without_touching_unselected_paths() {
     let dir = init();
     let repo = Repository::open(dir.path()).unwrap();
-    let names = ["literal*[a]\n.txt", "-second.txt", "three", "four", "five"];
+    let literal = if cfg!(windows) { "字面 [a].txt" } else { "literal*[a]\n.txt" };
+    let names = [literal, "-second.txt", "three", "four", "five"];
     for name in names.into_iter().chain(["unselected.txt"]) {
         fs::write(dir.path().join(name), "contents\n").unwrap();
     }
@@ -315,16 +321,21 @@ fn deletes_only_selected_untracked_files_and_symlinks() {
     let dir = init();
     let root = dir.path();
     let trash = tempdir().unwrap();
-    let name = "-literal*[a]\n.txt";
+    let name = if cfg!(windows) { "-字面 [a].txt" } else { "-literal*[a]\n.txt" };
     fs::write(root.join(".gitignore"), "ignored\n").unwrap();
     git(root, &["add", ".gitignore"]);
     for file in [name, "remaining", "ignored", "stale"] {
         fs::write(root.join(file), "keep contents\n").unwrap();
     }
+    #[cfg(unix)]
     std::os::unix::fs::symlink("remaining", root.join("link")).unwrap();
 
     let repo = Repository::open(root).unwrap();
-    let selected = [find(&repo, name, Area::Untracked), find(&repo, "link", Area::Untracked)];
+    let selected = [
+        find(&repo, name, Area::Untracked),
+        #[cfg(unix)]
+        find(&repo, "link", Area::Untracked),
+    ];
     let stale = find(&repo, "stale", Area::Untracked);
     repo.change_index(&stale).unwrap();
     let move_to_trash = |path: &Path| {
@@ -338,9 +349,12 @@ fn deletes_only_selected_untracked_files_and_symlinks() {
     repo.delete_untracked(&selected, move_to_trash).unwrap();
 
     assert!(!root.join(name).exists());
-    assert!(!root.join("link").exists());
     assert_eq!(fs::read(trash.path().join(name)).unwrap(), b"keep contents\n");
-    assert_eq!(fs::read_link(trash.path().join("link")).unwrap(), Path::new("remaining"));
+    #[cfg(unix)]
+    {
+        assert!(!root.join("link").exists());
+        assert_eq!(fs::read_link(trash.path().join("link")).unwrap(), Path::new("remaining"));
+    }
     assert_eq!(fs::read(root.join("remaining")).unwrap(), b"keep contents\n");
     assert!(root.join("ignored").exists());
     assert!(root.join(".gitignore").exists());
@@ -557,7 +571,7 @@ fn history_graph_keeps_local_and_remote_branches_connected_to_head() {
 fn history_retains_empty_commits_and_counts_deleted_text_and_binary_files() {
     let dir = init();
     let root = dir.path();
-    let name = "a\tfile\n.txt";
+    let name = if cfg!(windows) { "历史文件.txt" } else { "a\tfile\n.txt" };
     fs::write(root.join(name), "one\ntwo\n").unwrap();
     fs::write(root.join("binary"), b"\0\x01").unwrap();
     git(root, &["add", "--", name, "binary"]);
@@ -708,6 +722,7 @@ fn push_no_verify_bypasses_only_the_local_pre_push_hook() {
     git(local.path(), &["config", "core.hooksPath", hooks.path().to_str().unwrap()]);
     let hook = hooks.path().join("pre-push");
     fs::write(&hook, "#!/bin/sh\necho 'Pre-push rejected' >&2\nexit 1\n").unwrap();
+    #[cfg(unix)]
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     let remote_tip = || git(remote.path(), &["rev-parse", "refs/heads/main"]);
     let remote_before = remote_tip();

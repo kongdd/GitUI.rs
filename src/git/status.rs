@@ -222,11 +222,11 @@ impl Repository {
             FIND_RENAMES,
             "--untracked-files=all",
         ])?;
-        Ok(parse_status(&bytes))
+        parse_status(&bytes)
     }
 }
 
-fn parse_status(bytes: &[u8]) -> Vec<Change> {
+fn parse_status(bytes: &[u8]) -> Result<Vec<Change>> {
     let mut changes = Vec::new();
     let mut records = bytes.split(|&byte| byte == 0);
     while let Some(entry) = records.next() {
@@ -237,14 +237,15 @@ fn parse_status(bytes: &[u8]) -> Vec<Change> {
         // Porcelain -z puts the destination before the source.
         let old_path = if paired(char::from(*index)) || paired(char::from(*work)) {
             let Some(source) = records.next() else { break };
-            Some(git_path(source))
+            Some(git_path(source)?)
         } else {
             None
         };
+        let path = git_path(path)?;
         let mut add = |area, code| {
             let old_path = if paired(code) { old_path.clone() } else { None };
             changes.push(Change {
-                file: ChangedFile { path: git_path(path), old_path, code, stats: None },
+                file: ChangedFile { path: path.clone(), old_path, code, stats: None },
                 area,
             })
         };
@@ -261,5 +262,5 @@ fn parse_status(bytes: &[u8]) -> Vec<Change> {
             }
         }
     }
-    changes
+    Ok(changes)
 }

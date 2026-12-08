@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail, ensure};
 use tempfile::NamedTempFile;
 
 use super::{BranchSearch, CommitAction};
-use crate::git::{CommitSummary, Repository, Status, finish, git_command, git_path, text};
+use crate::git::{CommitSummary, Repository, Status, finish, git_command, git_output_path, text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryOperation {
@@ -251,7 +251,7 @@ impl Repository {
             return Ok(None);
         }
         let path = self.run(["rev-parse", "--absolute-git-dir"])?;
-        let dir = git_path(path.strip_suffix(b"\n").unwrap_or(&path));
+        let dir = git_output_path(&path)?;
         if dir.join("rebase-merge").is_dir() || dir.join("rebase-apply/rebasing").is_file() {
             return Ok(Some(HistoryOperation::Rebase));
         }

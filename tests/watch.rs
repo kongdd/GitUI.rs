@@ -94,7 +94,8 @@ fn native_detects_shared_refs_for_linked_worktrees() {
     let path = dir.path().join("main");
     fs::create_dir(&path).unwrap();
     init(&path);
-    let linked = dir.path().join("linked\nworktree");
+    let name = if cfg!(windows) { "linked worktree" } else { "linked\nworktree" };
+    let linked = dir.path().join(name);
     git(&path, &["worktree", "add", "--detach", linked.to_str().unwrap()]);
     let repo = Repository::open(&linked).unwrap();
     let watch = Watch::open(&repo, Duration::from_secs(60)).unwrap();
@@ -165,6 +166,26 @@ fn polling_a_file_only_invalidates_its_unstaged_preview() {
     for (index, change) in status.changes.iter().enumerate() {
         assert_eq!(previews.needs_load(index), change.area == Area::Working);
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn watcher_invalidates_a_preview_regardless_of_windows_path_case() {
+    use gitui_rs::git::{Change, ChangedFile};
+
+    let mut change = Change {
+        file: ChangedFile { path: "文档/Note.md".into(), old_path: None, code: 'M', stats: None },
+        area: Area::Working,
+    };
+    for path in [r"文档\note.MD", "文档"] {
+        let scope = RefreshScope::Paths([path.into()].into());
+        assert!(scope.affects(&change));
+    }
+    let scope = RefreshScope::Paths([r"文档\other.md".into()].into());
+    assert!(!scope.affects(&change));
+    change.area = Area::Staged;
+    let scope = RefreshScope::Paths([r"文档\note.MD".into()].into());
+    assert!(!scope.affects(&change));
 }
 
 #[test]

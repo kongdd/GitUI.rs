@@ -1,9 +1,9 @@
-use std::{collections::HashMap, ffi::OsStr, os::unix::ffi::OsStrExt};
+use std::collections::HashMap;
 
 use anyhow::{Context, Result, bail, ensure};
 
 use super::payload;
-use crate::git::{Repository, command, finish, git_command, text};
+use crate::git::{Repository, command, finish, git_command, git_os_str, text};
 
 impl Repository {
     // Reuse every tree verbatim. Updating the branch to the new tip needs no index or checkout.
@@ -69,14 +69,14 @@ impl Repository {
         let file = payload(message.unwrap_or(original))?;
         let output = git_command(self.root())
             .args(["-c", "i18n.commitEncoding=UTF-8", "commit-tree"])
-            .arg(OsStr::from_bytes(tree))
+            .arg(git_os_str(tree)?)
             .args(parents.flat_map(|id| ["-p", id]))
             .args(sign.then_some("-S"))
             .arg("-F")
             .arg(file.path())
-            .env("GIT_AUTHOR_NAME", OsStr::from_bytes(author))
-            .env("GIT_AUTHOR_EMAIL", OsStr::from_bytes(email))
-            .env("GIT_AUTHOR_DATE", OsStr::from_bytes(date))
+            .env("GIT_AUTHOR_NAME", git_os_str(author)?)
+            .env("GIT_AUTHOR_EMAIL", git_os_str(email)?)
+            .env("GIT_AUTHOR_DATE", git_os_str(date)?)
             .output()
             .context("Could not run Git")?;
         Ok(text(&finish(output, false)?).trim_end().to_owned())

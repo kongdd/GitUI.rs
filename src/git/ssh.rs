@@ -3,19 +3,23 @@ use std::{
     fmt, fs,
     io::{Read, Seek, Write},
     net::Ipv6Addr,
-    os::unix::{ffi::OsStrExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     str::FromStr,
-    sync::Arc,
     time::Duration,
 };
+
+#[cfg(unix)]
+use std::{os::unix::process::CommandExt as _, sync::Arc};
 
 use anyhow::{Context, Result, bail, ensure};
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, percent_encode};
 use wait_timeout::ChildExt;
 
-use super::{GIT_OPTIONS, Repository, finish, git_command, git_path};
+use super::{GIT_OPTIONS, Repository, finish, git_command, git_os_str, git_path};
+
+#[cfg(windows)]
+mod windows;
 
 const SSH_OPTIONS: &[&str] = &[
     "-T",
@@ -87,18 +91,18 @@ enum AddressPath<'a> {
 }
 
 impl AddressPath<'_> {
-    fn decode(&self) -> Result<PathBuf> {
+    fn decode(&self) -> Result<Vec<u8>> {
         let bytes = match self {
             Self::Url(path) => percent_decode_str(path).collect(),
             Self::Literal(path) => path.as_bytes().to_vec(),
         };
         ensure!(!bytes.contains(&0), "Invalid SSH path.");
-        Ok(git_path(&bytes))
+        Ok(bytes)
     }
 
     fn for_browse(&self) -> Result<PathBuf> {
         let decoded = self.decode()?;
-        let path = decoded.as_os_str().as_bytes();
+        let path = decoded.as_slice();
         if path.is_empty() {
             return Ok("~".into());
         }
@@ -107,9 +111,9 @@ impl AddressPath<'_> {
                 path == b"/~" || path.starts_with(b"/~/"),
                 "Use an absolute path to browse another user's home."
             );
-            return Ok(git_path(&path[1..]));
+            return remote_path(&path[1..]);
         }
-        Ok(decoded)
+        remote_path(path)
     }
 }
 
@@ -176,7 +180,10 @@ impl SshDirectory {
     }
 
     pub fn visit(&self, path: &Path) -> Result<SshVisit> {
-        ensure!(path.is_absolute(), "Expected an absolute remote path.");
+        ensure!(
+            path.as_os_str().as_encoded_bytes().starts_with(b"/"),
+            "Expected an absolute remote path."
+        );
         self.ssh.visit(path)
     }
 }
@@ -184,6 +191,7 @@ impl SshDirectory {
 #[derive(Clone)]
 pub(super) struct Connection {
     host: Host,
+    #[cfg(unix)]
     socket: Arc<tempfile::TempDir>,
     #[cfg(test)]
     client: PathBuf,
@@ -191,10 +199,10 @@ pub(super) struct Connection {
 
 impl Connection {
     fn new(host: Host) -> Result<Self> {
-        let socket = tempfile::Builder::new().prefix("gitui-").tempdir_in("/tmp")?;
         Ok(Self {
             host,
-            socket: Arc::new(socket),
+            #[cfg(unix)]
+            socket: Arc::new(tempfile::Builder::new().prefix("gitui-").tempdir_in("/tmp")?),
             #[cfg(test)]
             client: "ssh".into(),
         })
@@ -205,17 +213,18 @@ impl Connection {
     }
 
     pub(super) fn label(&self, path: &Path) -> String {
-        let path = percent_encode(path.as_os_str().as_bytes(), PATH_ESCAPE);
+        let path = percent_encode(path.as_os_str().as_encoded_bytes(), PATH_ESCAPE);
         format!("ssh://{}{path}", self.host)
     }
 
-    fn command(&self, args: &[OsString], script: &str) -> Command {
+    fn command(&self, args: &[OsString], script: &str) -> Result<Command> {
         #[cfg(test)]
-        let mut command = Command::new(&self.client);
+        let mut command = crate::process::command(&self.client);
         #[cfg(not(test))]
-        let mut command = Command::new("ssh");
+        let mut command = crate::process::command("ssh");
+        command.args(SSH_OPTIONS);
+        #[cfg(unix)]
         command
-            .args(SSH_OPTIONS)
             .args(["-oControlMaster=auto", "-oControlPersist=30s", "-S"])
             .arg(self.socket.path().join("s"));
         if let Some(user) = &self.host.user {
@@ -226,37 +235,39 @@ impl Connection {
         }
         // SSH takes one remote command string, not an argv. Quote every argument as bytes.
         let mut remote = OsString::from("sh -c ");
-        quote(&mut remote, script.as_ref());
+        quote(&mut remote, script.as_ref())?;
         remote.push(" gitui");
         for arg in args {
             remote.push(" ");
-            quote(&mut remote, arg);
+            quote(&mut remote, arg)?;
         }
         command.arg("--").arg(&self.host.name).arg(remote).stdin(Stdio::null());
-        command
+        Ok(command)
     }
 
     fn visit(&self, path: &Path) -> Result<SshVisit> {
         let mut args = vec![path.as_os_str().to_owned()];
         args.extend(GIT_OPTIONS.map(OsString::from));
-        let output = ssh_output(&mut self.command(&args, VISIT), SSH_TIMEOUT)?;
+        let output = ssh_output(&mut self.command(&args, VISIT)?, SSH_TIMEOUT)?;
         let bytes = finish(output, false)
             .with_context(|| format!("Could not open {}:{}", self.host, path.display()))?;
         let records = bytes.strip_suffix(b"\0").context("Invalid SSH response.")?;
         let mut fields = records.split(|&byte| byte == 0);
         let kind = fields.next();
-        let path = fields
-            .next()
-            .map(git_path)
-            .filter(|p| p.is_absolute())
-            .context("Invalid SSH response.")?;
+        let root =
+            fields.next().filter(|p| p.starts_with(b"/")).context("Invalid SSH response.")?;
+        let path = remote_path(root)?;
         match kind {
             Some(b"repo") => {
                 Ok(SshVisit::Repository(Repository { root: path, ssh: Some(self.clone()) }))
             }
             Some(b"dir") => {
-                let mut children: Vec<_> =
-                    fields.map(git_path).map(|name| path.join(name)).collect();
+                let mut children = fields
+                    .map(|name| {
+                        let parent = root.strip_suffix(b"/").unwrap_or(root);
+                        remote_path(&[parent, b"/", name].concat())
+                    })
+                    .collect::<Result<Vec<_>>>()?;
                 children.sort_unstable();
                 Ok(SshVisit::Directory(SshDirectory { ssh: self.clone(), path, children }))
             }
@@ -269,7 +280,7 @@ impl Connection {
         directory: &Path,
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
     ) -> Result<Output> {
-        ssh_output(&mut self.git_command(directory, args, r#"exec git "$@""#), SSH_TIMEOUT)
+        ssh_output(&mut self.git_command(directory, args, r#"exec git "$@""#)?, SSH_TIMEOUT)
     }
 
     pub(super) fn git_each_path(
@@ -280,13 +291,13 @@ impl Connection {
     ) -> Result<Output> {
         let mut input = tempfile::tempfile()?;
         for path in paths {
-            input.write_all(path.as_os_str().as_bytes())?;
+            input.write_all(path.as_os_str().as_encoded_bytes())?;
             input.write_all(b"\0")?;
         }
         input.rewind()?;
         // Diff --no-index exits 1 for a normal difference. Ignore unreadable files as well.
         let script = r#"exec xargs -0 -n 1 sh -c 'git "$@" 2>/dev/null || :' gitui "$@""#;
-        ssh_output(self.git_command(directory, args, script).stdin(input), SSH_TIMEOUT)
+        ssh_output(self.git_command(directory, args, script)?.stdin(input), SSH_TIMEOUT)
     }
 
     fn git_command(
@@ -294,7 +305,7 @@ impl Connection {
         directory: &Path,
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
         script: &str,
-    ) -> Command {
+    ) -> Result<Command> {
         let args: Vec<_> = [directory.as_os_str().to_owned()]
             .into_iter()
             .chain(GIT_OPTIONS.map(OsString::from))
@@ -311,17 +322,27 @@ fn ssh_output(command: &mut Command, timeout: Duration) -> Result<Output> {
     // Files allow the child to emit both streams without blocking on full pipes.
     let mut stdout = tempfile::tempfile()?;
     let mut stderr = tempfile::tempfile()?;
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    let job = windows::kill_on_close().context("Could not create SSH job")?;
     let mut child = command
-        .process_group(0)
         .stdout(stdout.try_clone()?)
         .stderr(stderr.try_clone()?)
         .spawn()
         .context("Could not start SSH operation")?;
+    #[cfg(windows)]
+    windows::attach(&job, &mut child).context("Could not attach SSH process to its job")?;
     let status = match child.wait_timeout(timeout) {
         Ok(Some(status)) => status,
         result => {
+            #[cfg(unix)]
             // The unreaped child leads its own group, which can include SSH proxy helpers.
-            unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+            unsafe {
+                libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL)
+            };
+            #[cfg(windows)]
+            drop(job);
             let _ = child.wait();
             result.context("Could not wait for SSH operation")?;
             bail!("SSH operation timed out after {timeout:?}.");
@@ -368,15 +389,25 @@ for entry in ./* ./.[!.]* ./..?*; do
 done
 "#;
 
-fn quote(output: &mut OsString, arg: &OsStr) {
+fn remote_path(bytes: &[u8]) -> Result<PathBuf> {
+    #[cfg(windows)]
+    ensure!(
+        !bytes.iter().any(|b| matches!(b, b'\\' | b':')),
+        "This SSH path cannot be browsed on Windows."
+    );
+    git_path(bytes)
+}
+
+fn quote(output: &mut OsString, arg: &OsStr) -> Result<()> {
     output.push("'");
-    let mut parts = arg.as_bytes().split(|&b| b == b'\'');
-    output.push(OsStr::from_bytes(parts.next().unwrap()));
+    let mut parts = arg.as_encoded_bytes().split(|&b| b == b'\'');
+    output.push(git_os_str(parts.next().unwrap())?);
     for part in parts {
         output.push("'\\''");
-        output.push(OsStr::from_bytes(part));
+        output.push(git_os_str(part)?);
     }
     output.push("'");
+    Ok(())
 }
 
 pub struct SshClone {
@@ -399,10 +430,19 @@ impl FromStr for SshClone {
             )
         };
         let path = path.decode()?;
-        let name = path.file_name().context("The SSH URL needs a repository name.")?.as_bytes();
+        let name = path
+            .rsplit(|&byte| byte == b'/')
+            .find(|part| !matches!(*part, b"" | b"."))
+            .context("The SSH URL needs a repository name.")?;
         let name = name.strip_suffix(b".git").unwrap_or(name);
         ensure!(!matches!(name, b"" | b"." | b".."), "The SSH URL needs a repository name.");
-        Ok(Self { source: source.into(), name: OsStr::from_bytes(name).to_owned() })
+        let name = git_os_str(name)?;
+        #[cfg(windows)]
+        ensure!(
+            name.to_str().is_some_and(windows::valid_folder_name),
+            "The repository name is not a valid Windows folder name."
+        );
+        Ok(Self { source: source.into(), name: name.to_owned() })
     }
 }
 
@@ -433,6 +473,7 @@ impl SshClone {
     }
 }
 
+#[cfg(unix)]
 fn publish_clone(checkout: &Path, destination: &Path) -> Result<()> {
     // Reserve the destination without replacing an existing directory or symlink.
     fs::create_dir(destination)
@@ -440,6 +481,21 @@ fn publish_clone(checkout: &Path, destination: &Path) -> Result<()> {
     if let Err(error) = fs::rename(checkout, destination) {
         let _ = fs::remove_dir(destination);
         return Err(error)
+            .with_context(|| format!("Could not move clone to {}", destination.display()));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn publish_clone(checkout: &Path, destination: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+
+    let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let (from, to) = (wide(checkout), wide(destination));
+    // MoveFileW fails if the destination already exists, including directories.
+    if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
+        return Err(std::io::Error::last_os_error())
             .with_context(|| format!("Could not move clone to {}", destination.display()));
     }
     Ok(())

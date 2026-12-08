@@ -3,7 +3,7 @@
 [![CI](https://github.com/kongdd/GitUI.rs/actions/workflows/ci.yml/badge.svg)](https://github.com/kongdd/GitUI.rs/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/kongdd/GitUI.rs/graph/badge.svg)](https://app.codecov.io/gh/kongdd/GitUI.rs/tree/main/src)
 
-用 Rust + GPUI 构建的 macOS Git 客户端。三栏显示位置、提交历史和详情。支持查看文件 Diff、按文件暂存／取消暂存和提交。冲突仅提示，不在应用内解决。
+用 Rust + GPUI 构建的 macOS / Windows Git 客户端。三栏显示位置、提交历史和详情。支持查看文件 Diff、按文件暂存／取消暂存和提交。冲突仅提示，不在应用内解决。
 
 ```sh
 cargo run -- /path/to/repository
@@ -21,6 +21,13 @@ Diff 自动高亮源码。统一视图自动折行，Markdown 保留标记与完
 工具栏的 Pull 仅允许快进，Push 默认普通推送，只更新当前分支的上游。Push 下拉菜单提供强推、带租约强推和跳过 pre-push 钩子；两种强推都需确认。未配置上游时仍可 Fetch。
 
 在 **Settings → AI** 填写 OpenAI 兼容的 `/v1/chat/completions` 完整 URL、模型名、可选 API Key 和提交提示词。提示词留空使用默认规则。暂存后，点击提交框内的 ✨，发送提示词及暂存 diff（最多 64 KiB），生成草稿，不自动提交。API Key 按服务地址保存在 macOS 钥匙串；无需安装 Pi 或 Node.js。
+
+### Windows x64
+
+安装 [Git for Windows](https://gitforwindows.org/) 并将 `git.exe` 加入 PATH。下载 CI 产物 `GitUI-Windows-x64`，解压后运行 `gitui-rs.exe`，也可用 `cargo run -- 'C:\path\to\repo'` 启动。用 **Ctrl** 代替 **⌘**。设置和会话保存在 `%LOCALAPPDATA%\GitUI`；移除未跟踪文件时送入回收站。
+Windows 暂不提供「在其他应用中打开」或钥匙串集成；AI 密钥可通过 `GITUI_AI_API_KEY` 设置。SSH 需要 PATH 中有 OpenSSH；Windows 不复用 SSH 连接，且只能浏览可用 UTF-8 表示、不含反斜杠或冒号的远端目录。
+
+### macOS 安装
 
 用 `security find-identity -v -p codesigning` 选择长期签名证书，再运行：
 

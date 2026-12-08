@@ -25,6 +25,9 @@ static REX: LazyLock<Arc<Image>> =
 
 impl Workspace {
     pub(super) fn app_buttons(&self, width: f32, cx: &Context<Self>) -> Option<Div> {
+        if cfg!(windows) {
+            return None;
+        }
         // Leave room for the fixed controls and the overflow button.
         let limit = ((width - 340.) / 34.) as usize;
         let (toolbar, menu) = self.settings.repository_apps.for_toolbar(limit);

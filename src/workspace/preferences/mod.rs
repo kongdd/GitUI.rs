@@ -46,7 +46,13 @@ impl Workspace {
                 return;
             }
             let settings = entity.read(cx).settings.clone();
-            let tab = if show_ai { PreferencesTab::Ai } else { PreferencesTab::Apps };
+            let tab = if show_ai {
+                PreferencesTab::Ai
+            } else if cfg!(windows) {
+                PreferencesTab::History
+            } else {
+                PreferencesTab::Apps
+            };
             let result = settings_window(workspace, settings, tab, cx);
             entity.update(cx, |this, cx| match result {
                 Ok(handle) => this.preferences = Some(handle),
@@ -154,6 +160,8 @@ impl Preferences {
             ("SSH", PreferencesTab::Ssh),
             ("AI", PreferencesTab::Ai),
         ];
+        let tabs =
+            tabs.into_iter().filter(|&(_, tab)| !cfg!(windows) || tab != PreferencesTab::Apps);
         div().flex().gap_2().children(tabs.map(|(label, tab)| {
             let button = Button::new(label).small().label(label);
             let button = if self.tab == tab { button.secondary() } else { button.ghost() };

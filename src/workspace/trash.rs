@@ -25,7 +25,12 @@ pub(super) fn put(path: &Path) -> Result<()> {
     })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub(super) fn put(path: &Path) -> Result<()> {
+    Ok(trash::delete(path)?)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub(super) fn put(_: &Path) -> Result<()> {
     anyhow::bail!("Moving files to Trash requires macOS");
 }

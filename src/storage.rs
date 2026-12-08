@@ -8,6 +8,11 @@ use anyhow::{Context, Result};
 use serde::{Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
+#[cfg(windows)]
+pub(crate) fn windows_path(file: &str) -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("GitUI").join(file))
+}
+
 pub(crate) fn load<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
     match fs::read(path) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
