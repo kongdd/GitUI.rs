@@ -7,12 +7,13 @@ use gitui_rs::{
     settings::{CiScope, Settings},
 };
 use gpui::{
-    App, Bounds, Context, Div, FocusHandle, Stateful, WeakEntity, Window, WindowBounds,
+    App, Bounds, Context, Div, Entity, FocusHandle, Stateful, WeakEntity, Window, WindowBounds,
     WindowHandle, WindowOptions, div, prelude::*, px, size,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Root, Sizable, TitleBar,
     button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState},
     menu::{DropdownMenu, PopupMenu, PopupMenuItem},
     tooltip::Tooltip,
 };
@@ -44,9 +45,9 @@ impl Workspace {
             {
                 return;
             }
-            let ai = entity.read(cx).settings.ai.clone();
+            let settings = entity.read(cx).settings.clone();
             let tab = if show_ai { PreferencesTab::Ai } else { PreferencesTab::Apps };
-            let result = settings_window(workspace, ai, tab, cx);
+            let result = settings_window(workspace, settings, tab, cx);
             entity.update(cx, |this, cx| match result {
                 Ok(handle) => this.preferences = Some(handle),
                 Err(error) => {
@@ -85,7 +86,7 @@ impl Workspace {
 
 fn settings_window(
     workspace: WeakEntity<Workspace>,
-    settings: gitui_rs::ai::AiSettings,
+    settings: Settings,
     tab: PreferencesTab,
     cx: &mut App,
 ) -> Result<WindowHandle<Root>> {
@@ -98,11 +99,21 @@ fn settings_window(
         },
         |window, cx| {
             window.set_window_title("Settings");
-            let view = cx.new(|cx| {
+            let view = cx.new(|cx: &mut Context<Preferences>| {
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
-                let ai = AiPreferences::new(settings, window, cx);
-                Preferences { workspace, focus, ai, tab, choosing: false, error: None }
+                let ssh_refresh = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .default_value(settings.ssh_refresh_seconds.to_string())
+                });
+                cx.subscribe_in(&ssh_refresh, window, |this, _, event, _, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.apply_ssh_refresh(cx);
+                    }
+                })
+                .detach();
+                let ai = AiPreferences::new(settings.ai, window, cx);
+                Preferences { workspace, focus, ai, ssh_refresh, tab, choosing: false, error: None }
             });
             cx.new(|cx| Root::new(view, window, cx))
         },
@@ -113,6 +124,7 @@ fn settings_window(
 enum PreferencesTab {
     Apps,
     History,
+    Ssh,
     Ai,
 }
 
@@ -120,6 +132,7 @@ struct Preferences {
     workspace: WeakEntity<Workspace>,
     focus: FocusHandle,
     ai: AiPreferences,
+    ssh_refresh: Entity<InputState>,
     tab: PreferencesTab,
     choosing: bool,
     error: Option<String>,
@@ -138,6 +151,7 @@ impl Preferences {
         let tabs = [
             ("Applications", PreferencesTab::Apps),
             ("Commit History", PreferencesTab::History),
+            ("SSH", PreferencesTab::Ssh),
             ("AI", PreferencesTab::Ai),
         ];
         div().flex().gap_2().children(tabs.map(|(label, tab)| {
@@ -187,6 +201,44 @@ impl Preferences {
             .and_then(|result| result);
         self.error = result.err().map(|error| format!("{error:#}"));
         cx.notify();
+    }
+
+    fn ssh_form(&self, enabled: bool, cx: &Context<Self>) -> Div {
+        let label = "Auto-refresh interval (seconds)";
+        div().flex().flex_col().gap_2()
+            .child(div().text_sm().child(label))
+            .child(div().flex().items_center().gap_2()
+                .child(div().w(px(120.)).child(Input::new(&self.ssh_refresh).aria_label(label)))
+                .child(Button::new("save-ssh-refresh").primary().label("Save").disabled(!enabled)
+                    .on_click(cx.listener(|this, _, _, cx| this.apply_ssh_refresh(cx)))))
+            .child(div().text_sm().text_color(cx.theme().muted_foreground)
+                .child("Only the active SSH worktree is refreshed automatically. Set 0 for manual refresh (⌘R)."))
+    }
+
+    fn apply_ssh_refresh(&mut self, cx: &mut Context<Self>) {
+        self.error = self.save_ssh_refresh(cx).err().map(|error| format!("{error:#}"));
+        cx.notify();
+    }
+
+    fn save_ssh_refresh(&self, cx: &mut Context<Self>) -> Result<()> {
+        let seconds: u32 = self
+            .ssh_refresh
+            .read(cx)
+            .value()
+            .trim()
+            .parse()
+            .context("Enter a non-negative whole number of seconds.")?;
+        self.workspace.update(cx, |workspace, cx| {
+            let mut settings = workspace.settings.clone();
+            if settings.ssh_refresh_seconds != seconds {
+                settings.ssh_refresh_seconds = seconds;
+                workspace.store_preferences(settings, cx)?;
+                if workspace.tree().is_some_and(|tree| !tree.repo.is_local()) {
+                    workspace.watch_active(cx);
+                }
+            }
+            Ok(())
+        })?
     }
 
     fn update_apps(
@@ -349,6 +401,9 @@ impl Render for Preferences {
                     .gap_3()
                     .child(self.tabs(cx))
                     .when(self.tab == PreferencesTab::Ai, |body| body.child(self.ai.form(cx)))
+                    .when(self.tab == PreferencesTab::Ssh, |body| {
+                        body.child(self.ssh_form(workspace.is_some(), cx))
+                    })
                     .when(self.tab == PreferencesTab::History, |body| {
                         body.when_some(workspace.as_ref(), |body, workspace| {
                             body.child(self.history_form(workspace.read(cx).settings.ci_scope, cx))

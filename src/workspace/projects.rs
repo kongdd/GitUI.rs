@@ -5,7 +5,7 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use gitui_rs::{
-    git::Repository,
+    git::{Repository, ssh::SshClone},
     session::Session,
     ui::{repo_name, tab_after_close},
 };
@@ -120,23 +120,68 @@ impl Workspace {
         self.save_session(cx);
     }
 
-    pub(super) fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
+    pub(super) fn choose_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_directory("Open Git Repository", window, cx, |this, path, _, _| {
+            this.pending_paths.push(path);
+        });
+    }
+
+    pub(super) fn choose_clone(
+        &mut self,
+        source: SshClone,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.choose_directory(
+            "Choose a folder for the clone",
+            window,
+            cx,
+            move |this, parent, window, cx| {
+                this.open_project(window, cx, move || source.into_parent(&parent));
+            },
+        );
+    }
+
+    fn choose_directory(
+        &mut self,
+        title: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+        finish: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         self.begin_busy(cx);
         let prompt = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Open Git Repository".into()),
+            prompt: Some(title.into()),
         });
-        Self::finish_busy(window, cx, prompt, |this, result, _, _| match result {
-            Ok(Ok(Some(paths))) => this.pending_paths.extend(paths),
-            Ok(Ok(None)) => {}
+        Self::finish_busy(window, cx, prompt, |this, result, window, cx| match result {
+            Ok(Ok(paths)) => {
+                if let Some(path) = paths.into_iter().flatten().next() {
+                    finish(this, path, window, cx);
+                }
+            }
             Ok(Err(error)) => this.error = Some(error.to_string()),
             Err(error) => this.error = Some(error.to_string()),
         });
+    }
+
+    pub(super) fn open_project(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        repository: impl FnOnce() -> Result<Repository> + Send + 'static,
+    ) {
+        self.run(
+            window,
+            cx,
+            move || load_project(repository()?),
+            |this, tree, window, cx| {
+                let index = this.insert_tab(tree, window, cx);
+                this.show_opened(index, window, cx);
+            },
+        );
     }
 
     pub(crate) fn open(&mut self, paths: Vec<PathBuf>, window: &Window, cx: &mut Context<Self>) {
@@ -155,18 +200,22 @@ impl Workspace {
             move || Ok(load_projects(paths)),
             |this, results, window, cx| {
                 if let Some(index) = this.insert_tabs(results, window, cx) {
-                    this.activate_tab(index, window, cx);
-                    this.save_session(cx);
+                    this.show_opened(index, window, cx);
                 }
             },
         );
     }
 
+    fn show_opened(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate_tab(index, window, cx);
+        self.save_session(cx);
+    }
+
     fn save_session(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.session_path.clone() else { return };
         let session = Session {
-            projects: self.tabs.iter().map(|tab| tab.tree.repo.root().to_owned()).collect(),
-            active: self.tree().map(|tree| tree.repo.root().to_owned()),
+            projects: self.tabs.iter().filter_map(|tab| local_path(&tab.tree)).collect(),
+            active: self.tree().and_then(local_path),
         };
         let pending = self.session_save.take();
         self.session_save = Some(cx.spawn(async move |workspace, cx| {
@@ -183,7 +232,7 @@ impl Workspace {
     }
 
     fn tab_index(&self, path: &Path) -> Option<usize> {
-        self.tabs.iter().position(|tab| tab.tree.repo.root() == path)
+        self.tabs.iter().position(|tab| tab.tree.repo.is_local() && tab.tree.repo.root() == path)
     }
 
     fn insert_tabs(
@@ -203,7 +252,9 @@ impl Workspace {
     }
 
     fn insert_tab(&mut self, tree: Worktree, window: &mut Window, cx: &mut Context<Self>) -> usize {
-        if let Some(index) = self.tab_index(tree.repo.root()) {
+        if let Some(index) =
+            self.tabs.iter().position(|tab| tab.tree.repo.same_location(&tree.repo))
+        {
             return index;
         }
         let message = cx
@@ -221,6 +272,7 @@ impl Workspace {
             message,
             ai_job: None,
             ai_error: None,
+            refresh_error: None,
             open_groups: HashSet::from(["Branches"]),
             split_diff: false,
             commit_selection: Default::default(),
@@ -237,12 +289,20 @@ impl Drop for Workspace {
     }
 }
 
+fn local_path(tree: &Worktree) -> Option<PathBuf> {
+    tree.repo.is_local().then(|| tree.repo.root().to_owned())
+}
+
+fn load_project(repo: Repository) -> Result<Worktree> {
+    Worktree::load(repo, Default::default(), None)
+}
+
 fn load_projects(paths: Vec<PathBuf>) -> Vec<Result<Worktree>> {
     paths
         .into_iter()
         .map(|path| {
             Repository::open(&path)
-                .and_then(|repo| Worktree::load(repo, Default::default(), None))
+                .and_then(load_project)
                 .with_context(|| format!("Could not open {}", path.display()))
         })
         .collect()

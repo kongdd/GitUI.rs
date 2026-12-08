@@ -88,8 +88,10 @@ impl Workspace {
         let title = self.tree().map_or_else(
             || "GitUI".into(),
             |tree| {
-                let home = std::env::home_dir();
-                display_path(tree.repo.root(), home.as_deref())
+                tree.repo.ssh_label().unwrap_or_else(|| {
+                    let home = std::env::home_dir();
+                    display_path(tree.repo.root(), home.as_deref())
+                })
             },
         );
         TitleBar::new().bg(rgb(TOOLBAR)).border_color(rgb(CHROME_RULE)).child(
@@ -136,7 +138,7 @@ impl Workspace {
         let reorderable = !self.busy && self.tabs.len() > 1;
         let root = tree.repo.root();
         let name = repo_name(root).into_owned();
-        let path = root.display().to_string();
+        let path = tree.repo.ssh_label().unwrap_or_else(|| root.display().to_string());
         let active = self.active == index;
         let drag = self.tab_drag.clone();
         let select =
@@ -234,12 +236,16 @@ impl Workspace {
                             })),
                     )
                     .child(self.diff_mode_button(cx))
-                    .child(
-                        icon_button("github", "GitHub", GITHUB, !self.busy)
-                            .bg(rgb(CONTROL))
-                            .on_click(cx.listener(|this, _, window, cx| this.github(window, cx))),
-                    )
-                    .children(self.app_buttons(controls_width, cx)),
+                    .when(tree.repo.is_local(), |bar| {
+                        bar.child(
+                            icon_button("github", "GitHub", GITHUB, !self.busy)
+                                .bg(rgb(CONTROL))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.github(window, cx)),
+                                ),
+                        )
+                        .children(self.app_buttons(controls_width, cx))
+                    }),
             )
             .child(branch_field(tree))
             .child(
@@ -253,8 +259,11 @@ impl Workspace {
                         if self.busy { Some("Working…") } else { self.sync_status },
                         |bar, status| bar.child(div().min_w_0().text_ellipsis().child(status)),
                     )
-                    .child(self.sync_button(SyncAction::Pull, &tree.catalog.sync, cx))
-                    .child(self.sync_button(SyncAction::Push, &tree.catalog.sync, cx)),
+                    .when(tree.repo.is_local(), |bar| {
+                        bar.child(self.sync_button(SyncAction::Pull, &tree.catalog.sync, cx))
+                            .child(self.sync_button(SyncAction::Push, &tree.catalog.sync, cx))
+                    })
+                    .when(!tree.repo.is_local(), |bar| bar.child("SSH · Read Only")),
             )
     }
 

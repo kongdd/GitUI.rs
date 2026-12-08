@@ -1,0 +1,272 @@
+use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+use crate::git::{Area, SyncAction};
+
+use super::*;
+
+#[path = "ssh/loopback.rs"]
+mod loopback;
+
+#[test]
+fn parses_directory_addresses_and_clone_sources_separately() {
+    let root: SshLocation = "ssh://lab:/".parse().unwrap();
+    assert_eq!(root.path, Path::new("/"));
+    for address in ["ssh://lab", "ssh://lab:~"] {
+        let home: SshLocation = address.parse().unwrap();
+        assert_eq!(home.path, Path::new("~"));
+    }
+    let location: SshLocation = "ssh://dev@[::1]:2222/srv/app with spaces".parse().unwrap();
+    assert_eq!(location.host.to_string(), "dev@[::1]:2222");
+    assert_eq!(location.path, Path::new("/srv/app with spaces"));
+    let home: SshLocation = "ssh://lab:~/projects".parse().unwrap();
+    assert_eq!(home.path, Path::new("~/projects"));
+    let encoded: SshLocation = "ssh://lab/~/app%20with%25.git".parse().unwrap();
+    assert_eq!(encoded.path, Path::new("~/app with%.git"));
+    let literal: SshLocation = "ssh://lab:~/app%20with%25.git".parse().unwrap();
+    assert_eq!(literal.path, Path::new("~/app%20with%25.git"));
+    let clone: SshClone = "ssh://lab/srv/app%20with%25.git".parse().unwrap();
+    assert_eq!(clone.name, "app with%");
+    let scp: SshClone = "git@lab:srv/app%20with%25.git".parse().unwrap();
+    assert_eq!(scp.name, "app%20with%25");
+
+    for invalid in [
+        "ssh://-oProxyCommand=x:/",
+        "ssh://lab:0/",
+        "ssh://lab:abc/",
+        "ssh://[::1]oops/",
+        "ssh://lab/invalid%00name",
+        "git@lab:team/app.git",
+    ] {
+        assert!(invalid.parse::<SshLocation>().is_err(), "{invalid}");
+    }
+    for source in
+        ["git@lab:team/app.git", "ssh://git@lab:2222/team/app.git", "git@[::1]:team/app.git"]
+    {
+        assert_eq!(source.parse::<SshClone>().unwrap().name, "app");
+    }
+    for invalid in [
+        "ssh://lab:/app",
+        "ssh://lab:~",
+        "ssh://lab:/",
+        "ssh://lab/invalid%00name",
+        "lab:..",
+        "lab::command",
+        "https://lab/app.git",
+    ] {
+        assert!(invalid.parse::<SshClone>().is_err(), "{invalid}");
+    }
+}
+
+fn git(path: &Path, args: &[&str]) {
+    let output = Command::new("git").current_dir(path).args(args).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+fn mock_ssh(home: &Path, setup: &str) -> Connection {
+    let client = home.join("ssh");
+    fs::write(
+        &client,
+        format!(
+            "#!/bin/sh\nfor command do :; done\n{setup}\nHOME=${{0%/*}} exec sh -c \"$command\"\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&client, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut ssh = Connection::new(Host::split("lab").unwrap().0).unwrap();
+    ssh.client = client;
+    ssh
+}
+
+#[test]
+fn browses_and_reads_a_worktree_through_the_ssh_command_boundary() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let ssh = mock_ssh(
+        &home,
+        r#"
+        case "$command" in
+            *xargs*) echo batch >>"${0%/*}/invocations" ;;
+            *--no-index*--numstat*) echo single >>"${0%/*}/invocations" ;;
+        esac
+    "#,
+    );
+    check_worktree(&ssh, &home);
+    assert_eq!(fs::read_to_string(home.join("invocations")).unwrap(), "batch\nbatch\n");
+}
+
+#[test]
+fn reports_git_discovery_errors_instead_of_browsing_the_worktree() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    git(&dir, &["init", "-q"]);
+    let ssh = mock_ssh(
+        &dir,
+        "export GIT_TEST_ASSUME_DIFFERENT_OWNER=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=",
+    );
+    let Err(error) = ssh.visit(&dir) else { panic!("expected a repository discovery error") };
+    assert!(format!("{error:#}").contains("dubious ownership"));
+}
+
+#[test]
+fn lists_changes_even_when_line_statistics_fail() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let worktree = home.join("repo");
+    fs::create_dir(&worktree).unwrap();
+    git(&worktree, &["init", "-q"]);
+    for path in ["staged.txt", "untracked.txt"] {
+        fs::write(worktree.join(path), "change\n").unwrap();
+    }
+    git(&worktree, &["add", "--", "staged.txt"]);
+    let ssh = mock_ssh(&home, r#"case "$command" in *--numstat*) exit 72 ;; esac"#);
+    let SshVisit::Repository(repo) = ssh.visit(&worktree).unwrap() else {
+        panic!("expected a worktree")
+    };
+    let status = repo.status().unwrap();
+    assert_eq!(status.changes.len(), 2);
+    for (path, area) in [("staged.txt", Area::Staged), ("untracked.txt", Area::Untracked)] {
+        assert!(status.changes.iter().any(|change| {
+            change.file.path == Path::new(path)
+                && change.area == area
+                && change.file.stats.is_none()
+        }));
+    }
+}
+
+#[test]
+fn ssh_command_deadline_does_not_wait_for_inherited_output() {
+    let now = std::time::Instant::now();
+    let mut command = Command::new("sh");
+    command.args(["-c", "sleep 5; echo too-late"]);
+    let error = ssh_output(&mut command, Duration::from_millis(50)).unwrap_err();
+    assert!(error.to_string().contains("timed out"));
+    assert!(now.elapsed() < Duration::from_secs(3));
+}
+
+fn check_worktree(ssh: &Connection, home: &Path) -> Repository {
+    const WORKING: &str = "name ' $(false).txt";
+    const STAGED: &str = "staged.txt";
+    const UNTRACKED: &str = "untracked-新文件";
+    const MULTILINE: &str = "untracked ' other\t\nfile";
+
+    let worktree = home.join("repo ' with spaces%\n");
+    let nested = worktree.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    fs::create_dir(home.join(".hidden")).unwrap();
+    git(&worktree, &["init", "-q", "--initial-branch=main"]);
+    git(&worktree, &["config", "core.autocrlf", "false"]);
+    fs::write(worktree.join(WORKING), "before\n").unwrap();
+    git(&worktree, &["add", "--", WORKING]);
+    git(
+        &worktree,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "initial",
+        ],
+    );
+    fs::write(worktree.join(WORKING), "after\n").unwrap();
+    fs::write(worktree.join(STAGED), "staged\n").unwrap();
+    git(&worktree, &["add", "--", STAGED]);
+    fs::write(worktree.join(UNTRACKED), "new\n").unwrap();
+    fs::write(worktree.join(MULTILINE), "also new\n").unwrap();
+
+    let SshVisit::Directory(directory) = ssh.visit(Path::new("~")).unwrap() else {
+        panic!("expected a directory")
+    };
+    assert_eq!(directory.path, home);
+    assert_eq!(directory.children, [home.join(".hidden"), worktree.clone()]);
+    assert!(matches!(ssh.visit(Path::new("~/.hidden")).unwrap(), SshVisit::Directory(_)));
+    let SshVisit::Repository(repo) = directory.visit(&nested).unwrap() else {
+        panic!("expected a worktree")
+    };
+    assert_eq!(repo.root(), worktree);
+    assert!(!repo.same_location(&Repository::open(&worktree).unwrap()));
+    let status = repo.status().unwrap();
+    assert_eq!(status.branch, "main");
+    assert_eq!(status.changes.len(), 4);
+    for (path, area, line) in [
+        (WORKING, Area::Working, "+after"),
+        (STAGED, Area::Staged, "+staged"),
+        (UNTRACKED, Area::Untracked, "+new"),
+        (MULTILINE, Area::Untracked, "+also new"),
+    ] {
+        let change =
+            status.changes.iter().find(|change| change.file.path == Path::new(path)).unwrap();
+        assert_eq!(change.area, area);
+        assert_eq!(change.file.stats.unwrap().additions, 1);
+        assert!(repo.diff(change).unwrap().contains(line));
+        assert!(repo.change_index(change).is_err());
+    }
+    let commits = repo.recent_commits().unwrap();
+    assert_eq!(commits.len(), 1);
+    assert!(repo.locations().unwrap().iter().any(|group| {
+        group.title == "Branches"
+            && group
+                .refs
+                .iter()
+                .any(|branch| branch.name == "main" && branch.points_to(&commits[0]))
+    }));
+    assert_eq!(repo.commit_files(&commits[0]).unwrap().len(), 1);
+    assert!(repo.commit_diff(&commits[0], Path::new(WORKING)).unwrap().contains("+before"));
+    assert!(repo.commit("no write").is_err());
+    assert!(repo.finish_history_rebase(true).is_err());
+    let targets = repo.sync_targets().unwrap();
+    assert!(!targets.allows(SyncAction::Push));
+    assert!(repo.sync(SyncAction::Push, &targets).is_err());
+    assert!(repo.status().unwrap() == status, "read-only operations changed the index");
+    assert!(directory.visit(&home.join("missing")).is_err());
+    repo
+}
+
+#[test]
+fn clones_an_ssh_source_after_a_timed_out_attempt() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("example.git");
+    let parent = temp.path().join("downloads");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&parent).unwrap();
+    git(&source, &["init", "--bare", "-q"]);
+    let source = format!("lab:{}", source.display());
+    let result = source.parse::<SshClone>().unwrap().clone_into(
+        &parent,
+        r#"sh -c 'exec sleep 5' ssh"#,
+        Duration::from_millis(250),
+    );
+    let Err(error) = result else { panic!("expected clone to time out") };
+    assert!(error.to_string().contains("timed out"));
+    assert!(fs::read_dir(&parent).unwrap().next().is_none());
+
+    // Substitute a local shell for ssh; Git still speaks its upload-pack protocol.
+    let repo = source
+        .parse::<SshClone>()
+        .unwrap()
+        .clone_into(
+            &parent,
+            r#"sh -c 'for command do :; done; exec sh -c "$command"' ssh"#,
+            CLONE_TIMEOUT,
+        )
+        .unwrap();
+    assert!(repo.is_local());
+    assert_eq!(repo.root(), parent.canonicalize().unwrap().join("example"));
+    assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+}
+
+#[test]
+fn does_not_publish_a_clone_over_an_existing_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = temp.path().join("checkout");
+    let destination = temp.path().join("destination");
+    fs::create_dir(&checkout).unwrap();
+    fs::create_dir(&destination).unwrap();
+    fs::write(checkout.join("new.txt"), "new").unwrap();
+    assert!(publish_clone(&checkout, &destination).is_err());
+    assert!(checkout.join("new.txt").exists());
+    assert!(fs::read_dir(destination).unwrap().next().is_none());
+}

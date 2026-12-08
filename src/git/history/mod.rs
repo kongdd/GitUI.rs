@@ -238,6 +238,7 @@ impl Repository {
         branch: Option<&str>,
         value: &str,
     ) -> Result<()> {
+        self.local_root()?;
         self.verify_commit(id)?;
         if action.needs_current_head() {
             ensure!(
@@ -278,6 +279,7 @@ impl Repository {
         branch: &HistoryBranch,
         value: &str,
     ) -> Result<()> {
+        self.local_root()?;
         let reference = branch.reference();
         self.verify_commit(&branch.id)?;
         let actual = self.run(["rev-parse", "--verify", "--end-of-options", &reference])?;

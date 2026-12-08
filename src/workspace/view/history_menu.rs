@@ -26,7 +26,11 @@ impl HistoryMenu {
     ) -> PopupMenu {
         menu = menu.min_w(px(196.));
         if self.selected.len() > 1 {
-            return self.edit_submenu(menu, window, cx);
+            return if self.target.repo.is_local() {
+                self.edit_submenu(menu, window, cx)
+            } else {
+                menu
+            };
         }
         let branches = self.target.branches();
         let multiple_local = branches.iter().filter(|branch| !branch.remote).count() > 1;
@@ -39,14 +43,16 @@ impl HistoryMenu {
             (CommitAction::CherryPick, "Cherry-Pick Commit"),
             (CommitAction::Copy, "Copy Commit Hash"),
         ] {
-            if self.shows(action) {
+            let request = HistoryRequest::Commit(action);
+            if request.allowed(self.target.repo.is_local()) && self.shows(action) {
                 let enabled =
                     action.enabled(self.target.commit().id(), self.target.catalog.head.as_deref());
-                menu =
-                    menu.item(self.item(label, HistoryRequest::Commit(action)).disabled(!enabled));
+                menu = menu.item(self.item(label, request).disabled(!enabled));
             }
         }
-        menu = self.commit_submenus(menu.separator(), window, cx);
+        if self.target.repo.is_local() {
+            menu = self.commit_submenus(menu.separator(), window, cx);
+        }
         let hidden = self.target.catalog.filter.has_hidden();
         if !branches.is_empty() || hidden {
             menu = menu.separator();
@@ -75,7 +81,10 @@ impl HistoryMenu {
         let catalog = &self.target.catalog;
         let name = &branch.name;
         for action in BranchAction::ALL {
-            if !branch.shows(action, catalog.has_remote_branches) {
+            let request = HistoryRequest::Branch(action, branch.clone());
+            if !request.allowed(self.target.repo.is_local())
+                || !branch.shows(action, catalog.has_remote_branches)
+            {
                 continue;
             }
             let label = match action {
@@ -93,9 +102,7 @@ impl HistoryMenu {
                 BranchAction::Search => "Search…".into(),
             };
             let enabled = branch.enabled(action, catalog.status.local_branch());
-            menu = menu.item(
-                self.item(label, HistoryRequest::Branch(action, branch.clone())).disabled(!enabled),
-            );
+            menu = menu.item(self.item(label, request).disabled(!enabled));
         }
         menu
     }

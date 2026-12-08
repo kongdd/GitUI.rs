@@ -3,6 +3,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::Arc,
+    time::Duration,
 };
 
 use gitui_rs::{
@@ -19,14 +20,28 @@ use gpui::{
     Action, App, AppContext, Bounds, Context, Entity, Modifiers, MouseButton, MouseMoveEvent,
     Pixels, Point, TestApp, TestAppWindow, Window, point, px, rgb, size,
 };
-use gpui_component::Root;
+use gpui_component::{Root, WindowExt};
 use tempfile::tempdir;
 
 use super::{
     Page, Update, Workspace, WorkspaceWindow,
     history::{HistoryRequest, HistoryTarget},
 };
-use crate::{CloseRepository, NextFile, OpenSettings, PreviousFile, Refresh};
+use crate::{CloseRepository, NextFile, OpenRepository, OpenSettings, PreviousFile, Refresh};
+
+#[test]
+fn ssh_history_menu_keeps_read_actions_and_hides_mutations() {
+    use HistoryRequest::{Commit, HideBranches, ShowBranches};
+
+    for request in [Commit(CommitAction::Copy), HideBranches, ShowBranches] {
+        assert!(request.allowed(false));
+    }
+    for action in [CommitAction::Checkout, CommitAction::Revert, CommitAction::CreateBranch] {
+        let request = Commit(action);
+        assert!(!request.allowed(false));
+        assert!(request.allowed(true));
+    }
+}
 
 fn git(path: &Path, args: &[&str]) -> String {
     let output = Command::new("git").current_dir(path).args(args).output().unwrap();
@@ -90,6 +105,120 @@ fn update(
 fn dispatch(window: &mut TestAppWindow<Root>, action: impl Action) {
     window.draw();
     window.update(|_, window, cx| window.dispatch_action(Box::new(action), cx));
+}
+
+#[test]
+fn open_repository_action_shows_the_chooser() {
+    let config = tempdir().unwrap();
+    let (mut app, mut window) = open_workspace(config.path(), Vec::new());
+    app.run_until_parked();
+    dispatch(&mut window, OpenRepository);
+    let shown = app.update(|cx| {
+        cx.update_window(window.handle().into(), |_, window, cx| window.has_active_dialog(cx))
+            .unwrap()
+    });
+    assert!(shown);
+}
+
+#[test]
+fn timed_worktree_refresh_keeps_history_and_stops_when_cancelled() {
+    let dir = tempdir().unwrap();
+    let path = repository(&dir.path().join("repo"));
+    commit_file(&path, "initial\n", "initial");
+    let (app, mut window) = open_workspace(dir.path(), vec![path.clone()]);
+    app.run_until_parked();
+    let interval = Duration::from_secs(73);
+    start_timed_refresh(&mut window, interval);
+    commit_file(&path, "committed elsewhere\n", "external commit");
+    fs::write(path.join("new.txt"), "change\n").unwrap();
+
+    app.advance_clock(Duration::from_secs(72));
+    app.run_until_parked();
+    assert!(!inspect(&window, |this, _| this.tree().unwrap().catalog.status.has_changes()));
+    app.advance_clock(Duration::from_secs(1));
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        let catalog = &this.tree().unwrap().catalog;
+        assert_eq!(catalog.status.changes[0].file.path, Path::new("new.txt"));
+        assert_eq!(catalog.commits[0].subject, "initial");
+    });
+
+    update(&mut window, |this, _, _| {
+        this.watch.take();
+    });
+    fs::remove_file(path.join("new.txt")).unwrap();
+    app.advance_clock(interval);
+    app.run_until_parked();
+    assert!(inspect(&window, |this, _| this.tree().unwrap().catalog.status.has_changes()));
+}
+
+#[test]
+fn timed_worktree_refresh_keeps_pending_previews_for_the_same_file() {
+    let dir = tempdir().unwrap();
+    let path = repository(&dir.path().join("repo"));
+    let file = path.join("new.txt");
+    fs::write(&file, "change\n").unwrap();
+    let (app, mut window) = open_workspace(dir.path(), vec![path]);
+    app.run_until_parked();
+    let interval = Duration::from_secs(1);
+    start_timed_refresh(&mut window, interval);
+    update(&mut window, |this, _, cx| {
+        let tab = &mut this.tabs[this.active];
+        tab.tree.previews.expand(0);
+        let preview = cx.spawn(async |_, _| std::future::pending::<()>().await);
+        tab.preview_jobs.insert(0, preview);
+    });
+
+    fs::write(&file, "change\nmore changes\n").unwrap();
+    app.advance_clock(interval);
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        let tab = this.tab().unwrap();
+        assert_eq!(tab.tree.catalog.status.changes[0].file.stats.unwrap().additions, 2);
+        assert!(tab.preview_jobs.contains_key(&0));
+    });
+
+    fs::remove_file(file).unwrap();
+    app.advance_clock(interval);
+    app.run_until_parked();
+    assert!(inspect(&window, |this, _| this.tab().unwrap().preview_jobs.is_empty()));
+}
+
+#[test]
+fn timed_worktree_refresh_marks_failed_status_and_clears_it_on_recovery() {
+    let dir = tempdir().unwrap();
+    let path = repository(&dir.path().join("repo"));
+    fs::write(path.join("change.txt"), "change\n").unwrap();
+    let (app, mut window) = open_workspace(dir.path(), vec![path.clone()]);
+    app.run_until_parked();
+    let interval = Duration::from_secs(60);
+    start_timed_refresh(&mut window, interval);
+
+    let git_dir = path.join(".git");
+    let unavailable = dir.path().join("saved-git-dir");
+    fs::rename(&git_dir, &unavailable).unwrap();
+    app.advance_clock(interval);
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        let tab = this.tab().unwrap();
+        assert!(tab.refresh_error.as_deref().unwrap().contains("last known state"));
+        assert!(tab.tree.catalog.status.has_changes());
+    });
+
+    fs::rename(&unavailable, &git_dir).unwrap();
+    app.advance_clock(interval);
+    app.run_until_parked();
+    assert!(inspect(&window, |this, _| this.tab().unwrap().refresh_error.is_none()));
+}
+
+fn start_timed_refresh(window: &mut TestAppWindow<Root>, interval: Duration) {
+    update(window, |this, _, cx| {
+        // Use a local worktree to exercise the SSH timer without a test server.
+        let repo = this.tree().unwrap().repo.clone();
+        this.watch = Some(cx.spawn(async move |workspace, cx| {
+            super::watch::poll_worktree(workspace, cx, repo, interval).await.unwrap();
+        }));
+    });
 }
 
 fn assert_patch(window: &mut TestAppWindow<Root>, app: &TestApp, added: &str) {

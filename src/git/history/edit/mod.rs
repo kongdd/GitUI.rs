@@ -247,6 +247,9 @@ impl Repository {
     }
 
     pub fn history_operation(&self) -> Result<Option<HistoryOperation>> {
+        if !self.is_local() {
+            return Ok(None);
+        }
         let path = self.run(["rev-parse", "--absolute-git-dir"])?;
         let dir = git_path(path.strip_suffix(b"\n").unwrap_or(&path));
         if dir.join("rebase-merge").is_dir() || dir.join("rebase-apply/rebasing").is_file() {
@@ -266,6 +269,7 @@ impl Repository {
     }
 
     pub fn edit_history(&self, plan: &EditPlan, message: &str) -> Result<()> {
+        self.local_root()?;
         self.verify_edit_target(plan)?;
         match &plan.rewrite {
             Rewrite::Message(id) if id == &plan.head => self.act_on_commit(
@@ -346,6 +350,7 @@ impl Repository {
     }
 
     pub fn finish_history_rebase(&self, abort: bool) -> Result<()> {
+        self.local_root()?;
         ensure!(
             self.history_operation()? == Some(HistoryOperation::Rebase),
             "No rebase in progress."

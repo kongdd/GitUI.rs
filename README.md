@@ -29,3 +29,11 @@ SIGN_IDENTITY=<证书指纹> ./scripts/deploy-app.sh
 ```
 
 安装后，在终端运行 `gitui` 默认打开当前目录所属的仓库。也可指定 `gitui /path/to/repository`，支持相对路径和多个仓库标签。命令安装在 `~/.local/bin`。
+
+### 通过 SSH 打开仓库
+
+按 `⌘O` 选择本地目录，或输入 `ssh://host:/` 浏览远端根目录、`ssh://host:~` 浏览远端主目录。也可直接输入工作树地址，如 `ssh://host:~/projects/app` 或 `ssh://user@host:2222/srv/app`。SSH 标签页只读，支持查看状态、差异和历史，不会在重启后自动重连。当前 SSH 标签默认每 60 秒刷新工作区；可在 **Settings → SSH** 输入任意非负整数秒，设为 `0` 时仅手动刷新。按 `⌘R` 可完整刷新（含历史）。
+
+仅提供 Git 传输的地址（如 `git@github.com:org/repo.git`）选「Clone to Local…」。标准 SSH URL 支持 `%20` 等路径转义，`ssh://host:/…` 和 `ssh://host:~/…` 则按原样读取路径。SSH 使用系统配置和密钥，不弹出认证对话框；首次连接请先在终端确认主机指纹，并确保密钥可用。
+
+运行真实 SSH 集成测试：`cargo test --locked --lib real_ssh_git_round_trip -- --ignored`。测试启动临时本机 `sshd`，无需外部服务器、不修改系统配置。

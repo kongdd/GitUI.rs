@@ -36,7 +36,7 @@ pub struct CiCommit {
 
 impl CiQuery {
     pub fn prepare(repo: &Repository, scope: CiScope, now: i64) -> Result<Option<Self>> {
-        if scope == CiScope::Off || !has_workflows(repo) || !repo.has_head()? {
+        if scope == CiScope::Off || !repo.is_local() || !has_workflows(repo) || !repo.has_head()? {
             return Ok(None);
         }
         let Some(target) = ci_target(repo)? else { return Ok(None) };

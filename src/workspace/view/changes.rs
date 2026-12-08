@@ -91,7 +91,7 @@ impl Workspace {
         selection: ChangeSelection,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        let tree = self.tree().filter(|tree| tree.page == Page::Working)?;
+        let tree = self.tree().filter(|tree| tree.repo.is_local() && tree.page == Page::Working)?;
         let area = selection.area(&tree.catalog.status.changes)?;
         let bulk = matches!(selection, ChangeSelection::Group(_));
         let label = match (area.index_action()?, bulk) {

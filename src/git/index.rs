@@ -15,6 +15,7 @@ impl Repository {
     }
 
     pub fn change_index_batch(&self, changes: &[Change]) -> Result<()> {
+        self.local_root()?;
         let action =
             changes.first().and_then(Change::action).context("No eligible index changes")?;
         ensure!(
@@ -30,6 +31,7 @@ impl Repository {
     }
 
     pub fn discard_changes(&self, changes: &[Change]) -> Result<()> {
+        self.local_root()?;
         let working = self.paths_in(Area::Working)?;
         for change in changes {
             let path = &change.file.path;
@@ -54,6 +56,7 @@ impl Repository {
         changes: &[Change],
         trash: impl Fn(&Path) -> Result<()>,
     ) -> Result<()> {
+        let root = self.local_root()?;
         ensure!(!changes.is_empty(), "No files selected");
         let untracked = self.paths_in(Area::Untracked)?;
         let mut paths = Vec::with_capacity(changes.len());
@@ -64,7 +67,7 @@ impl Repository {
                 "{} is no longer untracked. Refresh and try again.",
                 path.display()
             );
-            let path = self.root().join(path);
+            let path = root.join(path);
             let metadata = path
                 .symlink_metadata()
                 .with_context(|| format!("Inspecting {}", path.display()))?;

@@ -22,7 +22,7 @@ enum GitHubAction {
 
 impl Workspace {
     pub(super) fn github(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(tree) = self.tree() else { return };
+        let Some(tree) = self.tree().filter(|tree| tree.repo.is_local()) else { return };
         let repo = tree.repo.clone();
         let target = repo.clone();
         self.run(

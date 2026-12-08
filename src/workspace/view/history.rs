@@ -143,9 +143,13 @@ impl Workspace {
         if let Page::Commit(index) = page
             && !self.busy
         {
+            let selected = selection.for_menu(index);
+            if !tree.repo.is_local() && selected.len() > 1 {
+                return row.into_any_element();
+            }
             let menu = HistoryMenu {
                 workspace: cx.weak_entity(),
-                selected: selection.for_menu(index),
+                selected,
                 target: HistoryTarget {
                     repo: tree.repo.clone(),
                     catalog: tree.catalog.clone(),

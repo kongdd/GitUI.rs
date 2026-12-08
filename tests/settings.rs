@@ -54,6 +54,29 @@ fn remembers_ci_scope_and_defaults_older_settings_to_24_hours() {
 }
 
 #[test]
+fn remembers_custom_ssh_refresh_and_defaults_to_one_minute() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, "{}").unwrap();
+    assert_eq!(
+        Settings::load(&path).unwrap().ssh_refresh_interval(),
+        Some(Duration::from_secs(60))
+    );
+
+    for seconds in [0, 73, 120] {
+        Settings { ssh_refresh_seconds: seconds, ..Settings::default() }.save(&path).unwrap();
+        let settings = Settings::load(&path).unwrap();
+        assert_eq!(settings.ssh_refresh_seconds, seconds);
+        assert_eq!(
+            settings.ssh_refresh_interval(),
+            (seconds > 0).then(|| Duration::from_secs(seconds.into()))
+        );
+    }
+}
+
+#[test]
 fn missing_settings_use_defaults() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");

@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -14,6 +17,7 @@ pub struct Settings {
     pub repository_apps: RepositoryApps,
     pub ai: AiSettings,
     pub ci_scope: CiScope,
+    pub ssh_refresh_seconds: u32,
 }
 
 impl Default for Settings {
@@ -25,6 +29,7 @@ impl Default for Settings {
             repository_apps: RepositoryApps::default(),
             ai: AiSettings::default(),
             ci_scope: CiScope::default(),
+            ssh_refresh_seconds: 60,
         }
     }
 }
@@ -55,6 +60,11 @@ impl CiScope {
 }
 
 impl Settings {
+    pub fn ssh_refresh_interval(&self) -> Option<Duration> {
+        (self.ssh_refresh_seconds != 0)
+            .then(|| Duration::from_secs(self.ssh_refresh_seconds.into()))
+    }
+
     pub fn path() -> Option<PathBuf> {
         Some(std::env::home_dir()?.join(".config/gitui/settings.json"))
     }

@@ -192,15 +192,23 @@ impl Repository {
         let branch = self.current_branch()?.unwrap_or_else(|| "Detached HEAD".into());
         let mut changes = self.changes()?;
         for (area, mode) in [(Area::Working, None), (Area::Staged, Some("--cached"))] {
-            if changes.iter().any(|change| change.area == area) {
-                let stats = self.numstat(["diff"].into_iter().chain(mode))?;
+            if changes.iter().any(|change| change.area == area)
+                && let Ok(stats) = self.numstat(["diff"].into_iter().chain(mode))
+            {
                 for change in changes.iter_mut().filter(|change| change.area == area) {
                     change.file.stats = stats.get(&change.file.path).copied();
                 }
             }
         }
-        for change in changes.iter_mut().filter(|change| change.area == Area::Untracked) {
-            change.file.stats = self.untracked_stats(&change.file.path);
+        let paths: Vec<_> = changes
+            .iter()
+            .filter(|change| change.area == Area::Untracked)
+            .map(|change| change.file.path.as_path())
+            .collect();
+        if let Ok(stats) = self.untracked_stats(&paths) {
+            for change in changes.iter_mut().filter(|change| change.area == Area::Untracked) {
+                change.file.stats = stats.get(&change.file.path).copied();
+            }
         }
         Ok(Status { branch, changes })
     }

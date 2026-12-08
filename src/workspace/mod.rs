@@ -2,6 +2,7 @@ mod ai;
 mod ci;
 mod github;
 mod history;
+mod open_dialog;
 mod preferences;
 mod preview;
 mod projects;
@@ -79,6 +80,7 @@ struct Tab {
     message: Entity<TextareaState>,
     ai_job: Option<Task<()>>,
     ai_error: Option<String>,
+    refresh_error: Option<String>,
     open_groups: HashSet<&'static str>,
     split_diff: bool,
     commit_selection: CommitSelection,
@@ -414,6 +416,9 @@ impl Workspace {
 
     fn open_in_app(&mut self, app: RepositoryApp, window: &Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree() else { return };
+        if !tree.repo.is_local() {
+            return;
+        }
         let root = tree.repo.root().to_owned();
         self.run(window, cx, move || app.open(&root), |_, (), _, _| {});
     }
@@ -446,6 +451,9 @@ impl Workspace {
 
     fn update(&mut self, action: Update, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree() else { return };
+        if !tree.repo.is_local() && !matches!(action, Update::Refresh) {
+            return;
+        }
         let repo = tree.repo.clone();
         let filter = tree.catalog.filter.clone();
         let clear_message = matches!(action, Update::Commit(..));
@@ -486,7 +494,7 @@ impl Workspace {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
-        if self.busy || tab.tree.page != Page::Working {
+        if self.busy || !tab.tree.repo.is_local() || tab.tree.page != Page::Working {
             return;
         }
         if let Some((action, files)) =
@@ -538,7 +546,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy || !self.tree().is_some_and(|tree| tree.repo.root() == repo.root()) {
+        if self.busy || !self.tree().is_some_and(|tree| tree.repo.same_location(&repo)) {
             return;
         }
         self.run(
@@ -589,6 +597,7 @@ impl Workspace {
         self.run(window, cx, work, move |this, tree, window, cx| {
             let refresh_ci = force_ci || this.ci_branch_changed(&tree.catalog);
             let tab = this.replace_tree(tree);
+            tab.refresh_error = None;
             if clear_message {
                 tab.message.update(cx, |message, cx| message.set_value("", window, cx));
             }

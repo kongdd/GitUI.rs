@@ -6,7 +6,11 @@ use super::{Page, Workspace};
 impl Workspace {
     pub(super) fn generate_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
-        if self.busy || tab.tree.page != Page::Working || tab.ai_job.is_some() {
+        if self.busy
+            || !tab.tree.repo.is_local()
+            || tab.tree.page != Page::Working
+            || tab.ai_job.is_some()
+        {
             return;
         }
         if self.settings.ai.validate().is_err() {

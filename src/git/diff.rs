@@ -9,8 +9,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 
 use super::{
-    Area, Change, CommitSummary, Repository, command, file_pathspec, finish, git_command, git_path,
-    text,
+    Area, Change, CommitSummary, Repository, file_pathspec, finish, git_command, git_path, text,
 };
 
 const COMMIT_SHOW: [&str; 5] =
@@ -85,9 +84,22 @@ impl Repository {
         Ok(parse_numstat(&bytes))
     }
 
-    pub(super) fn untracked_stats(&self, path: &Path) -> Option<LineStats> {
-        let bytes = self.file_diff(Area::Untracked, [path], &NUMSTAT_OPTIONS).ok()?;
-        parse_numstat(&bytes).remove(path)
+    pub(super) fn untracked_stats(&self, paths: &[&Path]) -> Result<HashMap<PathBuf, LineStats>> {
+        if paths.is_empty() {
+            return Ok(HashMap::new());
+        }
+        if let Some(ssh) = &self.ssh {
+            let args = file_diff_args(Area::Untracked, &NUMSTAT_OPTIONS)?;
+            let bytes = finish(ssh.git_each_path(self.root(), args, paths)?, false)?;
+            return Ok(parse_numstat(&bytes));
+        }
+        Ok(paths
+            .iter()
+            .filter_map(|&path| {
+                let bytes = self.file_diff(Area::Untracked, [path], &NUMSTAT_OPTIONS).ok()?;
+                Some((path.to_owned(), parse_numstat(&bytes).remove(path)?))
+            })
+            .collect())
     }
 
     pub fn commit_diff(&self, commit: &CommitSummary, path: &Path) -> Result<String> {
@@ -107,7 +119,7 @@ impl Repository {
     }
 
     pub(crate) fn staged_diff(&self, limit: u64) -> Result<Vec<u8>> {
-        let mut git = git_command(self.root())
+        let mut git = git_command(self.local_root()?)
             .args(["--no-optional-locks", "diff", "--cached", "--submodule=short"])
             .args(DIFF_OPTIONS)
             .arg("--")
@@ -139,25 +151,31 @@ impl Repository {
         paths: impl IntoIterator<Item = &'a Path>,
         options: &[&'a str],
     ) -> Result<Vec<u8>> {
-        let mode = match area {
-            Area::Working => None,
-            Area::Staged => Some("--cached"),
-            Area::Untracked => Some("--no-index"),
-            Area::Conflicted => bail!("Resolve this conflict outside GitUI, then refresh."),
-        };
         let untracked = area == Area::Untracked;
-        let args = ["--no-literal-pathspecs", "--no-optional-locks", "diff"]
-            .into_iter()
-            .chain(mode)
-            .chain(options.iter().copied())
-            .chain(["--"])
-            .chain(untracked.then_some("/dev/null"))
-            .map(OsString::from)
-            .chain(paths.into_iter().map(|path| {
-                if untracked { path.as_os_str().to_os_string() } else { file_pathspec(path) }
-            }));
-        finish(command(self.root(), args)?, untracked)
+        let args = file_diff_args(area, options)?.chain(paths.into_iter().map(|path| {
+            if untracked { path.as_os_str().to_os_string() } else { file_pathspec(path) }
+        }));
+        finish(self.output(args)?, untracked)
     }
+}
+
+fn file_diff_args<'a>(
+    area: Area,
+    options: &'a [&'a str],
+) -> Result<impl Iterator<Item = OsString> + 'a> {
+    let mode = match area {
+        Area::Working => None,
+        Area::Staged => Some("--cached"),
+        Area::Untracked => Some("--no-index"),
+        Area::Conflicted => bail!("Resolve this conflict outside GitUI, then refresh."),
+    };
+    Ok(["--no-literal-pathspecs", "--no-optional-locks", "diff"]
+        .into_iter()
+        .chain(mode)
+        .chain(options.iter().copied())
+        .chain(["--"])
+        .chain((area == Area::Untracked).then_some("/dev/null"))
+        .map(OsString::from))
 }
 
 fn parse_numstat(bytes: &[u8]) -> HashMap<PathBuf, LineStats> {

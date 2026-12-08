@@ -11,6 +11,7 @@ mod diff;
 pub mod github;
 pub mod history;
 mod index;
+pub mod ssh;
 mod status;
 mod sync;
 mod watch;
@@ -24,7 +25,10 @@ pub use sync::{SyncAction, SyncTargets};
 pub use watch::{RefreshScope, Watch};
 
 #[derive(Clone)]
-pub struct Repository(PathBuf);
+pub struct Repository {
+    root: PathBuf,
+    ssh: Option<ssh::Connection>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommitState {
@@ -61,11 +65,33 @@ impl Repository {
     pub fn open(directory: &Path) -> Result<Self> {
         let bytes = finish(command(directory, ["rev-parse", "--show-toplevel"])?, false)?;
         let path = OsString::from_vec(bytes.strip_suffix(b"\n").unwrap_or(&bytes).to_vec());
-        Ok(Self(PathBuf::from(path)))
+        Ok(Self { root: PathBuf::from(path), ssh: None })
     }
 
     pub fn root(&self) -> &Path {
-        &self.0
+        &self.root
+    }
+
+    pub fn is_local(&self) -> bool {
+        self.ssh.is_none()
+    }
+
+    pub fn ssh_label(&self) -> Option<String> {
+        self.ssh.as_ref().map(|ssh| ssh.label(&self.root))
+    }
+
+    pub fn same_location(&self, other: &Self) -> bool {
+        self.root == other.root
+            && match (&self.ssh, &other.ssh) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.same_host(b),
+                _ => false,
+            }
+    }
+
+    fn local_root(&self) -> Result<&Path> {
+        ensure!(self.is_local(), "SSH worktrees are read-only in GitUI.");
+        Ok(self.root())
     }
 
     pub fn author_identity(&self) -> Result<String> {
@@ -91,6 +117,7 @@ impl Repository {
     }
 
     pub fn commit_with_mode(&self, mode: CommitMode, message: &str) -> Result<()> {
+        self.local_root()?;
         let amend = mode.is_amend();
         let empty = message.trim().is_empty();
         ensure!(amend || !empty, "Enter a commit message.");
@@ -115,7 +142,7 @@ impl Repository {
     }
 
     fn head_id(&self) -> Result<Option<String>> {
-        let output = command(self.root(), ["rev-parse", "--verify", "--quiet", "HEAD"])?;
+        let output = self.output(["rev-parse", "--verify", "--quiet", "HEAD"])?;
         if output.status.code() == Some(1) {
             return Ok(None);
         }
@@ -123,7 +150,14 @@ impl Repository {
     }
 
     fn run(&self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Result<Vec<u8>> {
-        finish(command(self.root(), args)?, false)
+        finish(self.output(args)?, false)
+    }
+
+    fn output(&self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Result<Output> {
+        match &self.ssh {
+            Some(ssh) => ssh.git(&self.root, args),
+            None => command(&self.root, args),
+        }
     }
 }
 
@@ -151,12 +185,11 @@ fn command(directory: &Path, args: impl IntoIterator<Item = impl AsRef<OsStr>>) 
     git_command(directory).args(args).output().context("Could not run Git")
 }
 
+const GIT_OPTIONS: [&str; 2] = ["--no-pager", "--literal-pathspecs"];
+
 fn git_command(directory: &Path) -> Command {
     let mut command = Command::new("git");
-    command
-        .current_dir(directory)
-        .args(["--no-pager", "--literal-pathspecs"])
-        .env("GIT_TERMINAL_PROMPT", "0");
+    command.current_dir(directory).args(GIT_OPTIONS).env("GIT_TERMINAL_PROMPT", "0");
     command
 }
 

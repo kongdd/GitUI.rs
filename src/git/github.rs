@@ -92,6 +92,7 @@ impl GitHub {
     }
 
     pub fn publish(&self, repo: &Repository, name: &str, visibility: Visibility) -> Result<String> {
+        repo.local_root()?;
         ensure!(valid_name(name), "Invalid GitHub repository name.");
         ensure!(
             repo.github_target()? == GitHubTarget::Publish,

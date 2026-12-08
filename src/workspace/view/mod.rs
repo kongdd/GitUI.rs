@@ -75,9 +75,12 @@ impl Render for Workspace {
                 this.close_tab(this.active, window, cx);
             }))
             .when_some(self.tree(), |root, tree| root.child(self.toolbar(tree, window, cx)))
-            .when_some(self.error.as_ref(), |root, error| {
-                root.child(div().p_2().bg(rgb(0xfae6e8)).child(error.clone()))
-            })
+            .children(
+                self.error
+                    .iter()
+                    .chain(self.tab().and_then(|tab| tab.refresh_error.as_ref()))
+                    .map(|error| div().p_2().bg(rgb(0xfae6e8)).child(error.clone())),
+            )
             .child(match self.tree() {
                 Some(tree) => div()
                     .flex()
@@ -123,7 +126,7 @@ impl Workspace {
                 None => column()
                     .flex_1()
                     .min_h_0()
-                    .when(tree.page == Page::Working, |detail| {
+                    .when(tree.page == Page::Working && tree.repo.is_local(), |detail| {
                         detail.child(self.composer(tree, cx))
                     })
                     .child(self.summary(compact, window, cx))

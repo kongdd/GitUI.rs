@@ -24,7 +24,7 @@ impl SyncAction {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq)]
 pub struct SyncTargets {
     has_remotes: bool,
     upstream: Option<Upstream>,
@@ -58,6 +58,9 @@ impl SyncTargets {
 
 impl Repository {
     pub fn sync_targets(&self) -> Result<SyncTargets> {
+        if !self.is_local() {
+            return Ok(SyncTargets::default());
+        }
         let remotes = text(&self.run(["remote"])?);
         let has_remotes = !remotes.is_empty();
         let upstream = if has_remotes { self.upstream(&remotes)? } else { None };
@@ -88,6 +91,7 @@ impl Repository {
     }
 
     pub fn sync(&self, action: SyncAction, expected: &SyncTargets) -> Result<()> {
+        self.local_root()?;
         let current = self.sync_targets()?;
         ensure!(
             current.allows(action),

@@ -121,7 +121,7 @@ impl Paths {
             Ok(git_path(bytes.strip_suffix(b"\n").unwrap_or(&bytes)).canonicalize()?)
         };
         Ok(Self {
-            root: repo.root().canonicalize()?,
+            root: repo.local_root()?.canonicalize()?,
             git: resolve("--git-dir")?,
             common: resolve("--git-common-dir")?,
         })
