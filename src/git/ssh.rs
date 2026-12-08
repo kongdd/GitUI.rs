@@ -36,10 +36,10 @@ const CLONE_TIMEOUT: Duration = Duration::from_secs(600);
 const PATH_ESCAPE: &AsciiSet = &CONTROLS.add(b' ').add(b'%').add(b'#').add(b'?');
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Host {
-    user: Option<String>,
-    name: String,
-    port: Option<u16>,
+pub(crate) struct Host {
+    pub(crate) user: Option<String>,
+    pub(crate) name: String,
+    pub(crate) port: Option<u16>,
 }
 
 impl Host {
@@ -190,7 +190,7 @@ impl SshDirectory {
 
 #[derive(Clone)]
 pub(super) struct Connection {
-    host: Host,
+    pub(super) host: Host,
     #[cfg(unix)]
     socket: Arc<tempfile::TempDir>,
     #[cfg(test)]
@@ -273,6 +273,21 @@ impl Connection {
             }
             _ => bail!("Invalid SSH response."),
         }
+    }
+
+    pub(super) fn has_workflows(&self, root: &Path) -> Result<bool> {
+        let script = r#"
+cd -P "$1" || exit
+for file in .github/workflows/* .github/workflows/.[!.]* .github/workflows/..?*; do
+    case "$file" in
+        *.yml|*.yaml)
+            if [ -f "$file" ] && [ ! -L "$file" ]; then printf yes; exit; fi ;;
+    esac
+done
+"#;
+        let output =
+            ssh_output(&mut self.command(&[root.as_os_str().into()], script)?, SSH_TIMEOUT)?;
+        Ok(!finish(output, false)?.is_empty())
     }
 
     pub(super) fn git(

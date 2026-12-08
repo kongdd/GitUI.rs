@@ -24,13 +24,18 @@ static REX: LazyLock<Arc<Image>> =
     LazyLock::new(|| svg_image(include_bytes!("../../../assets/icons/rex.svg")));
 
 impl Workspace {
-    pub(super) fn app_buttons(&self, width: f32, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn app_buttons(
+        &self,
+        width: f32,
+        is_local: bool,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
         if cfg!(windows) {
             return None;
         }
         // Leave room for the fixed controls and the overflow button.
         let limit = ((width - 340.) / 34.) as usize;
-        let (toolbar, menu) = self.settings.repository_apps.for_toolbar(limit);
+        let (toolbar, menu) = self.settings.repository_apps.for_toolbar(limit, is_local);
         (!toolbar.is_empty() || !menu.is_empty()).then(|| {
             row()
                 .gap_1()

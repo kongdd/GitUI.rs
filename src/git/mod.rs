@@ -77,6 +77,14 @@ impl Repository {
         self.ssh.is_none()
     }
 
+    pub(crate) fn ssh_host(&self) -> Option<&ssh::Host> {
+        self.ssh.as_ref().map(|ssh| &ssh.host)
+    }
+
+    pub fn ssh_hostname(&self) -> Option<&str> {
+        self.ssh_host().map(|host| host.name.as_str())
+    }
+
     pub fn ssh_label(&self) -> Option<String> {
         self.ssh.as_ref().map(|ssh| ssh.label(&self.root))
     }

@@ -34,7 +34,11 @@ impl Repository {
     pub fn github_target(&self) -> Result<GitHubTarget> {
         let remotes = text(&self.run(["remote"])?);
         if remotes.is_empty() {
-            return Ok(GitHubTarget::Publish);
+            return Ok(if self.is_local() {
+                GitHubTarget::Publish
+            } else {
+                GitHubTarget::Unavailable
+            });
         }
         let ordered = remotes
             .lines()

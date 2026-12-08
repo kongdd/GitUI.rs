@@ -8,10 +8,19 @@ pub fn history_time<Tz: TimeZone>(at: DateTime<FixedOffset>, now: &DateTime<Tz>)
     local.format(format).to_string()
 }
 
-use crate::git::{Area, Change, RemovalAction};
+use crate::git::{Area, Change, RemovalAction, Repository};
 
 pub fn repo_name(path: &Path) -> Cow<'_, str> {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()
+}
+
+pub fn repo_tab_name(repo: &Repository) -> String {
+    let name = repo_name(repo.root());
+    match repo.ssh_hostname() {
+        Some(host) if host.contains(':') => format!("[{host}]:{name}"),
+        Some(host) => format!("{host}:{name}"),
+        None => name.into_owned(),
+    }
 }
 
 pub fn display_path(path: &Path, home: Option<&Path>) -> String {

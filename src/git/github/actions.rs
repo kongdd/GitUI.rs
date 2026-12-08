@@ -51,7 +51,16 @@ pub struct CiCommit {
 
 impl CiQuery {
     pub fn prepare(repo: &Repository, scope: CiScope, now: i64) -> Result<Option<Self>> {
-        if scope == CiScope::Off || !repo.is_local() || !has_workflows(repo) || !repo.has_head()? {
+        Self::prepare_with_gh(repo, scope, now, gh_path)
+    }
+
+    pub(in crate::git) fn prepare_with_gh(
+        repo: &Repository,
+        scope: CiScope,
+        now: i64,
+        find_gh: impl FnOnce() -> Result<PathBuf>,
+    ) -> Result<Option<Self>> {
+        if scope == CiScope::Off || !has_workflows(repo)? || !repo.has_head()? {
             return Ok(None);
         }
         let Some(target) = ci_target(repo)? else { return Ok(None) };
@@ -59,7 +68,7 @@ impl CiQuery {
         if commits.is_empty() {
             return Ok(None);
         }
-        Ok(Some(Self { gh: gh_path()?, target, commits }))
+        Ok(Some(Self { gh: find_gh()?, target, commits }))
     }
 
     pub fn target(&self) -> &CiTarget {
@@ -99,7 +108,7 @@ impl CiQuery {
 
 fn ci_target(repo: &Repository) -> Result<Option<CiTarget>> {
     let Some(local) = repo.current_branch()? else { return Ok(None) };
-    let targets = repo.sync_targets()?;
+    let targets = repo.remote_targets()?;
     let (url, branch) = match targets.upstream_branch() {
         Some((remote, branch)) => (repo.github_remote(remote, true)?, branch.to_owned()),
         None => match repo.github_target()? {
@@ -110,8 +119,11 @@ fn ci_target(repo: &Repository) -> Result<Option<CiTarget>> {
     Ok(url.map(|url| CiTarget { url, branch }))
 }
 
-fn has_workflows(repo: &Repository) -> bool {
-    repo.root().join(".github/workflows").read_dir().is_ok_and(|entries| {
+fn has_workflows(repo: &Repository) -> Result<bool> {
+    if let Some(ssh) = &repo.ssh {
+        return ssh.has_workflows(repo.root());
+    }
+    Ok(repo.root().join(".github/workflows").read_dir().is_ok_and(|entries| {
         entries.flatten().any(|entry| {
             entry.file_type().is_ok_and(|kind| kind.is_file())
                 && matches!(
@@ -119,7 +131,7 @@ fn has_workflows(repo: &Repository) -> bool {
                     Some("yml" | "yaml")
                 )
         })
-    })
+    }))
 }
 
 fn branch_commits(repo: &Repository, scope: CiScope, now: i64) -> Result<Vec<CiCommit>> {

@@ -138,7 +138,7 @@ async fn reload(
                 let changes = &catalog.status.changes;
                 let selection_changed = changes != &before.status.changes
                     || changes.iter().any(|change| refresh.affects(change));
-                let refresh_ci = repo.is_local() && before.ci_branch_changed(&catalog);
+                let refresh_ci = before.ci_branch_changed(&catalog);
                 let refreshed = tab.apply_refresh(catalog, &refresh);
                 if refresh_ci {
                     this.refresh_ci(cx);

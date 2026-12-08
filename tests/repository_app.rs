@@ -53,16 +53,35 @@ fn manages_order_placement_and_removal_without_duplicates() {
     assert_eq!(apps.all()[2], custom);
     assert!(apps.edit(id, AppEdit::Place(AppPlacement::Menu)));
     assert!(apps.actions(id).any(|edit| edit == AppEdit::Place(AppPlacement::Toolbar)));
-    let (toolbar, menu) = apps.for_toolbar(2);
+    let (toolbar, menu) = apps.for_toolbar(2, true);
     assert_eq!(names(&toolbar), ["VS Code", "Zed"]);
     assert_eq!(names(&menu), ["Tools", "Rex Terminal"]);
-    let (toolbar, menu) = apps.for_toolbar(10);
+    let (toolbar, menu) = apps.for_toolbar(10, true);
     assert_eq!(names(&toolbar), ["VS Code", "Zed", "Rex Terminal"]);
     assert_eq!(names(&menu), ["Tools"]);
     assert!(apps.edit(id, AppEdit::Remove));
     assert!(apps.actions(id).next().is_none());
-    assert!(apps.for_toolbar(10).1.is_empty());
+    assert!(apps.for_toolbar(10, true).1.is_empty());
     assert!(!apps.actions("com.microsoft.VSCode").any(|edit| edit == AppEdit::Earlier));
+}
+
+#[test]
+fn ssh_toolbar_and_menu_only_offer_remote_editors() {
+    let mut apps = RepositoryApps::default();
+    apps.edit("dev.zed.Zed", AppEdit::Place(AppPlacement::Menu));
+    apps.add(RepositoryApp {
+        name: "Explorer".into(),
+        placement: AppPlacement::Menu,
+        ..custom_app()
+    })
+    .unwrap();
+
+    let (toolbar, menu) = apps.for_toolbar(10, false);
+    assert_eq!(names(&toolbar), ["VS Code"]);
+    assert_eq!(names(&menu), ["Zed"]);
+    let (toolbar, menu) = apps.for_toolbar(0, false);
+    assert!(toolbar.is_empty());
+    assert_eq!(names(&menu), ["VS Code", "Zed"]);
 }
 
 #[test]
@@ -166,8 +185,13 @@ fn reads_app_metadata_and_icon_from_a_bundle() {
 #[test]
 fn reports_failure_without_opening_a_missing_repository() {
     let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("missing repo");
+    let status = std::process::Command::new("git").args(["init", "-q"]).arg(&root).status();
+    assert!(status.unwrap().success());
+    let repo = gitui_rs::git::Repository::open(&root).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
     for app in RepositoryApps::default().all() {
-        let error = app.open(&dir.path().join("missing repo")).unwrap_err();
+        let error = app.open(&repo).unwrap_err();
         assert!(error.to_string().contains(&app.name), "{error}");
     }
 }

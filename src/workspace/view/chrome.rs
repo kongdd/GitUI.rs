@@ -1,5 +1,5 @@
 use gitui_rs::git::{SyncAction, SyncTargets};
-use gitui_rs::ui::{display_path, repo_name};
+use gitui_rs::ui::{display_path, repo_name, repo_tab_name};
 use gpui::{
     AccessibleAction, Anchor, Context, Div, ElementId, Entity, FontWeight, MouseButton, Role,
     ScrollHandle, SharedString, Stateful, StyleRefinement, Svg, WeakEntity, Window, div,
@@ -137,7 +137,7 @@ impl Workspace {
         let id = tab.message.entity_id();
         let reorderable = !self.busy && self.tabs.len() > 1;
         let root = tree.repo.root();
-        let name = repo_name(root).into_owned();
+        let name = repo_tab_name(&tree.repo);
         let path = tree.repo.ssh_label().unwrap_or_else(|| root.display().to_string());
         let active = self.active == index;
         let drag = self.tab_drag.clone();
@@ -236,16 +236,12 @@ impl Workspace {
                             })),
                     )
                     .child(self.diff_mode_button(cx))
-                    .when(tree.repo.is_local(), |bar| {
-                        bar.child(
-                            icon_button("github", "GitHub", GITHUB, !self.busy)
-                                .bg(rgb(CONTROL))
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.github(window, cx)),
-                                ),
-                        )
-                        .children(self.app_buttons(controls_width, cx))
-                    }),
+                    .child(
+                        icon_button("github", "GitHub", GITHUB, !self.busy)
+                            .bg(rgb(CONTROL))
+                            .on_click(cx.listener(|this, _, window, cx| this.github(window, cx))),
+                    )
+                    .children(self.app_buttons(controls_width, tree.repo.is_local(), cx)),
             )
             .child(branch_field(tree))
             .child(

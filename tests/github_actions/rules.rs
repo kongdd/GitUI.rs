@@ -90,9 +90,9 @@ fn requires_a_workflow_file_not_just_a_github_directory() {
     fs::create_dir_all(&workflows).unwrap();
     fs::write(workflows.join("README.md"), "").unwrap();
     fs::create_dir(workflows.join("not-a-file.yml")).unwrap();
-    assert!(!has_workflows(&repo));
+    assert!(!has_workflows(&repo).unwrap());
     fs::write(workflows.join("ci.yaml"), "").unwrap();
-    assert!(has_workflows(&repo));
+    assert!(has_workflows(&repo).unwrap());
 }
 
 fn run(workflow: u64, number: u64, attempt: u64, status: &str, conclusion: Option<&str>) -> Value {

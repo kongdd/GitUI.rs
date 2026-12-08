@@ -1,6 +1,6 @@
 use anyhow::{Result, ensure};
 
-use super::{Repository, command, finish, text};
+use super::{Repository, finish, text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SyncAction {
@@ -61,6 +61,10 @@ impl Repository {
         if !self.is_local() {
             return Ok(SyncTargets::default());
         }
+        self.remote_targets()
+    }
+
+    pub(super) fn remote_targets(&self) -> Result<SyncTargets> {
         let remotes = text(&self.run(["remote"])?);
         let has_remotes = !remotes.is_empty();
         let upstream = if has_remotes { self.upstream(&remotes)? } else { None };
@@ -68,7 +72,7 @@ impl Repository {
     }
 
     fn upstream(&self, remotes: &str) -> Result<Option<Upstream>> {
-        let output = command(self.root(), ["symbolic-ref", "--quiet", "HEAD"])?;
+        let output = self.output(["symbolic-ref", "--quiet", "HEAD"])?;
         if output.status.code() == Some(1) {
             return Ok(None);
         }

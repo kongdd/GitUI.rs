@@ -60,6 +60,49 @@ fn parses_directory_addresses_and_clone_sources_separately() {
     }
 }
 
+#[test]
+fn repository_tabs_distinguish_ssh_hosts_from_local_repositories() {
+    use crate::ui::repo_tab_name;
+
+    let mut repo = Repository { root: PathBuf::from("/projects/hello"), ssh: None };
+    assert_eq!(repo_tab_name(&repo), "hello");
+    for (address, name) in [
+        ("ssh://dev@amd:2222/projects/hello", "amd:hello"),
+        ("ssh://lab/projects/hello", "lab:hello"),
+        ("ssh://[::1]/projects/hello", "[::1]:hello"),
+    ] {
+        let location: SshLocation = address.parse().unwrap();
+        repo.ssh = Some(Connection::new(location.host).unwrap());
+        assert_eq!(repo_tab_name(&repo), name);
+    }
+}
+
+#[test]
+fn ssh_editor_commands_open_remote_urls_not_local_paths() {
+    use crate::repository_app::RepositoryApps;
+
+    let location: SshLocation = "ssh://dev@[::1]:2222/srv/hello%20%23%25".parse().unwrap();
+    let repo =
+        Repository { root: location.path, ssh: Some(Connection::new(location.host).unwrap()) };
+    let apps = RepositoryApps::default();
+    let [code, zed, terminal] = apps.all() else { panic!("expected built-in apps") };
+
+    let details = serde_json::json!({ "hostName": "::1", "user": "dev", "port": 2222 });
+    let authority: String = details.to_string().bytes().map(|byte| format!("{byte:02x}")).collect();
+    let vscode_url = format!("vscode://vscode-remote/ssh-remote+{authority}/srv/hello%20%23%25/");
+    for (app, url) in
+        [(code, vscode_url.as_str()), (zed, "zed://ssh/dev@[::1]:2222/srv/hello%20%23%25")]
+    {
+        let command = app.repository_command(&repo).unwrap();
+        assert_eq!(command.get_program(), "/usr/bin/open");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["-b", app.bundle_id.as_str(), "-u", url].map(OsStr::new)
+        );
+    }
+    assert!(terminal.repository_command(&repo).is_err());
+}
+
 #[cfg(unix)]
 fn git(path: &Path, args: &[&str]) {
     let output = Command::new("git").current_dir(path).args(args).output().unwrap();
@@ -98,6 +141,93 @@ fn browses_and_reads_a_worktree_through_the_ssh_command_boundary() {
     );
     check_worktree(&ssh, &home);
     assert_eq!(fs::read_to_string(home.join("invocations")).unwrap(), "batch\nbatch\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn opens_existing_github_remotes_but_does_not_offer_to_publish_ssh_worktrees() {
+    use crate::git::github::GitHubTarget;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    git(&root, &["init"]);
+    let ssh = mock_ssh(&root, "");
+    let SshVisit::Repository(repo) = ssh.visit(&root).unwrap() else {
+        panic!("expected a worktree")
+    };
+    assert_eq!(repo.github_target().unwrap(), GitHubTarget::Unavailable);
+    git(&root, &["remote", "add", "origin", "git@github.com:owner/app.git"]);
+    assert_eq!(
+        repo.github_target().unwrap(),
+        GitHubTarget::Open("https://github.com/owner/app".into())
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn reads_actions_for_the_ssh_worktrees_tracked_branch_using_local_gh() {
+    use crate::{
+        git::github::actions::{CiQuery, CiStatus, CiSummary},
+        settings::CiScope,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    git(&root, &["init", "-b", "main"]);
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "-m",
+            "initial",
+        ],
+    );
+    git(&root, &["remote", "add", "origin", "git@github.com:upstream/app.git"]);
+    git(&root, &["remote", "set-url", "--push", "origin", "git@github.com:fork/app.git"]);
+    git(&root, &["config", "branch.main.remote", "origin"]);
+    git(&root, &["config", "branch.main.merge", "refs/heads/release"]);
+    let ssh = mock_ssh(&root, "");
+    let SshVisit::Repository(repo) = ssh.visit(&root).unwrap() else {
+        panic!("expected a worktree")
+    };
+    assert!(!repo.sync_targets().unwrap().allows(SyncAction::Fetch));
+    let without_workflows = CiQuery::prepare_with_gh(&repo, CiScope::Commits5, 0, || {
+        panic!("should not need gh without a workflow")
+    });
+    assert!(without_workflows.unwrap().is_none());
+
+    let workflows = root.join(".github/workflows");
+    fs::create_dir_all(&workflows).unwrap();
+    fs::write(workflows.join("ci.yml"), "").unwrap();
+    let gh = root.join("local-gh");
+    fs::write(
+        &gh,
+        r#"#!/bin/sh
+set -eu
+[ "$6" = repos/fork/app/actions/runs ]
+[ "${10}" = branch=release ]
+printf '%s' '[{"workflow_runs":[{"workflow_id":1,"event":"push","run_number":1,"run_attempt":1,"status":"completed","conclusion":"success"}]}]'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    let query = CiQuery::prepare_with_gh(&repo, CiScope::Commits5, 0, || Ok(gh)).unwrap().unwrap();
+    let head = repo.head_id().unwrap().unwrap();
+    assert_eq!(query.commits()[0].id, head);
+    assert_eq!(
+        query.checks_url(&head),
+        format!("https://github.com/fork/app/commit/{head}/checks")
+    );
+    assert_eq!(
+        query.summary(&head).unwrap(),
+        Some(CiSummary { status: CiStatus::Passed, pending: false, passed: 1, total: 1 }),
+    );
 }
 
 #[test]

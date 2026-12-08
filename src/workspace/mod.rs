@@ -416,11 +416,8 @@ impl Workspace {
 
     fn open_in_app(&mut self, app: RepositoryApp, window: &Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree() else { return };
-        if !tree.repo.is_local() {
-            return;
-        }
-        let root = tree.repo.root().to_owned();
-        self.run(window, cx, move || app.open(&root), |_, (), _, _| {});
+        let repo = tree.repo.clone();
+        self.run(window, cx, move || app.open(&repo), |_, (), _, _| {});
     }
 
     fn toggle_diff_layout(&mut self, cx: &mut Context<Self>) {

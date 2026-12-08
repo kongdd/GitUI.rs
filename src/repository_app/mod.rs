@@ -6,8 +6,13 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::git::Repository;
+
 #[cfg(target_os = "macos")]
 pub mod macos;
+mod ssh;
+
+use ssh::SshEditor;
 
 pub const VSCODE_BUNDLE_ID: &str = "com.microsoft.VSCode";
 pub const ZED_BUNDLE_ID: &str = "dev.zed.Zed";
@@ -33,19 +38,43 @@ pub struct RepositoryApp {
 
 impl RepositoryApp {
     pub fn open_command(&self, root: &Path) -> Command {
+        let mut command = self.launch_command();
+        command.arg("--").arg(root);
+        command
+    }
+
+    pub(crate) fn repository_command(&self, repo: &Repository) -> Result<Command> {
+        let Some(host) = repo.ssh_host() else { return Ok(self.open_command(repo.root())) };
+        let editor = self
+            .ssh_editor()
+            .with_context(|| format!("{} does not support SSH worktrees", self.name))?;
+        let url = editor.url(host, repo.root())?;
+        let mut command = self.launch_command();
+        command.args(["-u", &url]);
+        Ok(command)
+    }
+
+    fn launch_command(&self) -> Command {
         let mut command = Command::new("/usr/bin/open");
         if let Some(path) = self.preferred_path() {
             command.arg("-a").arg(path);
         } else {
             command.args(["-b", &self.bundle_id]);
         }
-        command.arg("--").arg(root);
         command
     }
 
-    pub fn open(&self, root: &Path) -> Result<()> {
+    fn ssh_editor(&self) -> Option<SshEditor> {
+        match self.bundle_id.as_str() {
+            VSCODE_BUNDLE_ID => Some(SshEditor::VsCode),
+            ZED_BUNDLE_ID => Some(SshEditor::Zed),
+            _ => None,
+        }
+    }
+
+    pub fn open(&self, repo: &Repository) -> Result<()> {
         let output = self
-            .open_command(root)
+            .repository_command(repo)?
             .output()
             .with_context(|| format!("Could not launch {}", self.name))?;
         ensure!(
@@ -147,9 +176,13 @@ impl RepositoryApps {
         self.move_app(from, to)
     }
 
-    pub fn for_toolbar(&self, limit: usize) -> (Vec<&RepositoryApp>, Vec<&RepositoryApp>) {
+    pub fn for_toolbar(
+        &self,
+        limit: usize,
+        is_local: bool,
+    ) -> (Vec<&RepositoryApp>, Vec<&RepositoryApp>) {
         let (mut toolbar, mut menu) = (Vec::new(), Vec::new());
-        for app in &self.0 {
+        for app in self.0.iter().filter(|app| is_local || app.ssh_editor().is_some()) {
             if app.placement == AppPlacement::Toolbar && toolbar.len() < limit {
                 toolbar.push(app);
             } else {
