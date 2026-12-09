@@ -332,7 +332,9 @@ impl Workspace {
             return;
         };
         let filter = tree.catalog.filter.clone();
-        self.run(
+        let tab = self.tab().unwrap().message.entity_id();
+        self.run_command(
+            "Refresh history",
             window,
             cx,
             move || {
@@ -341,13 +343,21 @@ impl Workspace {
                     Worktree::load(repo, filter).context("Refresh failed; use ⌘R to reload.")?;
                 Ok((tree, error))
             },
-            |this, (tree, error), _, cx| {
+            move |this, (tree, error), window, cx| {
                 let refresh_ci = this.ci_branch_changed(&tree.catalog);
                 this.replace_tree(tree);
                 if refresh_ci {
                     this.refresh_ci(cx);
                 }
-                this.error = error.map(|error| format!("{error:#}"));
+                if let Some(error) = error {
+                    this.command_failed(
+                        tab,
+                        super::Command::Other("Edit history"),
+                        error,
+                        window,
+                        cx,
+                    );
+                }
             },
         );
     }
@@ -380,7 +390,9 @@ impl Workspace {
             return;
         }
         if filter.search != catalog.filter.search {
-            self.replace(window, cx, false, false, move || Worktree::load(repo, filter));
+            self.replace(window, cx, "Filter history", false, false, move || {
+                Worktree::load(repo, filter)
+            });
             return;
         }
         self.run(

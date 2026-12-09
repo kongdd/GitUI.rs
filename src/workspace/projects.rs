@@ -282,6 +282,9 @@ impl Workspace {
 
     fn open_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get_mut(index) else { return };
+        if self.active != index {
+            self.error = None;
+        }
         if let Project::Pending { page, .. } = &mut tab.project {
             if matches!(page, PendingPage::Ready(_)) {
                 let PendingPage::Ready(tree) = std::mem::take(page) else { unreachable!() };
@@ -344,6 +347,7 @@ impl Workspace {
 
     fn activate_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.removal.cancel();
+        self.error_panel = None;
         self.active = index;
         self.watch_active(cx);
         self.refresh_ci(cx);
@@ -390,6 +394,9 @@ impl Workspace {
 
     fn remove_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.remove(index);
+        if self.active == index {
+            self.error = None;
+        }
         let active = tab_after_close(self.active, index, self.tabs.len());
         self.activate_tab(active, window, cx);
         self.save_session(cx);
@@ -571,6 +578,7 @@ impl Tab {
             ai_job: None,
             ai_error: None,
             refresh_error: None,
+            failures: Default::default(),
             open_groups: HashSet::from(["Branches", "Remotes", "Tags"]),
             closed_remotes: HashSet::new(),
             split_diff: false,

@@ -103,7 +103,9 @@ impl Workspace {
         let value = value.to_owned();
         let work = move || target.repo.act_on_tag(action, &target.tag, &value);
         if let Some(status) = status {
-            self.run(window, cx, work, move |this, (), _, _| this.sync_status = Some(status));
+            self.run_command("git push", window, cx, work, move |this, (), _, _| {
+                this.sync_status = Some(status)
+            });
         } else {
             self.run_history(repo, window, cx, work);
         }

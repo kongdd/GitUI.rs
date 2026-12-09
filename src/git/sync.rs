@@ -109,8 +109,7 @@ impl Repository {
             "This branch has no remote upstream, or no remotes are configured."
         );
         if action == SyncAction::Fetch {
-            self.run(["fetch", "--all", "--no-recurse-submodules"])?;
-            return Ok(());
+            return self.sync_command(["fetch", "--all", "--no-recurse-submodules"]);
         }
         ensure!(
             current.upstream == expected.upstream,
@@ -118,20 +117,17 @@ impl Repository {
         );
         let target = current.upstream.expect("sync requires an upstream");
         match action {
-            SyncAction::Pull => {
-                self.run([
-                    "pull",
-                    "--ff-only",
-                    "--no-rebase",
-                    "--no-squash",
-                    "--no-autostash",
-                    "--no-recurse-submodules",
-                    "--",
-                    &target.remote,
-                    &target.branch,
-                ])?;
-                Ok(())
-            }
+            SyncAction::Pull => self.sync_command([
+                "pull",
+                "--ff-only",
+                "--no-rebase",
+                "--no-squash",
+                "--no-autostash",
+                "--no-recurse-submodules",
+                "--",
+                &target.remote,
+                &target.branch,
+            ]),
             SyncAction::Fetch => unreachable!(),
             action => self.push(&target, action),
         }
@@ -157,7 +153,18 @@ impl Repository {
 
     pub(super) fn push_ref(&self, remote: &str, refspec: &str, flag: Option<&str>) -> Result<()> {
         let options = ["push", "--no-mirror", "--no-follow-tags", "--recurse-submodules=no"];
-        self.run(options.into_iter().chain(flag).chain(["--", remote, refspec]))?;
-        Ok(())
+        self.sync_command(options.into_iter().chain(flag).chain(["--", remote, refspec]))
+    }
+
+    fn sync_command<'a>(&self, args: impl IntoIterator<Item = &'a str>) -> Result<()> {
+        let output = self.output(args)?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let (stderr, stdout) = (text(&output.stderr), text(&output.stdout));
+        let detail = [stderr.trim_end(), stdout.trim_end()];
+        let detail = detail.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+        ensure!(!detail.is_empty(), "Git exited with {}", output.status);
+        anyhow::bail!("{detail}")
     }
 }

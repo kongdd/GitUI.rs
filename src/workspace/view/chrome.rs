@@ -16,10 +16,11 @@ use super::{
     CHIP_FONT_SIZE, MUTED, PANE_HEADER_HEIGHT, PAPER, Workspace, Worktree, band, column,
     push_menu::PushMenu, row,
 };
-use crate::workspace::{ProjectTab, Update};
+use crate::workspace::{ErrorPanel, ProjectTab, Update};
 
 const TAB_STRIP: u32 = 0xa8b1b9;
 const TAB_HEIGHT: f32 = 32.;
+pub(super) const TOOLBAR_HEIGHT: f32 = 39.;
 const TOOLBAR: u32 = 0xc4cad0;
 pub(super) const CONTROL: u32 = 0xdce1e5;
 const CHROME_RULE: u32 = 0xb1bac1;
@@ -233,7 +234,7 @@ impl Workspace {
     pub(super) fn toolbar(&self, tree: &Worktree, window: &Window, cx: &Context<Self>) -> Div {
         let width = f32::from(window.viewport_size().width);
         let controls_width = width - (width * BRANCH_WIDTH_RATIO).min(BRANCH_MAX_WIDTH);
-        band(39., TOOLBAR)
+        band(TOOLBAR_HEIGHT, TOOLBAR)
             .px_1()
             .border_b_0()
             .child(
@@ -262,7 +263,7 @@ impl Workspace {
                     )
                     .children(self.app_buttons(controls_width, tree.repo.is_local(), cx)),
             )
-            .child(branch_field(tree))
+            .child(self.branch_field(tree, cx))
             .child(
                 row()
                     .flex_1()
@@ -407,27 +408,70 @@ impl Workspace {
     }
 }
 
-fn branch_field(tree: &Worktree) -> Div {
-    let status = &tree.catalog.status;
-    row()
-        .h(px(26.))
-        .w(relative(BRANCH_WIDTH_RATIO))
-        .max_w(px(BRANCH_MAX_WIDTH))
-        .px_2()
-        .gap_2()
-        .rounded(px(2.))
-        .bg(rgb(CONTROL))
-        .child(icon(BRANCH, 14., MUTED))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_center()
-                .text_ellipsis()
-                .text_size(px(13.))
-                .child(status.branch.clone()),
-        )
-        .child(change_indicator(status.has_changes()).mr_1())
+impl Workspace {
+    fn branch_field(&self, tree: &Worktree, cx: &Context<Self>) -> Div {
+        let status = &tree.catalog.status;
+        let failures = &self.tab().unwrap().failures;
+        let live = failures.front().filter(|_| self.error_panel == Some(ErrorPanel::Live));
+        row()
+            .h(px(26.))
+            .w(relative(BRANCH_WIDTH_RATIO))
+            .max_w(px(BRANCH_MAX_WIDTH))
+            .px_2()
+            .gap_2()
+            .rounded(px(2.))
+            .bg(rgb(CONTROL))
+            .when(failures.is_empty(), |field| field.child(icon(BRANCH, 14., MUTED)))
+            .when(!failures.is_empty(), |field| {
+                field.child(
+                    compact_button("command-errors", "Command error history", true)
+                        .ghost()
+                        .w(px(24.))
+                        .h(px(22.))
+                        .child(
+                            row()
+                                .gap(px(2.))
+                                .px(px(3.))
+                                .border_1()
+                                .border_color(rgb(MUTED))
+                                .rounded(px(2.))
+                                .text_xs()
+                                .child("›")
+                                .child(div().text_color(rgb(0xb4232d)).child("!")),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let open = !matches!(this.error_panel, Some(ErrorPanel::History(_)));
+                            this.show_error_panel(
+                                open.then_some(ErrorPanel::History(0)),
+                                window,
+                                cx,
+                            );
+                        })),
+                )
+            })
+            .child(
+                row()
+                    .flex_1()
+                    .min_w_0()
+                    .justify_center()
+                    .gap_1()
+                    .text_size(px(13.))
+                    .when(live.is_some(), |row| {
+                        row.child(
+                            div()
+                                .rounded(px(3.))
+                                .px_1()
+                                .bg(rgb(0xe78a16))
+                                .text_color(rgb(0xffffff))
+                                .child("failed:"),
+                        )
+                    })
+                    .child(div().min_w_0().text_ellipsis().child(
+                        live.map_or_else(|| status.branch.clone(), |f| f.command.label().into()),
+                    )),
+            )
+            .child(change_indicator(status.has_changes()).mr_1())
+    }
 }
 
 fn change_indicator(dirty: bool) -> Div {

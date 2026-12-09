@@ -336,7 +336,7 @@ fn a_failed_index_write_restores_the_original_hunk() {
 
     inspect(&window, |this, _| {
         assert!(this.pending_stage.is_none());
-        assert!(this.error.as_deref().unwrap().contains("index.lock"));
+        assert!(this.tab().unwrap().failures[0].output.contains("index.lock"));
         let tab = this.tab().unwrap();
         assert_eq!(tab.tree.catalog.status.changes[0].area, Area::Working);
         assert!(first_hunk(tab).patch.contains("+not staged"));

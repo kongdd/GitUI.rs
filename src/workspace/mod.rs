@@ -1,5 +1,6 @@
 mod ai;
 mod ci;
+mod errors;
 mod github;
 mod history;
 mod open_dialog;
@@ -19,7 +20,7 @@ mod tests;
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::Arc,
 };
@@ -41,6 +42,7 @@ use gpui::{
 };
 use gpui_component::input::TextareaState;
 
+use errors::{Command, ErrorPanel, Failure};
 use gitui_rs::git::history::HistoryOperation;
 use history::CommitSelection;
 use preview::{CachedPreview, FilePreview};
@@ -63,6 +65,8 @@ pub struct Workspace {
     render_count: usize,
     pending_paths: Vec<PathBuf>,
     focus: FocusHandle,
+    error_focus: FocusHandle,
+    error_panel: Option<ErrorPanel>,
     removal: RemovalConfirmation,
     busy: bool,
     index_edit_files: Option<usize>,
@@ -93,6 +97,7 @@ struct Tab {
     ai_job: Option<Task<()>>,
     ai_error: Option<String>,
     refresh_error: Option<String>,
+    failures: VecDeque<Failure>,
     open_groups: HashSet<&'static str>,
     closed_remotes: HashSet<String>,
     split_diff: bool,
@@ -420,6 +425,8 @@ impl Workspace {
             render_count: 0,
             pending_paths: Vec::new(),
             focus,
+            error_focus: cx.focus_handle(),
+            error_panel: None,
             removal: RemovalConfirmation::default(),
             busy: false,
             index_edit_files: None,
@@ -617,7 +624,16 @@ impl Workspace {
         let filter = tree.catalog.filter.clone();
         let clear_message = matches!(action, Update::Commit(..));
         let force_ci = matches!(action, Update::Refresh);
-        self.replace(window, cx, clear_message, force_ci, move || {
+        let command = match &action {
+            Update::Refresh => "Refresh repository",
+            Update::Remove(RemovalAction::Discard, _) => "Discard changes",
+            Update::Remove(RemovalAction::Delete, _) => "Delete untracked files",
+            Update::Commit(CommitMode::Normal, _) => "git commit",
+            Update::Commit(CommitMode::Amend, _) => "git commit --amend",
+            Update::Commit(CommitMode::NoVerify, _) => "git commit --no-verify",
+            Update::Commit(CommitMode::AmendNoVerify, _) => "git commit --amend --no-verify",
+        };
+        self.replace(window, cx, command, clear_message, force_ci, move || {
             match action {
                 Update::Refresh => {}
                 Update::Remove(action, files) => match action {
@@ -717,20 +733,26 @@ impl Workspace {
         let status = match action {
             SyncAction::Fetch => "Fetch complete",
             SyncAction::Pull => "Pull complete",
-            _ => return self.run_push(action, repo, catalog, cx),
+            _ => return self.run_push(action, repo, catalog, window, cx),
         };
-        self.run(
+        let tab = self.tab().unwrap().message.entity_id();
+        let command = Command::Sync(action, catalog.sync.clone());
+        self.run_result(
             window,
             cx,
             move || {
                 repo.sync(action, &catalog.sync)?;
-                Worktree::load(repo, catalog.filter.clone())
-                    .context("Sync completed; use ⌘R to reload.")
+                Ok(Worktree::load(repo, catalog.filter.clone())
+                    .context("Sync completed; use ⌘R to reload."))
             },
-            move |this, tree, _, cx| {
-                this.replace_tree(tree);
-                this.refresh_ci(cx);
-                this.sync_status = Some(status);
+            move |this, result, window, cx| match result {
+                Ok(Ok(tree)) => {
+                    this.replace_tree(tree);
+                    this.refresh_ci(cx);
+                    this.sync_status = Some(status);
+                }
+                Ok(Err(error)) => this.error = Some(format!("{error:#}")),
+                Err(error) => this.command_failed(tab, command, error, window, cx),
             },
         );
     }
@@ -740,11 +762,13 @@ impl Workspace {
         action: SyncAction,
         repo: Repository,
         catalog: Arc<Catalog>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
         let tab = self.tab().unwrap().message.entity_id();
         let root = repo.root().to_owned();
         self.pushes.insert(root.clone());
+        self.error_panel = None;
         self.error = None;
         self.sync_status = None;
         cx.notify();
@@ -752,14 +776,15 @@ impl Workspace {
         // Ref changes are picked up by the watcher without replacing the current page.
         let targets = catalog.sync.clone();
         let push = cx.background_executor().spawn(async move { repo.sync(action, &targets) });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = push.await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.pushes.remove(&root);
                 match result {
                     Ok(()) => this.push_complete(tab, &catalog, cx),
                     Err(error) => {
-                        this.error = Some(format!("Push failed in {}: {error:#}", root.display()));
+                        let command = Command::Sync(action, catalog.sync.clone());
+                        this.command_failed(tab, command, error, window, cx);
                     }
                 }
                 cx.notify();
@@ -778,11 +803,12 @@ impl Workspace {
         &mut self,
         window: &Window,
         cx: &mut Context<Self>,
+        command: &'static str,
         clear_message: bool,
         force_ci: bool,
         work: impl FnOnce() -> Result<Worktree> + Send + 'static,
     ) {
-        self.run(window, cx, work, move |this, tree, window, cx| {
+        self.run_command(command, window, cx, work, move |this, tree, window, cx| {
             let refresh_ci = force_ci || this.ci_branch_changed(&tree.catalog);
             let tab = this.replace_tree(tree);
             tab.refresh_error = None;
@@ -819,6 +845,21 @@ impl Workspace {
         .detach();
     }
 
+    fn run_command<T: Send + 'static>(
+        &mut self,
+        command: &'static str,
+        window: &Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> Result<T> + Send + 'static,
+        finish: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let tab = self.tab().unwrap().message.entity_id();
+        self.run_result(window, cx, work, move |this, result, window, cx| match result {
+            Ok(value) => finish(this, value, window, cx),
+            Err(error) => this.command_failed(tab, Command::Other(command), error, window, cx),
+        });
+    }
+
     fn run<T: Send + 'static>(
         &mut self,
         window: &Window,
@@ -843,6 +884,7 @@ impl Workspace {
             return;
         }
         self.error = None;
+        self.error_panel = None;
         self.sync_status = None;
         self.begin_busy(cx);
         let task = cx.background_executor().spawn(async move { work() });

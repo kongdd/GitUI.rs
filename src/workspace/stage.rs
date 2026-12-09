@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use gitui_rs::git::{Area, Change, HunkAction, IndexAction, Repository, Status};
-use gpui::{App, Context, ListOffset, PromptLevel, Window};
+use gpui::{Context, ListOffset, PromptLevel, Window};
 
 use super::{FilePreview, HunkTarget, Page, Summary, Tab, Workspace, Worktree};
 
@@ -153,7 +153,7 @@ impl Workspace {
             window,
             cx,
             move || edit.write(&repo),
-            move |this, result, _, cx| this.finish_index_edit(result, &paths, cx),
+            move |this, result, window, cx| this.finish_index_edit(result, &paths, window, cx),
         );
     }
 
@@ -161,7 +161,8 @@ impl Workspace {
         &mut self,
         result: Result<(Status, IndexPreview)>,
         paths: &HashSet<PathBuf>,
-        cx: &mut App,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
         self.index_edit_files = None;
         let pending = self.pending_stage.take();
@@ -183,7 +184,10 @@ impl Workspace {
                     summary.carry_scroll_to(&tab.summary, &rows);
                 }
             }
-            Err(error) => self.error = Some(format!("{error:#}")),
+            Err(error) => {
+                let id = tab.message.entity_id();
+                self.command_failed(id, super::Command::Other("Update index"), error, window, cx);
+            }
         }
     }
 }

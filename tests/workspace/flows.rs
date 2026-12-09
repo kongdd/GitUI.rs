@@ -800,7 +800,7 @@ fn push_keeps_commit_navigation_and_tab_switching_available() {
 }
 
 #[test]
-fn push_failure_allows_retry() {
+fn push_failure_focuses_the_message_and_escape_keeps_its_history() {
     let dir = tempdir().unwrap();
     let (repo, remote) = push_fixture(dir.path());
     fs::remove_dir_all(remote).unwrap();
@@ -810,7 +810,45 @@ fn push_failure_allows_retry() {
     app.run_until_parked();
     inspect(&window, |this, _| {
         assert!(this.sync_available());
-        assert!(this.error.as_deref().unwrap().contains("Push failed"));
+        assert!(this.error_panel == Some(super::ErrorPanel::Live));
+        let failure = &this.tab().unwrap().failures[0];
+        assert_eq!(failure.command.label(), "git push");
+        assert!(!failure.output.is_empty());
+    });
+    window.draw();
+    update(&mut window, |this, window, _| assert!(this.error_focus.is_focused(window)));
+    window.simulate_keystroke("escape");
+    assert!(inspect(&window, |this, _| this.error_panel.is_none()));
+    let field = fills(&mut window, rgb(0xdce1e5).into())
+        .into_iter()
+        .find(|bounds| bounds.size.height == px(26.) && bounds.size.width > px(150.))
+        .unwrap();
+    window.simulate_click(point(field.left() + px(20.), field.center().y), MouseButton::Left);
+    assert!(inspect(&window, |this, _| this.error_panel == Some(super::ErrorPanel::History(0))));
+    window.simulate_keystroke("escape");
+    assert!(inspect(&window, |this, _| this.error_panel.is_none()));
+}
+
+#[test]
+fn background_push_error_stays_with_its_tab() {
+    let dir = tempdir().unwrap();
+    let other = repository(&dir.path().join("other"));
+    let (repo, remote) = push_fixture(dir.path());
+    fs::remove_dir_all(remote).unwrap();
+    let (app, mut window) = open_workspace(dir.path(), vec![other, repo]);
+    update(&mut window, |this, window, cx| {
+        this.sync(SyncAction::Push, window, cx);
+        this.switch_tab(0, window, cx);
+    });
+    app.run_until_parked();
+    update(&mut window, |this, window, cx| {
+        assert!(this.tab().unwrap().failures.is_empty());
+        assert!(this.error.is_none() && this.error_panel.is_none());
+        this.switch_tab(1, window, cx);
+        assert_eq!(this.tab().unwrap().failures.len(), 1);
+        this.show_error_panel(Some(super::ErrorPanel::History(0)), window, cx);
+        this.switch_tab(0, window, cx);
+        assert!(this.error_panel.is_none());
     });
 }
 

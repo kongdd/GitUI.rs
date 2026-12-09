@@ -2,6 +2,7 @@ mod apps;
 mod changes;
 mod chrome;
 mod diff;
+mod errors;
 mod files;
 mod history;
 mod history_graph;
@@ -55,7 +56,18 @@ impl Render for Workspace {
         }
         column()
             .size_full()
+            .relative()
             .track_focus(&self.focus)
+            .when(self.error_panel.is_some(), |root| {
+                root.capture_key_down(cx.listener(
+                    |this, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            this.show_error_panel(None, window, cx);
+                            cx.stop_propagation();
+                        }
+                    },
+                ))
+            })
             .key_context("GitUI")
             .on_action(diff::copy_selection)
             .capture_any_mouse_up(cx.listener(Self::finish_resize))
@@ -110,6 +122,7 @@ impl Render for Workspace {
                         )
                     }),
             })
+            .children(self.error_overlay(window, cx))
     }
 }
 
