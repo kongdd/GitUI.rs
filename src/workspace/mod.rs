@@ -84,6 +84,7 @@ struct Tab {
     ci: ci::CiBadges,
     summary: Summary,
     detail_scroll: ScrollHandle,
+    history_scroll: ScrollHandle,
     preview_jobs: HashMap<usize, Task<()>>,
     commit_stats_job: Option<Task<()>>,
     message: Entity<TextareaState>,
@@ -141,9 +142,16 @@ impl Catalog {
         }
     }
 
-    fn load_metadata(repo: &Repository, filter: HistoryFilter) -> Result<Self> {
+    fn load_metadata(repo: &Repository, mut filter: HistoryFilter) -> Result<Self> {
         let status = Arc::new(repo.status()?);
         let locations = repo.locations()?;
+        if filter
+            .through_tag
+            .as_deref()
+            .is_some_and(|tag| RefGroup::find_tag(&locations, tag).is_none())
+        {
+            filter.through_tag = None;
+        }
         let has_remote_branches =
             locations.iter().any(|group| group.title == "Remotes" && !group.refs.is_empty());
         Ok(Self {

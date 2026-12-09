@@ -5,17 +5,20 @@ use gpui::{
     Bounds, PathBuilder, Pixels, Point, Window, canvas, fill, point, prelude::*, px, rgb, size,
 };
 
-const COLORS: [u32; 5] = [0x009df5, 0x8b6cb4, 0x248979, 0xb77835, 0xb85b85];
+const COLORS: [u32; 5] = [0x39a8ff, 0xa478f5, 0xef5ca3, 0xff9800, 0x54c64d];
+const WIDTH_SCALE: f32 = 0.75;
 
 pub(super) fn row(graph: &Arc<HistoryGraph>, index: usize) -> impl IntoElement {
     let graph = graph.clone();
     let span = graph.lanes.saturating_sub(1) as f32;
-    let step = 12_f32.min(90. / span.max(1.));
+    let unscaled_step = 10_f32.min(90. / span.max(1.));
+    let step = unscaled_step * WIDTH_SCALE;
+    let rightmost_lane = graph.rows[index].rightmost_lane() as f32;
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
             let row = &graph.rows[index];
-            let x = |lane| bounds.left() + px(9. + step * lane as f32);
+            let x = |lane| bounds.left() + px(9. * WIDTH_SCALE + step * lane as f32);
             let center = bounds.center().y;
             let node = point(x(row.node), center);
             let working_link = |lane| lane == 0 && graph.head.is_some_and(|head| index <= head + 1);
@@ -35,14 +38,15 @@ pub(super) fn row(graph: &Arc<HistoryGraph>, index: usize) -> impl IntoElement {
                 edge(window, node, point(x(lane), bounds.bottom()), lane, index == 0);
             }
 
-            let width = px(9_f32.min(step * 0.75));
+            let width = px(unscaled_step * 0.9);
             let origin = node - point(width / 2., width / 2.);
             let square = Bounds::new(origin, size(width, width));
             window.paint_quad(fill(square, rgb(color(row.node))).corner_radii(px(2.)));
         },
     )
     .h_full()
-    .w(px(21. + step * span))
+    .ml(px(4.))
+    .w(px(21. * WIDTH_SCALE + step * rightmost_lane))
     .flex_shrink_0()
 }
 
@@ -63,6 +67,6 @@ fn edge(window: &mut Window, from: Point<Pixels>, to: Point<Pixels>, lane: usize
     }
 }
 
-fn color(lane: usize) -> u32 {
+pub(super) fn color(lane: usize) -> u32 {
     COLORS[lane % COLORS.len()]
 }

@@ -72,7 +72,7 @@ impl CiScope {
 impl Settings {
     pub fn history_filter(&self, repo: &Repository) -> HistoryFilter {
         let hidden = self.hidden_branches.get(&repository_key(repo)).cloned().unwrap_or_default();
-        HistoryFilter { hidden, search: None }
+        HistoryFilter { hidden, ..HistoryFilter::default() }
     }
 
     pub fn set_hidden_branches(&mut self, repo: &Repository, hidden: &BTreeSet<String>) {

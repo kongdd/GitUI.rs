@@ -6,8 +6,10 @@ use super::{CommitSummary, RefGroup, Reference, Repository, Status, text};
 
 mod edit;
 pub(super) mod read;
+mod tag;
 
 pub use edit::{EditPlan, HistoryEdit, HistoryOperation, history_edits};
+pub use tag::TagAction;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResetMode {
@@ -134,6 +136,10 @@ impl RefGroup {
         self.title == "Tags"
     }
 
+    pub fn find_tag<'a>(groups: &'a [Self], name: &str) -> Option<&'a Reference> {
+        groups.iter().find(|group| group.is_tags())?.refs.iter().find(|tag| tag.name == name)
+    }
+
     pub fn commit_refs<'a>(
         groups: &'a [Self],
         commit: &'a CommitSummary,
@@ -198,6 +204,7 @@ fn branch_namespace(remote: bool) -> &'static str {
 pub struct HistoryFilter {
     pub hidden: BTreeSet<String>,
     pub search: Option<BranchSearch>,
+    pub through_tag: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -280,7 +287,7 @@ impl Repository {
             let id =
                 tip.map_or_else(|_| search.branch.id.clone(), |id| text(&id).trim_end().to_owned());
             self.log_commits(search.grep_args().iter().map(String::as_str).chain([id.as_str()]))?
-        } else if filter.has_hidden() {
+        } else if filter.has_hidden() || filter.through_tag.is_some() {
             self.visible_history(filter, head.as_deref(), &self.locations()?, &[])?
         } else {
             self.log_commits(["--branches", "--remotes"].into_iter().chain(head.as_deref()))?

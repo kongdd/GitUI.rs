@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use gitui_rs::git::{
-    CommitSummary, Repository,
+    CommitSummary, RefGroup, Repository,
     history::{
         BranchAction, BranchSearch, CommitAction, EditPlan, HistoryBranch, HistoryEdit,
         HistoryFilter, RefScope, ResetMode,
@@ -18,6 +18,9 @@ use gpui_component::{
 };
 
 use super::{Catalog, Page, Workspace, Worktree};
+
+mod tag;
+pub(super) use tag::TagTarget;
 
 #[derive(Default)]
 pub(super) struct CommitSelection {
@@ -115,6 +118,45 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn focus_tag(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(tree) = self.tree() else { return };
+        let Some(tag) = RefGroup::find_tag(&tree.catalog.locations, name) else { return };
+        if let Some(index) = tree.catalog.commits.iter().position(|commit| tag.points_to(commit)) {
+            self.focus_tag_commit(index, window, cx);
+            return;
+        }
+
+        let (repo, catalog, tag) = (tree.repo.clone(), tree.catalog.clone(), tag.clone());
+        let mut filter = catalog.filter.clone();
+        filter.search = None;
+        filter.through_tag = Some(name.to_owned());
+        self.run(
+            window,
+            cx,
+            move || catalog.with_visibility(&repo, filter),
+            move |this, catalog, window, cx| {
+                if let Some(index) = catalog.commits.iter().position(|commit| tag.points_to(commit))
+                {
+                    this.tab_mut().unwrap().apply_visibility(catalog);
+                    this.focus_tag_commit(index, window, cx);
+                } else {
+                    this.error = Some("The tagged commit was not found.".into());
+                }
+            },
+        );
+    }
+
+    fn focus_tag_commit(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.tab().unwrap();
+        let header = 1 + usize::from(tab.tree.catalog.filter.search.is_some());
+        tab.history_scroll.scroll_to_item(index + header);
+        self.select_history(Page::Commit(index), Modifiers::default(), window, cx);
+        self.focus.focus(window, cx);
+    }
+
     pub(super) fn history_request(
         &mut self,
         target: HistoryTarget,
@@ -165,8 +207,9 @@ impl Workspace {
                 (title, button),
                 move || Input::new(&input).aria_label(placeholder),
                 move |cx| state.read(cx).value(),
-                target,
-                request,
+                move |this, value, window, cx| {
+                    this.apply_history(target.clone(), request.clone(), value, window, cx);
+                },
             );
         } else if let Some((title, detail, button)) = request.warning(&target) {
             let answer =
@@ -207,8 +250,9 @@ impl Workspace {
                     ("Edit Commit Message".into(), "Save"),
                     move || Textarea::new(&input).aria_label("Commit message"),
                     move |cx| state.read(cx).value(),
-                    target,
-                    request,
+                    move |this, value, window, cx| {
+                        this.apply_history(target.clone(), request.clone(), value, window, cx);
+                    },
                 );
             },
         );
@@ -228,7 +272,8 @@ impl Workspace {
         if let HistoryRequest::Branch(BranchAction::Search, branch) = request {
             let query = value.to_owned();
             self.history_filter(window, cx, |filter| {
-                filter.search = Some(BranchSearch { branch, query })
+                filter.through_tag = None;
+                filter.search = Some(BranchSearch { branch, query });
             });
             return;
         }
@@ -274,26 +319,6 @@ impl Workspace {
     ) {
         let work = repo.clone();
         self.run_history(repo, window, cx, move || work.finish_history_rebase(abort));
-    }
-
-    pub(super) fn push_tag(
-        &mut self,
-        repo: Repository,
-        name: String,
-        remote: String,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.sync_available() || !self.tree().is_some_and(|tree| tree.repo.same_location(&repo))
-        {
-            return;
-        }
-        self.run(
-            window,
-            cx,
-            move || repo.push_tag(&name, &remote),
-            |this, (), _, _| this.sync_status = Some("Tag pushed"),
-        );
     }
 
     fn run_history(
@@ -468,13 +493,11 @@ fn input_dialog<E: IntoElement>(
     (title, button): (String, &'static str),
     field: impl Fn() -> E + 'static,
     value: impl Fn(&App) -> SharedString + Clone + 'static,
-    target: HistoryTarget,
-    request: HistoryRequest,
+    submit: impl Fn(&mut Workspace, &str, &mut Window, &mut Context<Workspace>) + Clone + 'static,
 ) {
     let workspace = cx.weak_entity();
     window.open_alert_dialog(cx, move |dialog, _, _| {
-        let (workspace, value, target, request) =
-            (workspace.clone(), value.clone(), target.clone(), request.clone());
+        let (workspace, value, submit) = (workspace.clone(), value.clone(), submit.clone());
         dialog.title(title.clone()).confirm().ok_text(button).child(field()).on_ok(
             move |_, window, cx| {
                 let value = value(cx);
@@ -482,9 +505,7 @@ fn input_dialog<E: IntoElement>(
                 if value.is_empty() {
                     return false;
                 }
-                let _ = workspace.update(cx, |this, cx| {
-                    this.apply_history(target.clone(), request.clone(), value, window, cx)
-                });
+                let _ = workspace.update(cx, |this, cx| submit(this, value, window, cx));
                 true
             },
         )

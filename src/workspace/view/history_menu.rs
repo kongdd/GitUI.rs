@@ -1,5 +1,6 @@
-use gitui_rs::git::history::{
-    BranchAction, CommitAction, HistoryBranch, HistoryEdit, ResetMode, history_edits,
+use gitui_rs::git::{
+    Reference,
+    history::{BranchAction, CommitAction, HistoryBranch, HistoryEdit, ResetMode, history_edits},
 };
 use gpui::{Context, FontWeight, SharedString, WeakEntity, Window, div, prelude::*, px};
 use gpui_component::{
@@ -7,8 +8,8 @@ use gpui_component::{
     v_flex,
 };
 
-use super::Workspace;
-use crate::workspace::history::{HistoryRequest, HistoryTarget};
+use super::{Workspace, tag_menu::TagMenu};
+use crate::workspace::history::{HistoryRequest, HistoryTarget, TagTarget};
 
 #[derive(Clone)]
 pub(super) struct HistoryMenu {
@@ -18,6 +19,21 @@ pub(super) struct HistoryMenu {
 }
 
 impl HistoryMenu {
+    pub fn build_with_tags(
+        &self,
+        menu: PopupMenu,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+        can_sync: bool,
+    ) -> PopupMenu {
+        let menu = if self.selected.len() == 1 {
+            self.tag_section(menu, window, cx, can_sync)
+        } else {
+            menu
+        };
+        self.build(menu, window, cx)
+    }
+
     pub fn build(
         &self,
         mut menu: PopupMenu,
@@ -65,6 +81,39 @@ impl HistoryMenu {
             menu = menu.item(self.item("Show All Hidden Branches", HistoryRequest::ShowBranches));
         }
         menu
+    }
+
+    fn tag_section(
+        &self,
+        menu: PopupMenu,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+        can_sync: bool,
+    ) -> PopupMenu {
+        let catalog = &self.target.catalog;
+        let tags: Vec<_> = catalog
+            .commit_refs(self.target.index)
+            .filter_map(|(group, tag)| group.is_tags().then_some(tag))
+            .collect();
+        let tag_menu = |tag: &Reference| {
+            TagMenu::new(
+                self.workspace.clone(),
+                TagTarget { repo: self.target.repo.clone(), tag: tag.clone() },
+                catalog.sync.remotes(),
+                can_sync,
+            )
+        };
+        let menu = match tags.as_slice() {
+            [] => return menu,
+            [tag] => tag_menu(tag).build(menu),
+            _ => tags.into_iter().fold(menu, |menu, tag| {
+                let actions = tag_menu(tag);
+                menu.submenu(format!("Tag {}", tag.name), window, cx, move |menu, _, _| {
+                    actions.build(menu)
+                })
+            }),
+        };
+        menu.separator()
     }
 
     fn shows(&self, action: CommitAction) -> bool {

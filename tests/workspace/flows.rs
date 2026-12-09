@@ -382,6 +382,60 @@ fn location_eyes_toggle_branches_without_collapsing_the_group() {
 }
 
 #[test]
+fn clicking_tags_selects_and_scrolls_to_loaded_or_unloaded_commits() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "base\n", "base");
+    git(&repo, &["tag", "-a", "v2", "-m", "release"]);
+    for _ in 0..60 {
+        git(&repo, &["commit", "--allow-empty", "-qm", "between"]);
+    }
+    commit_file(&repo, "current release\n", "current release");
+    git(&repo, &["tag", "v1"]);
+    for _ in 0..24 {
+        git(&repo, &["commit", "--allow-empty", "-qm", "later"]);
+    }
+
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    app.run_until_parked();
+    let panel = fills(&mut window, rgb(0xe1e2e3).into())
+        .into_iter()
+        .max_by_key(|bounds| bounds.size.height)
+        .unwrap();
+    let tags = point(panel.left() + px(18.), panel.top() + px(37.5 + 3. * 19.));
+    let head = inspect(&window, |this, _| {
+        let tab = this.tab().unwrap();
+        assert!(tab.open_groups.contains("Tags"));
+        assert!(tab.history_scroll.bottom_item() < 25);
+        assert!(!tab.tree.catalog.commits.iter().any(|commit| commit.subject == "base"));
+        tab.tree.catalog.commits[0].id().to_owned()
+    });
+
+    let tag = tags + point(px(0.), px(19.));
+    window.simulate_click(tag, MouseButton::Right);
+    assert_eq!(fills(&mut window, rgb(0xfcfcfd).into()).len(), 1);
+    window.simulate_keystroke("escape");
+
+    for (row, subject, through) in [(2., "current release", None), (1., "base", Some("v2"))] {
+        window.simulate_click(tags + point(px(0.), px(row * 19.)), MouseButton::Left);
+        app.run_until_parked();
+        window.draw();
+        inspect(&window, |this, _| {
+            let tab = this.tab().unwrap();
+            let Page::Commit(index) = tab.tree.page else { panic!("tag was not selected") };
+            let catalog = &tab.tree.catalog;
+            assert_eq!(catalog.commits[index].subject, subject);
+            assert_eq!(catalog.commits[0].id(), head);
+            assert_eq!(catalog.filter.through_tag.as_deref(), through);
+            assert!(tab.commit_selection.contains(index));
+            assert!(tab.history_scroll.bounds_for_item(catalog.commits.len() + 1).is_none());
+            let visible = tab.history_scroll.top_item()..=tab.history_scroll.bottom_item();
+            assert!(visible.contains(&(index + 1)));
+        });
+    }
+}
+
+#[test]
 fn restores_hidden_branches_per_repository() {
     let dir = tempdir().unwrap();
     let first = repository(&dir.path().join("first"));
@@ -505,6 +559,66 @@ fn open_older_commit_menu(window: &mut TestAppWindow<Root>) {
     let [row] = fills(window, rgb(0xc8dff1).into()).try_into().unwrap();
     window.simulate_click(row.center(), MouseButton::Right);
     window.simulate_mouse_move(point(px(0.), px(0.)));
+}
+
+#[test]
+fn tagged_commit_menu_copies_both_the_tag_and_the_commit() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "first\n", "First commit");
+    let commit = git(&repo, &["rev-parse", "HEAD"]);
+    commit_file(&repo, "second\n", "Second commit");
+    let (app, mut window) = open_workspace(dir.path(), vec![repo.clone()]);
+    app.run_until_parked();
+
+    let copied = || app.read_from_clipboard().and_then(|item| item.text()).unwrap();
+    let copy_fourth = "down down down down enter";
+    open_older_commit_menu(&mut window);
+    window.simulate_keystrokes(copy_fourth);
+    app.run_until_parked();
+    assert_eq!(copied(), commit.trim());
+
+    git(&repo, &["tag", "v1", "HEAD^"]);
+    dispatch(&mut window, Refresh);
+    app.run_until_parked();
+    open_older_commit_menu(&mut window);
+    window.simulate_keystrokes(copy_fourth);
+    app.run_until_parked();
+    assert_eq!(copied(), "v1");
+
+    open_older_commit_menu(&mut window);
+    window.simulate_keystrokes("down down down down down down down down enter");
+    app.run_until_parked();
+    assert_eq!(copied(), commit.trim());
+}
+
+#[test]
+fn multiple_tags_get_submenus_but_batch_commit_menus_omit_tags() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "base\n", "Base");
+    commit_file(&repo, "tagged\n", "Tagged");
+    git(&repo, &["tag", "v1"]);
+    git(&repo, &["tag", "v2"]);
+    commit_file(&repo, "head\n", "HEAD");
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    app.run_until_parked();
+
+    open_older_commit_menu(&mut window);
+    window.simulate_keystrokes("down right down down down enter");
+    app.run_until_parked();
+    assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), "v2");
+
+    update(&mut window, |this, window, cx| {
+        this.select_history(Page::Commit(1), Modifiers::default(), window, cx);
+        this.select_history(Page::Commit(0), Modifiers::shift(), window, cx);
+    });
+    window.draw();
+    let row =
+        inspect(&window, |this, _| this.tab().unwrap().history_scroll.bounds_for_item(2).unwrap());
+    window.simulate_click(row.center(), MouseButton::Right);
+    let [surface] = fills(&mut window, rgb(0xfcfcfd).into()).try_into().unwrap();
+    assert!(surface.size.height < px(60.));
 }
 
 #[test]

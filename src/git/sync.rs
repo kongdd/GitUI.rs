@@ -144,13 +144,18 @@ impl Repository {
 
     pub fn push_tag(&self, name: &str, remote: &str) -> Result<()> {
         self.local_root()?;
-        ensure!(self.remotes()?.iter().any(|name| name == remote), "Unknown remote: {remote}");
+        self.require_remote(remote)?;
         let reference = format!("refs/tags/{name}");
         self.run(["check-ref-format", &reference])?;
         self.push_ref(remote, &format!("{reference}:{reference}"), None)
     }
 
-    fn push_ref(&self, remote: &str, refspec: &str, flag: Option<&str>) -> Result<()> {
+    pub(super) fn require_remote(&self, remote: &str) -> Result<()> {
+        ensure!(self.remotes()?.iter().any(|name| name == remote), "Unknown remote: {remote}");
+        Ok(())
+    }
+
+    pub(super) fn push_ref(&self, remote: &str, refspec: &str, flag: Option<&str>) -> Result<()> {
         let options = ["push", "--no-mirror", "--no-follow-tags", "--recurse-submodules=no"];
         self.run(options.into_iter().chain(flag).chain(["--", remote, refspec]))?;
         Ok(())

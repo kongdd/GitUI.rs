@@ -10,6 +10,17 @@ pub struct GraphRow {
     pub outgoing: Vec<usize>,
 }
 
+impl GraphRow {
+    pub fn rightmost_lane(&self) -> usize {
+        self.incoming
+            .iter()
+            .chain(&self.through)
+            .chain(&self.outgoing)
+            .copied()
+            .fold(self.node, usize::max)
+    }
+}
+
 #[derive(PartialEq, Eq)]
 pub struct HistoryGraph {
     pub rows: Vec<GraphRow>,

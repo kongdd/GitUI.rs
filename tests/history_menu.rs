@@ -671,6 +671,7 @@ fn lightweight_and_annotated_tags_take_priority_over_branch_badges() {
     test.git(&["update-ref", "refs/remotes/origin/topic", &base]);
     test.git(&["-c", "tag.gpgSign=false", "tag", "v1", &base]);
     test.git(&["-c", "tag.gpgSign=false", "tag", "-a", "v2", "-m", "Release", &base]);
+    test.git(&["-c", "tag.gpgSign=false", "tag", "v10", &base]);
 
     let groups = test.repo.locations().unwrap();
     assert_eq!(groups.iter().map(RefGroup::is_tags).collect::<Vec<_>>(), [false, false, true]);
@@ -679,7 +680,7 @@ fn lightweight_and_annotated_tags_take_priority_over_branch_badges() {
     let names: Vec<_> = RefGroup::commit_refs(&groups, &commit)
         .map(|(_, reference)| reference.name.as_str())
         .collect();
-    assert_eq!(names, ["v1", "v2", "topic", "origin/topic"]);
+    assert_eq!(names, ["v10", "v2", "v1", "topic", "origin/topic"]);
     let head = test.repo.commit_summary("HEAD").unwrap();
     assert!(RefGroup::commit_refs(&groups, &head).all(|(group, _)| !group.is_tags()));
 }

@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use gitui_rs::git::{
     Area, Change, ChangeSide, ChangeStats, CommitMode, CommitState, HunkAction, IndexAction,
-    LineStats, PendingStats, Repository, SyncAction,
+    LineStats, PendingStats, RefGroup, Repository, SyncAction, history::TagAction,
 };
 use gitui_rs::{history_graph::HistoryGraph, patch::Patch};
 use tempfile::{TempDir, tempdir};
@@ -723,6 +723,10 @@ fn history_graph_joins_branches_only_at_their_common_parent() {
     assert_eq!(row("Side").through, [0]);
     assert_eq!(row("Root").incoming, [0, 1]);
     assert!(row("Root").outgoing.is_empty());
+    assert_eq!(graph.rows[0].rightmost_lane(), 0);
+    for subject in ["Merge", "Main", "Side", "Root"] {
+        assert_eq!(row(subject).rightmost_lane(), 1, "{subject}");
+    }
 }
 
 #[test]
@@ -877,6 +881,67 @@ fn pushes_only_the_selected_tag_to_the_selected_remote_without_an_upstream() {
     git(path, &["-c", "tag.gpgSign=false", "tag", "-f", "v1"]);
     assert!(repo.push_tag("v1", "backup").is_err());
     assert_eq!(git(backup.path(), &tag), pushed);
+}
+
+#[test]
+fn tag_menu_shows_only_actions_available_in_the_current_repository() {
+    use TagAction::{Checkout, Copy, CreateBranch, Delete, DeleteRemote, Push};
+
+    let remotes = ["origin".to_owned()];
+    assert_eq!(TagAction::menu(false, &remotes), [Copy]);
+    assert_eq!(TagAction::menu(true, &[]), [CreateBranch, Checkout, Delete, Copy]);
+    assert_eq!(
+        TagAction::menu(true, &remotes),
+        [
+            CreateBranch,
+            Checkout,
+            Delete,
+            Push("origin".into()),
+            Copy,
+            DeleteRemote("origin".into())
+        ]
+    );
+}
+
+#[test]
+fn tag_actions_use_the_selected_object_and_refuse_stale_deletions() {
+    let (source, remote) = repository_with_remote();
+    let path = source.path();
+    let remote = remote.path();
+    let reference = "refs/tags/v1";
+    let initial = git(path, &["rev-parse", "HEAD"]);
+    let initial_id = std::str::from_utf8(&initial).unwrap().trim();
+    git(path, &["-c", "tag.gpgSign=false", "tag", "-a", "v1", "-m", "Release"]);
+    let object = git(path, &["rev-parse", reference]);
+    let object_id = std::str::from_utf8(&object).unwrap().trim();
+    git(path, &["commit", "--allow-empty", "-m", "New HEAD"]);
+
+    let repo = Repository::open(path).unwrap();
+    let locations = repo.locations().unwrap();
+    let tag = RefGroup::find_tag(&locations, "v1").unwrap();
+    repo.act_on_tag(TagAction::CreateBranch, tag, "release").unwrap();
+    assert_eq!(git(path, &["rev-parse", "refs/heads/release"]), initial);
+    repo.act_on_tag(TagAction::Checkout, tag, "").unwrap();
+    assert!(git(path, &["branch", "--show-current"]).is_empty());
+    assert_eq!(git(path, &["rev-parse", "HEAD"]), initial);
+
+    repo.act_on_tag(TagAction::Push("origin".into()), tag, "").unwrap();
+    assert_eq!(git(remote, &["rev-parse", reference]), object);
+    let delete_remote = || repo.act_on_tag(TagAction::DeleteRemote("origin".into()), tag, "");
+    git(remote, &["update-ref", reference, initial_id]);
+    assert!(delete_remote().is_err());
+    assert_eq!(git(remote, &["rev-parse", reference]), initial);
+    git(remote, &["update-ref", reference, object_id]);
+    delete_remote().unwrap();
+    assert!(git(remote, &["tag", "--list"]).is_empty());
+    assert_eq!(git(path, &["rev-parse", reference]), object);
+
+    git(path, &["update-ref", reference, initial_id]);
+    assert!(repo.act_on_tag(TagAction::Delete, tag, "").is_err());
+    assert_eq!(git(path, &["rev-parse", reference]), initial);
+    let locations = repo.locations().unwrap();
+    repo.act_on_tag(TagAction::Delete, RefGroup::find_tag(&locations, "v1").unwrap(), "").unwrap();
+    assert!(git(path, &["tag", "--list"]).is_empty());
 }
 
 #[test]

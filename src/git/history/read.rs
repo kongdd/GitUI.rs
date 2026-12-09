@@ -37,10 +37,11 @@ pub struct RefGroup {
     pub refs: Vec<Reference>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Reference {
     pub name: String,
     pub(super) target: String,
+    pub(super) tag_object: Option<String>,
     pub(super) upstream: bool,
 }
 
@@ -162,12 +163,22 @@ impl Repository {
         locations: &[RefGroup],
         cached: &[CommitSummary],
     ) -> Result<Vec<CommitSummary>> {
-        let tips = BranchTips::new(filter, head, locations);
+        let through = filter
+            .through_tag
+            .as_deref()
+            .and_then(|name| RefGroup::find_tag(locations, name))
+            .map(|tag| tag.target.as_str());
+        let mut tips = BranchTips::new(filter, head, locations);
+        if let Some(id) = through {
+            tips.visible.insert(id);
+            tips.hidden.remove(id);
+        }
         if tips.visible.is_empty() {
             return Ok(Vec::new());
         }
         // A missing tip or parent means the cached window cannot answer the filter alone.
-        if !cached.is_empty()
+        if through.is_none()
+            && !cached.is_empty()
             && let Some(commits) = tips.project(cached)
         {
             return Ok(commits);
@@ -189,7 +200,7 @@ impl Repository {
         let protected: HashSet<_> = protected.lines().collect();
         // A hidden ref on a visible first-parent chain has no separate lane to hide.
         hidden.retain(|tip| !protected.contains(tip));
-        if hidden.is_empty() && cached.is_empty() {
+        if through.is_none() && hidden.is_empty() && cached.is_empty() {
             return self.log_commits(visible);
         }
 
@@ -199,13 +210,29 @@ impl Repository {
             text(&self.run(["rev-list"].into_iter().chain(hidden).chain(["--"]))?)
         };
         let masked: HashSet<_> = masked.lines().filter(|id| !protected.contains(id)).collect();
-        let limit = format!("--max-count={}", HISTORY_LIMIT + masked.len());
-        let ordered =
-            text(&self.run(
-                ["rev-list", "--topo-order", &limit].into_iter().chain(visible).chain(["--"]),
-            )?);
-        let ids = ordered.lines().filter(|id| !masked.contains(id)).take(HISTORY_LIMIT);
-        self.log_missing(ids, cached)
+        let limit =
+            through.is_none().then(|| format!("--max-count={}", HISTORY_LIMIT + masked.len()));
+        let ordered = text(
+            &self.run(
+                ["rev-list", "--topo-order"]
+                    .into_iter()
+                    .chain(limit.as_deref())
+                    .chain(visible)
+                    .chain(["--"]),
+            )?,
+        );
+        let ids = ordered.lines().filter(|id| !masked.contains(id));
+        let count = match through {
+            Some(tag) => {
+                let index = ids
+                    .clone()
+                    .position(|id| id == tag)
+                    .context("Tag does not point to a commit.")?;
+                HISTORY_LIMIT.max(index + 1)
+            }
+            None => HISTORY_LIMIT,
+        };
+        self.log_missing(ids.take(count), cached)
     }
 
     fn log_missing<'a>(
@@ -215,10 +242,11 @@ impl Repository {
     ) -> Result<Vec<CommitSummary>> {
         let ids: Vec<_> = ids.collect();
         let cached: HashMap<_, _> = cached.iter().map(|commit| (commit.id(), commit)).collect();
-        let mut missing = ids.iter().copied().filter(|id| !cached.contains_key(id)).peekable();
+        let missing: Vec<_> = ids.iter().copied().filter(|id| !cached.contains_key(id)).collect();
         let mut added = HashMap::new();
-        if missing.peek().is_some() {
-            for commit in self.log_commits(["--no-walk=unsorted"].into_iter().chain(missing))? {
+        for batch in missing.chunks(HISTORY_LIMIT) {
+            let revisions = ["--no-walk=unsorted"].into_iter().chain(batch.iter().copied());
+            for commit in self.log_commits(revisions)? {
                 added.insert(commit.id().to_owned(), commit);
             }
         }
@@ -260,6 +288,7 @@ impl Repository {
     pub fn locations(&self) -> Result<Vec<RefGroup>> {
         let refs = text(&self.run([
             "for-each-ref",
+            "--sort=-version:refname",
             "--format=%(refname)%09%(objectname)%09%(*objectname)%09%(symref)%09%(upstream)",
             "refs/heads",
             "refs/remotes",
@@ -281,10 +310,17 @@ impl Repository {
                         symbolic.is_empty().then(|| Reference {
                             name,
                             target: if peeled.is_empty() { id } else { peeled }.to_owned(),
+                            tag_object: (!peeled.is_empty()).then(|| id.to_owned()),
                             upstream: !upstream.is_empty(),
                         })
                     })
                     .collect(),
+            })
+            .map(|mut group| {
+                if !group.is_tags() {
+                    group.refs.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+                }
+                group
             })
             .collect())
     }

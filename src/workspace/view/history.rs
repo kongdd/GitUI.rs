@@ -12,8 +12,8 @@ use gpui_component::{
 };
 
 use super::{
-    HISTORY_ROW_HEIGHT, HOVER, MUTED, PANE_TOP_INSET, Page, SELECTED, Sidebar, Workspace, Worktree,
-    change_stats, chip, column, history_graph, history_menu::HistoryMenu, row, scroll,
+    HISTORY_ROW_HEIGHT, HOVER, MUTED, PANE_TOP_INSET, PAPER, Page, SELECTED, Sidebar, Workspace,
+    Worktree, change_stats, chip, column, history_graph, history_menu::HistoryMenu, row, scroll,
 };
 use crate::workspace::{ci::CiBadge, history::HistoryTarget};
 
@@ -21,6 +21,7 @@ impl Workspace {
     pub(super) fn history(&self, tree: &Worktree, window: &Window, cx: &Context<Self>) -> Div {
         let now = Local::now();
         let content = scroll("commits")
+            .track_scroll(&self.tab().unwrap().history_scroll)
             .pt(PANE_TOP_INSET)
             .child(self.history_row(tree, Page::Working, &now, cx))
             .when_some(tree.catalog.filter.search.as_ref(), |list, search| {
@@ -163,8 +164,11 @@ impl Workspace {
                     index,
                 },
             };
-            row.context_menu(move |popup, window, cx| menu.build(popup, window, cx))
-                .into_any_element()
+            let can_sync = self.sync_available();
+            row.context_menu(move |popup, window, cx| {
+                menu.build_with_tags(popup, window, cx, can_sync)
+            })
+            .into_any_element()
         } else {
             row.into_any_element()
         }
@@ -239,15 +243,20 @@ fn commit_metadata(
     if refs.peek().is_none() {
         details.child(div().flex_shrink_0().italic().child(history_time(commit.authored_at, now)))
     } else {
+        let color = rgb(history_graph::color(tree.catalog.graph.rows[index + 1].node));
         details.children(refs.take(2).map(|(group, reference)| {
-            chip(reference.name.clone())
-                .max_w(px(100.))
+            let label = chip(reference.name.clone())
+                .min_w_0()
+                .flex_shrink_1()
                 .truncate()
-                .text_size(px(12.))
-                .when(group.title == "Branches", |chip| {
-                    chip.bg(rgb(0x009df5)).text_color(rgb(0xffffff))
-                })
-                .when(group.is_tags(), |chip| chip.bg(rgb(0xffe4ad)).text_color(rgb(0x704c00)))
+                .text_size(px(12.));
+            match group.title {
+                "Branches" => {
+                    label.bg(rgb(PAPER).blend(color.opacity(0.52))).text_color(rgb(0x334654))
+                }
+                "Remotes" => label.border_l_4().border_color(color).text_color(rgb(0x505050)),
+                _ => label.bg(rgb(0xffd33f)).text_color(rgb(0x795600)),
+            }
         }))
     }
 }
