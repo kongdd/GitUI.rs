@@ -1,17 +1,24 @@
+use std::sync::Arc;
+
 use gitui_rs::{
-    git::{Area, ChangedFile},
+    git::{Area, ChangedFile, HunkAction},
     patch::{Preview, path_change_spans},
     ui::repo_name,
 };
 use gpui::{
-    AnyElement, Context, Div, FontWeight, HighlightStyle, Stateful, StyledText, div, prelude::*,
-    px, rgb,
+    AnyElement, Context, Div, ElementId, FontWeight, HighlightStyle, Stateful, StyledText, div,
+    prelude::*, px, rgb,
+};
+use gpui_component::{
+    ActiveTheme,
+    button::{ButtonCustomVariant, ButtonVariants},
 };
 
 use super::{
-    ChangeSelection, HOVER, MUTED, PAPER, UNTRACKED, Workspace, Worktree, column, diff, disclosure,
-    line_counts, notice, row, scroll,
+    ChangeSelection, HOVER, MUTED, PAPER, UNTRACKED, Workspace, Worktree, changes::action_button,
+    column, diff, disclosure, line_counts, notice, row, scroll,
 };
+use crate::workspace::HunkTarget;
 
 pub(super) const EXPAND_CONTROL_HEIGHT: f32 = 29.;
 const RENAME_ARROW: &str = " → ";
@@ -23,7 +30,14 @@ impl Workspace {
         index: usize,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (file, _) = tree.file(index);
+        let (file, change) = tree.file(index);
+        let scroll_id = change.map_or_else(
+            || ("focused-file", index).into(),
+            |change| {
+                let path = ElementId::Path(tree.repo.root().join(&file.path).into());
+                ElementId::NamedChild(Arc::new(path), change.area.title().into())
+            },
+        );
         column()
             .flex_1()
             .min_h_0()
@@ -38,7 +52,7 @@ impl Workspace {
                     .when_some(file.stats, |row, stats| row.child(line_counts(stats)))
                     .children(self.change_actions(ChangeSelection::File(index), cx)),
             )
-            .child(scroll(("focused-file", index)).children(self.patch_preview(tree, index, cx)))
+            .child(scroll(scroll_id).children(self.patch_preview(tree, index, cx)))
     }
 
     pub(super) fn expand_control(&self, tree: &Worktree, cx: &Context<Self>) -> Stateful<Div> {
@@ -159,11 +173,82 @@ impl Workspace {
         Some(match preview {
             Preview::Loading => notice("Loading diff…").into_any_element(),
             Preview::Ready(Ok(patch)) if !patch.text().is_empty() => {
-                diff::view(patch, self.tab().unwrap().split_diff).into_any_element()
+                let tab = self.tab().unwrap();
+                let tab_id = tab.message.entity_id();
+                let editable = tree
+                    .file(index)
+                    .1
+                    .zip(patch.snapshot())
+                    .filter(|(change, snapshot)| tree.repo.can_edit_hunks(change, snapshot));
+                let pending = editable
+                    .zip(self.pending_stage.as_ref().and_then(|pending| pending.hunk()))
+                    .filter(|((change, snapshot), target)| {
+                        target.tab == tab_id
+                            && *change == &target.change
+                            && Arc::ptr_eq(snapshot, &target.patch)
+                    })
+                    .map(|(_, target)| target.header.as_str());
+                let controls = editable.map(|(change, snapshot)| {
+                    move |line, header: &str| {
+                        self.hunk_actions(
+                            line,
+                            HunkTarget {
+                                tab: tab_id,
+                                change: change.clone(),
+                                patch: snapshot.clone(),
+                                header: header.to_owned(),
+                            },
+                            cx,
+                        )
+                    }
+                });
+                diff::view(
+                    patch,
+                    tab.split_diff,
+                    pending,
+                    controls.as_ref().map(|controls| controls as _),
+                )
+                .into_any_element()
             }
             Preview::Ready(Ok(_)) => notice("No textual changes").into_any_element(),
             Preview::Ready(Err(error)) => notice(error.to_string()).into_any_element(),
         })
+    }
+
+    fn hunk_actions(&self, line: usize, target: HunkTarget, cx: &Context<Self>) -> Stateful<Div> {
+        let target = Arc::new(target);
+        let fill = rgb(0xc9d0d6);
+        let style = ButtonCustomVariant::new(cx)
+            .color(fill.into())
+            .foreground(rgb(0x505050).into())
+            .hover(rgb(0xbbc6ce).into())
+            .active(rgb(0xaebac4).into());
+        row()
+            .id(("hunk-actions", line))
+            .w(px(228.))
+            .max_w_full()
+            .flex_shrink_0()
+            .gap_1()
+            .px(px(2.))
+            .font_family(cx.theme().font_family.clone())
+            .children(
+                [(HunkAction::Discard, "Discard Hunk"), (HunkAction::Stage, "Stage Hunk")].map(
+                    |(action, label)| {
+                        let target = target.clone();
+                        action_button(label, !self.busy)
+                            .custom(style)
+                            .when(!self.busy, |button| button.bg(fill))
+                            .label(label)
+                            .h(px(21.))
+                            .rounded(px(2.))
+                            .flex_1()
+                            .min_w_0()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.edit_hunk(action, target.clone(), window, cx);
+                            }))
+                    },
+                ),
+            )
     }
 }
 

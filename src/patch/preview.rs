@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use anyhow::Result;
 
@@ -14,8 +17,21 @@ pub struct Previews<T> {
 }
 
 struct Cached<T> {
-    patch: Result<T>,
+    patch: Arc<Result<T>>,
     stale: bool,
+}
+
+impl<T> Clone for Previews<T> {
+    fn clone(&self) -> Self {
+        let ready = self
+            .ready
+            .iter()
+            .map(|(&index, cached)| {
+                (index, Cached { patch: cached.patch.clone(), stale: cached.stale })
+            })
+            .collect();
+        Self { all: self.all, exceptions: self.exceptions.clone(), ready }
+    }
 }
 
 impl<T> Default for Previews<T> {
@@ -31,7 +47,9 @@ impl<T> Previews<T> {
 
     pub fn get(&self, index: usize) -> Option<Preview<'_, T>> {
         self.is_expanded(index).then(|| {
-            self.ready.get(&index).map_or(Preview::Loading, |cached| Preview::Ready(&cached.patch))
+            self.ready
+                .get(&index)
+                .map_or(Preview::Loading, |cached| Preview::Ready(cached.patch.as_ref()))
         })
     }
 
@@ -115,10 +133,10 @@ impl<T> Previews<T> {
             return false;
         }
         let changed = !matches!(
-            (self.ready.get(&index), &patch),
-            (Some(Cached { patch: Ok(old), .. }), Ok(new)) if old == new
+            (self.ready.get(&index).map(|cached| cached.patch.as_ref()), &patch),
+            (Some(Ok(old)), Ok(new)) if old == new
         );
-        self.ready.insert(index, Cached { patch, stale: false });
+        self.ready.insert(index, Cached { patch: Arc::new(patch), stale: false });
         changed
     }
 }

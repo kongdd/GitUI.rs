@@ -1,3 +1,5 @@
+use anyhow::Result;
+use gitui_rs::patch::Patch;
 use gpui::Context;
 
 use super::{Page, Tab, Workspace};
@@ -9,6 +11,12 @@ impl Tab {
         self.preview_jobs.len() < MAX_JOBS
             && !self.preview_jobs.contains_key(&index)
             && self.tree.previews.needs_load(index)
+    }
+
+    pub(super) fn finish_preview(&mut self, index: usize, patch: Result<Patch>) {
+        if self.tree.previews.finish(index, patch) {
+            self.summary.remeasure_file(index);
+        }
     }
 
     pub(super) fn load_commit_stats(&mut self, cx: &mut Context<Workspace>) {
@@ -68,9 +76,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 if let Some(tab) = this.tab_by_id(id) {
                     tab.preview_jobs.remove(&index);
-                    if tab.tree.previews.finish(index, patch) {
-                        tab.summary.remeasure_file(index);
-                    }
+                    tab.finish_preview(index, patch);
                     cx.notify();
                 }
             });

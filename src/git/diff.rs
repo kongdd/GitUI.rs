@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     ffi::OsString,
-    io::Read,
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -28,6 +28,8 @@ const DIFF_OPTIONS: [&str; 8] = [
     "--output-indicator-context= ",
 ];
 
+const WORKING_DIFF_OPTIONS: &[&str] = &["--src-prefix=a/", "--dst-prefix=b/", "--submodule=short"];
+
 const NUMSTAT_OPTIONS: [&str; 5] =
     ["--no-ext-diff", "--no-textconv", FIND_RENAMES, "--numstat", "-z"];
 
@@ -43,6 +45,12 @@ impl ChangedFile {
     pub(super) fn paths(&self) -> impl Iterator<Item = &Path> {
         self.old_path.as_deref().into_iter().chain([self.path.as_path()])
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HunkAction {
+    Discard,
+    Stage,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -143,8 +151,61 @@ impl Repository {
     }
 
     pub fn diff(&self, change: &Change) -> Result<String> {
-        let bytes = self.file_diff(change.area, change.file.paths(), &DIFF_OPTIONS)?;
-        Ok(text(&bytes))
+        Ok(text(&self.diff_bytes(change)?))
+    }
+
+    pub fn diff_bytes(&self, change: &Change) -> Result<Vec<u8>> {
+        self.file_diff(change.area, change.file.paths(), &DIFF_OPTIONS)
+    }
+
+    pub fn can_edit_hunks(&self, change: &Change, diff: &str) -> bool {
+        self.is_local() && hunk_preamble(change, diff).is_some()
+    }
+
+    pub fn is_only_hunk_change(&self, change: &Change, diff: &str) -> bool {
+        hunk_preamble(change, diff).is_some_and(|preamble| {
+            !preamble
+                .lines()
+                .any(|line| line.starts_with("old mode ") || line.starts_with("new mode "))
+                && !diff[preamble.len()..].contains("\n@@ ")
+        })
+    }
+
+    pub fn edit_hunk(
+        &self,
+        change: &Change,
+        expected: &str,
+        header: &str,
+        action: HunkAction,
+    ) -> Result<()> {
+        let root = self.local_root()?;
+        let preamble =
+            hunk_preamble(change, expected).context("Not an editable working-tree diff")?;
+        let hunk = find_hunk(expected, header).context("Hunk not found")?;
+        let current = self.diff_bytes(change)?;
+        ensure!(current == expected.as_bytes(), "Diff changed. Refresh and try again.");
+        ensure!(!expected.contains("\ndiff --git "), "Select a single-file diff");
+
+        let mut patch = tempfile::tempfile()?;
+        // Keep file creation/deletion metadata, but never apply a separate mode change.
+        for line in preamble.split_inclusive('\n') {
+            if !["old mode ", "new mode ", "index "].iter().any(|prefix| line.starts_with(prefix)) {
+                patch.write_all(line.as_bytes())?;
+            }
+        }
+        patch.write_all(hunk.as_bytes())?;
+        patch.rewind()?;
+        let mode = match action {
+            HunkAction::Discard => "--reverse",
+            HunkAction::Stage => "--cached",
+        };
+        let output = git_command(root)
+            .args(["-c", "apply.ignoreWhitespace=no", "apply", "--whitespace=nowarn", mode, "-"])
+            .stdin(patch)
+            .output()
+            .context("Could not run Git")?;
+        finish(output, false)?;
+        Ok(())
     }
 
     fn file_diff<'a>(
@@ -167,6 +228,32 @@ impl Repository {
     }
 }
 
+fn hunk_preamble<'a>(change: &Change, diff: &'a str) -> Option<&'a str> {
+    if change.area != Area::Working
+        || !matches!(change.file.code, 'M' | 'D')
+        || change.file.old_path.is_some()
+    {
+        return None;
+    }
+    let (preamble, _) = diff.split_once("\n@@ ")?;
+    let mut modes = preamble.lines().filter_map(|line| {
+        if let Some(index) = line.strip_prefix("index ") {
+            return index.split_once(' ').map(|(_, mode)| mode);
+        }
+        ["old mode ", "new mode ", "deleted file mode "]
+            .into_iter()
+            .find_map(|prefix| line.strip_prefix(prefix))
+    });
+    let regular = |mode| matches!(mode, "100644" | "100755");
+    (modes.next().is_some_and(regular) && modes.all(regular)).then(|| &diff[..preamble.len() + 1])
+}
+
+fn find_hunk<'a>(diff: &'a str, header: &str) -> Option<&'a str> {
+    let mut starts = diff.match_indices("\n@@ ").map(|(offset, _)| offset + 1);
+    let start = starts.by_ref().find(|&start| diff[start..].lines().next() == Some(header))?;
+    Some(&diff[start..starts.next().unwrap_or(diff.len())])
+}
+
 fn file_diff_args<'a>(
     area: Area,
     options: &'a [&'a str],
@@ -177,9 +264,11 @@ fn file_diff_args<'a>(
         Area::Untracked => Some("--no-index"),
         Area::Conflicted => bail!("Resolve this conflict outside GitUI, then refresh."),
     };
+    let working_options = if area == Area::Working { WORKING_DIFF_OPTIONS } else { &[] };
     Ok(["--no-literal-pathspecs", "--no-optional-locks", "diff"]
         .into_iter()
         .chain(mode)
+        .chain(working_options.iter().copied())
         .chain(options.iter().copied())
         .chain(["--"])
         .chain((area == Area::Untracked).then_some("/dev/null"))

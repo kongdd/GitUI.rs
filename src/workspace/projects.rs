@@ -477,7 +477,7 @@ fn open_local(path: &Path) -> Result<Repository> {
 fn load_project(repo: Repository, settings: &Settings) -> Result<Worktree> {
     let filter = settings.history_filter(&repo);
     let root = repo.root().to_owned();
-    Worktree::load(repo, filter, None).with_context(|| format!("Could not load {}", root.display()))
+    Worktree::load(repo, filter).with_context(|| format!("Could not load {}", root.display()))
 }
 
 fn load_local_project(path: &Path, settings: &Settings) -> Result<Worktree> {

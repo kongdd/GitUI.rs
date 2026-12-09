@@ -253,6 +253,8 @@ impl Workspace {
                     .when_some(
                         if self.push_in_progress() {
                             Some("Pushing…")
+                        } else if self.pending_stage.is_some() {
+                            Some("Staging…")
                         } else if self.busy {
                             Some("Working…")
                         } else {

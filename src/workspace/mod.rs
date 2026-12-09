@@ -6,6 +6,7 @@ mod open_dialog;
 mod preferences;
 mod preview;
 mod projects;
+mod stage;
 mod trash;
 mod view;
 mod watch;
@@ -42,6 +43,7 @@ use gpui_component::input::TextareaState;
 use gitui_rs::git::history::HistoryOperation;
 use history::CommitSelection;
 use projects::ProjectTab;
+use stage::PendingStage;
 pub use view::WorkspaceWindow;
 pub(crate) use view::init_push_menu;
 use view::{Summary, TabDrag, WorkspaceHeader};
@@ -61,6 +63,7 @@ pub struct Workspace {
     focus: FocusHandle,
     removal: RemovalConfirmation,
     busy: bool,
+    pending_stage: Option<PendingStage>,
     pushes: HashSet<PathBuf>,
     error: Option<String>,
     sync_status: Option<&'static str>,
@@ -188,6 +191,7 @@ enum Page {
     Commit(usize),
 }
 
+#[derive(Clone)]
 struct Worktree {
     repo: Repository,
     catalog: Arc<Catalog>,
@@ -197,15 +201,21 @@ struct Worktree {
     detail_file: Option<usize>,
 }
 
+struct HunkTarget {
+    tab: EntityId,
+    change: Change,
+    patch: Arc<str>,
+    header: String,
+}
+
 enum Update {
     Refresh,
-    Index(Vec<Change>),
     Remove(RemovalAction, Vec<Change>),
     Commit(CommitMode, SharedString),
 }
 
 impl Worktree {
-    fn load(repo: Repository, filter: HistoryFilter, preferred: Option<&Change>) -> Result<Self> {
+    fn load(repo: Repository, filter: HistoryFilter) -> Result<Self> {
         let catalog = Arc::new(Catalog::load(&repo, filter)?);
         let page = if catalog.status.has_changes()
             || catalog.operation == Some(HistoryOperation::Rebase)
@@ -220,18 +230,7 @@ impl Worktree {
             Page::Working => Vec::new(),
             Page::Commit(index) => repo.commit_files(&catalog.commits[index])?,
         };
-        let mut tree = Self::new(repo, catalog, page, commit_files);
-        if let Some(file) = preferred {
-            let changes = &tree.catalog.status.changes;
-            if let Some(index) = changes
-                .iter()
-                .position(|change| change.area == file.area && change.file.path == file.file.path)
-                .or_else(|| changes.iter().position(|change| change.file.path == file.file.path))
-            {
-                tree.previews.expand(index);
-            }
-        }
-        Ok(tree)
+        Ok(Self::new(repo, catalog, page, commit_files))
     }
 
     fn new(repo: Repository, catalog: Arc<Catalog>, page: Page, files: Vec<ChangedFile>) -> Self {
@@ -271,12 +270,15 @@ impl Worktree {
         let catalog = self.catalog.clone();
         let path = self.file(index).0.path.clone();
         let page = self.page;
-        move || {
-            let text = match page {
-                Page::Working => repo.diff(&catalog.status.changes[index]),
-                Page::Commit(commit) => repo.commit_diff(&catalog.commits[commit], &path),
-            }?;
-            Ok(Patch::new(&path, text))
+        move || match page {
+            Page::Working => {
+                let bytes = repo.diff_bytes(&catalog.status.changes[index])?;
+                Ok(Patch::from_bytes(&path, bytes))
+            }
+            Page::Commit(commit) => {
+                let text = repo.commit_diff(&catalog.commits[commit], &path)?;
+                Ok(Patch::new(&path, text))
+            }
         }
     }
 }
@@ -318,6 +320,7 @@ impl Workspace {
             focus,
             removal: RemovalConfirmation::default(),
             busy: false,
+            pending_stage: None,
             pushes: HashSet::new(),
             error,
             sync_status: None,
@@ -490,29 +493,15 @@ impl Workspace {
         let clear_message = matches!(action, Update::Commit(..));
         let force_ci = matches!(action, Update::Refresh);
         self.replace(window, cx, clear_message, force_ci, move || {
-            let preferred = match action {
-                Update::Refresh => None,
-                Update::Index(files) => {
-                    repo.change_index_batch(&files)?;
-                    match files.as_slice() {
-                        [file] => Some(file.clone()),
-                        _ => None,
-                    }
-                }
-                Update::Remove(action, files) => {
-                    match action {
-                        RemovalAction::Discard => repo.discard_changes(&files)?,
-                        RemovalAction::Delete => repo.delete_untracked(&files, trash::put)?,
-                    }
-                    None
-                }
-                Update::Commit(mode, message) => {
-                    repo.commit_with_mode(mode, &message)?;
-                    None
-                }
-            };
-            Worktree::load(repo, filter, preferred.as_ref())
-                .context("Refresh failed; use ⌘R to reload.")
+            match action {
+                Update::Refresh => {}
+                Update::Remove(action, files) => match action {
+                    RemovalAction::Discard => repo.discard_changes(&files)?,
+                    RemovalAction::Delete => repo.delete_untracked(&files, trash::put)?,
+                },
+                Update::Commit(mode, message) => repo.commit_with_mode(mode, &message)?,
+            }
+            Worktree::load(repo, filter).context("Refresh failed; use ⌘R to reload.")
         });
     }
 
@@ -598,7 +587,7 @@ impl Workspace {
             cx,
             move || {
                 repo.sync(action, &catalog.sync)?;
-                Worktree::load(repo, catalog.filter.clone(), None)
+                Worktree::load(repo, catalog.filter.clone())
                     .context("Sync completed; use ⌘R to reload.")
             },
             move |this, tree, _, cx| {
@@ -707,6 +696,19 @@ impl Workspace {
         work: impl FnOnce() -> Result<T> + Send + 'static,
         finish: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.run_result(window, cx, work, move |this, result, window, cx| match result {
+            Ok(result) => finish(this, result, window, cx),
+            Err(error) => this.error = Some(format!("{error:#}")),
+        });
+    }
+
+    fn run_result<T: Send + 'static>(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> Result<T> + Send + 'static,
+        finish: impl FnOnce(&mut Self, Result<T>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         if self.busy {
             return;
         }
@@ -714,9 +716,6 @@ impl Workspace {
         self.sync_status = None;
         self.begin_busy(cx);
         let task = cx.background_executor().spawn(async move { work() });
-        Self::finish_busy(window, cx, task, move |this, result, window, cx| match result {
-            Ok(result) => finish(this, result, window, cx),
-            Err(error) => this.error = Some(format!("{error:#}")),
-        });
+        Self::finish_busy(window, cx, task, finish);
     }
 }

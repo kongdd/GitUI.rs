@@ -292,8 +292,8 @@ impl Workspace {
             cx,
             move || {
                 let error = work().err();
-                let tree = Worktree::load(repo, filter, None)
-                    .context("Refresh failed; use ⌘R to reload.")?;
+                let tree =
+                    Worktree::load(repo, filter).context("Refresh failed; use ⌘R to reload.")?;
                 Ok((tree, error))
             },
             |this, (tree, error), _, cx| {
@@ -335,7 +335,7 @@ impl Workspace {
             return;
         }
         if filter.search != catalog.filter.search {
-            self.replace(window, cx, false, false, move || Worktree::load(repo, filter, None));
+            self.replace(window, cx, false, false, move || Worktree::load(repo, filter));
             return;
         }
         self.run(

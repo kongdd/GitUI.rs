@@ -1,7 +1,11 @@
+#[cfg(test)]
+#[path = "../../../tests/workspace/summary.rs"]
+mod tests;
+
 use gitui_rs::{git::ChangeGroup, ui::pinned_file_top};
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Canvas, Context, Div, FontWeight, ListAlignment,
-    ListState, Pixels, Stateful, Window, canvas, div, list, point, prelude::*, px,
+    ListOffset, ListState, Pixels, Stateful, Window, canvas, div, list, point, prelude::*, px,
 };
 
 use super::{
@@ -81,6 +85,50 @@ impl Summary {
         Self { rows, file_rows, sticky_rows, state }
     }
 
+    pub(in crate::workspace) fn refresh_working(
+        &mut self,
+        tree: &Worktree,
+        remapped_rows: Option<&[Option<usize>]>,
+    ) {
+        let Some(rows) = remapped_rows else {
+            for (&row, group) in self.sticky_rows.iter().zip(tree.catalog.status.groups()) {
+                self.rows[row] = Row::Group(group);
+            }
+            return;
+        };
+        let next = Self::new(tree);
+        self.carry_scroll_to(&next, rows);
+        *self = next;
+    }
+
+    pub(in crate::workspace) fn carry_scroll_to(&self, next: &Self, rows: &[Option<usize>]) {
+        let mut file_rows = vec![None; self.file_rows.len()];
+        for (new, &old) in rows.iter().enumerate() {
+            if let Some(old) = old {
+                file_rows[old] = Some(next.file_rows[new]);
+            }
+        }
+        let mut top = self.scroll_anchor();
+        let start = top.item_ix.min(self.rows.len());
+        let anchor = (start..self.rows.len()).chain((0..start).rev()).find_map(|old| {
+            let new = match &self.rows[old] {
+                Row::File(index) => file_rows[*index],
+                Row::Group(group) => next.sticky_rows.iter().copied().find(
+                    |&row| matches!(&next.rows[row], Row::Group(other) if other.area == group.area),
+                ),
+                _ => None,
+            }?;
+            Some((old, new))
+        });
+        if let Some((old, new)) = anchor {
+            if old != top.item_ix {
+                top.offset_in_item = px(0.);
+            }
+            top.item_ix = new;
+            next.scroll_to(top);
+        }
+    }
+
     fn pinned_file(
         &self,
         bounds: Bounds<Pixels>,
@@ -113,6 +161,14 @@ impl Summary {
         if let Some(item) = self.state.bounds_for_item(self.file_rows[index]) {
             self.state.scroll_by(item.top() - y);
         }
+    }
+
+    pub(in crate::workspace) fn scroll_anchor(&self) -> ListOffset {
+        self.state.logical_scroll_top()
+    }
+
+    pub(in crate::workspace) fn scroll_to(&self, anchor: ListOffset) {
+        self.state.scroll_to(anchor);
     }
 
     pub(in crate::workspace) fn remeasure(&self) {

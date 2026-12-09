@@ -6,37 +6,61 @@ use std::ops::Range;
 
 use gitui_rs::patch::{self, Kind, Line, Patch, SplitRow, Token, VISIBLE_LINES};
 use gpui::{
-    Div, FontStyle, FontWeight, HighlightStyle, IntoElement, Pixels, StyledText, UnderlineStyle,
+    Div, FontStyle, FontWeight, HighlightStyle, Pixels, Stateful, StyledText, UnderlineStyle,
     combine_highlights, div, prelude::*, px, rgb,
 };
 
 use super::{BORDER, PAPER, column, notice, row};
 
 const LINE_HEIGHT: f32 = 15.;
+const HUNK_HEIGHT: f32 = 29.;
 const GUTTER_PADDING: f32 = 8.;
 const DIGIT_WIDTH: f32 = 7.; // Rounded up for 11 px Menlo.
 const GUTTER: u32 = 0xf1f3f4;
 
-pub(super) fn view(patch: &Patch, split: bool) -> impl IntoElement {
+type Controls<'a> = &'a dyn Fn(usize, &str) -> Stateful<Div>;
+
+struct HunkControls<'a> {
+    render: Option<Controls<'a>>,
+    cutoff: usize,
+}
+
+impl<'a> HunkControls<'a> {
+    fn at(&self, index: usize, line: &Line<'_>) -> Option<Controls<'a>> {
+        self.render.filter(|_| index < self.cutoff && is_hunk_header(line))
+    }
+}
+
+pub(super) fn view(
+    patch: &Patch,
+    split: bool,
+    pending: Option<&str>,
+    render: Option<Controls<'_>>,
+) -> Div {
     let mut lines = patch::lines(patch.text());
     let visible: Vec<_> = lines.by_ref().take(VISIBLE_LINES).collect();
+    let omitted = lines.next();
+    // A truncated hunk may contain edits that the user cannot see.
+    let cutoff = if omitted.as_ref().is_some_and(|line| !is_hunk_header(line)) {
+        visible.iter().rposition(is_hunk_header).unwrap_or(visible.len())
+    } else {
+        visible.len()
+    };
+    let controls = HunkControls { render, cutoff };
+    let hidden = pending.and_then(|header| hidden_hunk(&visible, header)).unwrap_or_default();
     let gutter_width = gutter_width(&visible, split);
     let body = if split {
-        split_view(patch, &visible, gutter_width)
+        split_view(patch, &visible, gutter_width, controls, &hidden)
     } else {
-        column().min_w_0().whitespace_normal().children(visible.iter().enumerate().map(
-            |(index, line)| {
-                code_row(
-                    line,
-                    patch,
-                    index,
-                    line.kind == Kind::Removed,
-                    line.new,
-                    true,
-                    gutter_width,
-                )
-            },
-        ))
+        let rows = visible.iter().enumerate().filter(|(index, _)| !hidden.contains(index));
+        column().min_w_0().whitespace_normal().children(rows.map(|(index, line)| {
+            if let Some(render) = controls.at(index, line) {
+                return note(gutter_width, HUNK_HEIGHT)
+                    .child(div().flex_1().min_w_0().text_ellipsis().child(line.text.to_owned()))
+                    .child(render(index, line.text));
+            }
+            code_row(line, patch, index, line.kind == Kind::Removed, line.new, true, gutter_width)
+        }))
     };
     column()
         .min_w_0()
@@ -45,7 +69,17 @@ pub(super) fn view(patch: &Patch, split: bool) -> impl IntoElement {
         .line_height(px(LINE_HEIGHT))
         .text_color(rgb(0x303030))
         .child(body)
-        .when(lines.next().is_some(), |body| body.child(notice("Preview truncated")))
+        .when(omitted.is_some(), |body| body.child(notice("Preview truncated")))
+}
+
+// Keep source indices intact so the remaining rows can reuse their syntax highlights.
+fn hidden_hunk(lines: &[Line<'_>], header: &str) -> Option<Range<usize>> {
+    let start = lines.iter().position(|line| is_hunk_header(line) && line.text == header)?;
+    let end = lines[start + 1..]
+        .iter()
+        .position(is_hunk_header)
+        .map_or(lines.len(), |offset| start + 1 + offset);
+    Some(start..end)
 }
 
 fn gutter_width(lines: &[Line<'_>], split: bool) -> Pixels {
@@ -58,17 +92,51 @@ fn gutter_width(lines: &[Line<'_>], split: bool) -> Pixels {
     px(2. * GUTTER_PADDING + digits as f32 * DIGIT_WIDTH)
 }
 
-fn split_view(patch: &Patch, lines: &[Line<'_>], gutter_width: Pixels) -> Div {
-    let rows = patch::split_rows(lines);
-    row().items_start().gap_x(px(1.)).bg(rgb(BORDER)).whitespace_nowrap().children(
-        [("patch-old", true), ("patch-new", false)].map(|(id, old)| {
-            let cells = rows.iter().map(|row| match *row {
-                SplitRow::Note(index) => {
-                    hunk(if old { lines[index].text } else { "" }, gutter_width)
-                }
+fn split_view(
+    patch: &Patch,
+    lines: &[Line<'_>],
+    gutter_width: Pixels,
+    controls: HunkControls<'_>,
+    hidden: &Range<usize>,
+) -> Div {
+    let mut actions = Vec::new();
+    let mut top = 0.;
+    let rows: Vec<_> = patch::split_rows(lines)
+        .into_iter()
+        .filter(|row| match *row {
+            SplitRow::Note(index) => !hidden.contains(&index),
+            SplitRow::Code(left, right) => {
+                left.or(right).is_some_and(|index| !hidden.contains(&index))
+            }
+        })
+        .map(|row| {
+            let height = if let SplitRow::Note(index) = row
+                && let Some(render) = controls.at(index, &lines[index])
+            {
+                // Keep the buttons fixed while either column scrolls horizontally.
+                let buttons = render(index, lines[index].text);
+                actions.push(buttons.absolute().top(px(top)).right_0().h(px(HUNK_HEIGHT)));
+                HUNK_HEIGHT
+            } else {
+                LINE_HEIGHT
+            };
+            top += height;
+            (row, height)
+        })
+        .collect();
+    row()
+        .relative()
+        .items_start()
+        .gap_x(px(1.))
+        .bg(rgb(BORDER))
+        .whitespace_nowrap()
+        .children([("patch-old", true), ("patch-new", false)].map(|(id, old)| {
+            let cells = rows.iter().map(|(row, height)| match *row {
+                SplitRow::Note(index) => note(gutter_width, *height)
+                    .when(old, |note| note.child(lines[index].text.to_owned())),
                 SplitRow::Code(left, right) => {
                     let Some(index) = (if old { left } else { right }) else {
-                        return div().h(px(LINE_HEIGHT)).bg(rgb(GUTTER));
+                        return div().h(px(*height)).bg(rgb(GUTTER));
                     };
                     let line = &lines[index];
                     let number = if old { line.old } else { line.new };
@@ -81,8 +149,12 @@ fn split_view(patch: &Patch, lines: &[Line<'_>], gutter_width: Pixels) -> Div {
                 .flex_1()
                 .min_w_0()
                 .child(column().min_w_full().flex_shrink_0().children(cells))
-        }),
-    )
+        }))
+        .children(actions)
+}
+
+fn is_hunk_header(line: &Line<'_>) -> bool {
+    line.kind == Kind::Note && line.text.starts_with("@@ ")
 }
 
 fn code_row(
@@ -100,7 +172,7 @@ fn code_row(
         Kind::Added => (0xdff8e3, 0xb7e9bd),
         Kind::Removed => (0xfce1e0, 0xf4c1bf),
         Kind::Context => (PAPER, PAPER),
-        Kind::Note => return hunk(line.text, gutter_width),
+        Kind::Note => return note(gutter_width, LINE_HEIGHT).child(line.text.to_owned()),
     };
     let tokens = patch.tokens(index, old);
     row()
@@ -172,13 +244,12 @@ fn expand_tabs<'a>(
     highlights.map(move |(range, style)| (offset(range.start)..offset(range.end), style))
 }
 
-fn hunk(text: &str, gutter_width: Pixels) -> Div {
+fn note(gutter_width: Pixels, height: f32) -> Div {
     row()
-        .h(px(LINE_HEIGHT))
+        .h(px(height))
         .flex_shrink_0()
         .whitespace_nowrap()
         .pl(gutter_width)
-        .bg(rgb(0xe0ebf5))
+        .bg(rgb(0xe7eff6))
         .text_color(rgb(0x54616b))
-        .child(text.to_owned())
 }

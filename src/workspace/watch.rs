@@ -1,7 +1,10 @@
-use std::{sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::Result;
-use gitui_rs::git::{Change, RefreshScope, Repository, Watch};
+use gitui_rs::{
+    git::{Change, RefreshScope, Repository, Status, Watch},
+    patch::Patch,
+};
 use gpui::{AsyncApp, BackgroundExecutor, Context, WeakEntity};
 
 use super::{Catalog, Page, Summary, Tab, Workspace};
@@ -188,7 +191,13 @@ impl Tab {
             self.set_catalog(catalog);
         }
         match self.tree.page {
-            Page::Working => self.refresh_working(&before, refresh) || changed,
+            Page::Working => {
+                self.refresh_working(
+                    &before.status,
+                    |change| refresh.affects(change),
+                    matches!(refresh, Refresh::SshPoll),
+                ) || changed
+            }
             Page::Commit(index) if changed => {
                 self.refresh_commit(&before, index);
                 true
@@ -212,33 +221,60 @@ impl Tab {
         self.tree.catalog = Arc::new(catalog);
     }
 
-    fn refresh_working(&mut self, before: &Catalog, refresh: &Refresh) -> bool {
+    pub(super) fn refresh_index(
+        &mut self,
+        status: Status,
+        affected: impl Fn(&Path) -> bool,
+        preview: Option<(usize, Result<Patch>)>,
+    ) {
+        let before = self.tree.catalog.clone();
+        let was_focused = self
+            .tree
+            .detail_file
+            .is_some_and(|index| affected(&before.status.changes[index].file.path));
+        self.set_catalog(before.with_status(status));
+        self.refresh_working(&before.status, |change| affected(&change.file.path), false);
+        if let Some((index, patch)) = preview {
+            self.tree.previews.expand(index);
+            if was_focused {
+                self.tree.detail_file = Some(index);
+            }
+            self.finish_preview(index, patch);
+        }
+    }
+
+    fn refresh_working(
+        &mut self,
+        before: &Status,
+        affects: impl Fn(&Change) -> bool,
+        polling: bool,
+    ) -> bool {
         let tree = &mut self.tree;
         let status = &tree.catalog.status;
-        let rows = status.previous_rows(&before.status);
-        let changed = |index: usize| {
-            rows[index].is_some_and(|old| status.changes[index] != before.status.changes[old])
+        let rows = status.previous_rows(before);
+        let dirty = |index: usize| {
+            affects(&status.changes[index])
+                || rows[index].is_some_and(|old| status.changes[index] != before.changes[old])
         };
-        let dirty = |index: usize| refresh.affects(&status.changes[index]) || changed(index);
         let jobs = self.preview_jobs.len();
         // Polling has no path events; keep requests whose diff inputs still match.
         self.preview_jobs.retain(|&index, _| {
             rows.get(index) == Some(&Some(index))
-                && match refresh {
-                    Refresh::SshPoll => {
-                        status.changes[index].file.old_path
-                            == before.status.changes[index].file.old_path
-                    }
-                    Refresh::Watch(_) => !dirty(index),
+                && if polling {
+                    status.changes[index].file.old_path == before.changes[index].file.old_path
+                } else {
+                    !dirty(index)
                 }
         });
-        if rows.len() != before.status.changes.len()
-            || rows.iter().enumerate().any(|(index, &old)| old != Some(index))
-        {
+        let remapped = rows.len() != before.changes.len()
+            || rows.iter().enumerate().any(|(index, &old)| old != Some(index));
+        if remapped {
             tree.previews.remap(&rows);
             tree.detail_file =
                 tree.detail_file.and_then(|old| rows.iter().position(|&row| row == Some(old)));
-            self.summary = Summary::new(tree);
+        }
+        if remapped || status.changes != before.changes {
+            self.summary.refresh_working(tree, remapped.then_some(&rows));
         }
         tree.previews.invalidate(dirty) || self.preview_jobs.len() != jobs
     }

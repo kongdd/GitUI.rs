@@ -4,10 +4,10 @@ use std::{fs, path::Path, process::Command};
 use std::os::unix::fs::PermissionsExt as _;
 
 use gitui_rs::git::{
-    Area, Change, ChangeStats, CommitMode, CommitState, IndexAction, LineStats, PendingStats,
-    Repository, SyncAction,
+    Area, Change, ChangeStats, CommitMode, CommitState, HunkAction, IndexAction, LineStats,
+    PendingStats, Repository, SyncAction,
 };
-use gitui_rs::history_graph::HistoryGraph;
+use gitui_rs::{history_graph::HistoryGraph, patch::Patch};
 use tempfile::{TempDir, tempdir};
 
 fn git(path: &Path, args: &[&str]) -> Vec<u8> {
@@ -34,6 +34,117 @@ fn find(repo: &Repository, path: &str, area: Area) -> Change {
         .into_iter()
         .find(|change| change.file.path == Path::new(path) && change.area == area)
         .unwrap()
+}
+
+fn hunk_headers(patch: &str) -> impl Iterator<Item = &str> {
+    patch.lines().filter(|line| line.starts_with("@@ "))
+}
+
+#[test]
+fn lossy_diff_preview_cannot_be_used_for_hunk_edits() {
+    let dir = init();
+    let root = dir.path();
+    let path = root.join("legacy.txt");
+    fs::write(&path, "old\n").unwrap();
+    git(root, &["add", "legacy.txt"]);
+    git(root, &["commit", "-m", "base"]);
+    let repo = Repository::open(root).unwrap();
+
+    fs::write(&path, b"caf\xe9\n").unwrap();
+    let change = find(&repo, "legacy.txt", Area::Working);
+    let patch = Patch::from_bytes(&path, repo.diff_bytes(&change).unwrap());
+    assert!(patch.text().contains("+caf\u{fffd}"));
+    assert!(patch.snapshot().is_none());
+
+    fs::write(&path, "caf\u{fffd}\n").unwrap();
+    let patch = Patch::from_bytes(&path, repo.diff_bytes(&change).unwrap());
+    assert!(repo.can_edit_hunks(&change, patch.snapshot().unwrap()));
+}
+
+#[test]
+fn hunk_edits_only_touch_the_selected_lines() {
+    let dir = init();
+    let root = dir.path();
+    let path = root.join("some [file].txt");
+    let base: String = (1..=45).map(|n| format!("line {n}\n")).collect();
+    let staged = base.replace("line 4\n", "stage me\n");
+    let kept = staged.replace("line 40\n", "keep me unstaged\n");
+    let edited = kept.replace("line 22\n", "discard me\n");
+    fs::write(&path, &base).unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "base"]);
+    git(root, &["config", "diff.noprefix", "true"]);
+    fs::write(&path, &edited).unwrap();
+
+    let repo = Repository::open(root).unwrap();
+    let change = find(&repo, "some [file].txt", Area::Working);
+    let patch = repo.diff(&change).unwrap();
+    let mut headers = hunk_headers(&patch);
+    let first = headers.next().unwrap();
+    let second = headers.next().unwrap();
+    assert_eq!(headers.count(), 1);
+    assert!(repo.can_edit_hunks(&change, &patch));
+    assert!(!repo.is_only_hunk_change(&change, &patch));
+    repo.edit_hunk(&change, &patch, first, HunkAction::Stage).unwrap();
+    assert_eq!(git(root, &["show", ":some [file].txt"]), staged.as_bytes());
+    assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+
+    assert!(repo.edit_hunk(&change, &patch, second, HunkAction::Discard).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+    let patch = repo.diff(&change).unwrap();
+    repo.edit_hunk(&change, &patch, second, HunkAction::Discard).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), kept);
+    assert_eq!(git(root, &["show", ":some [file].txt"]), staged.as_bytes());
+    let change = find(&repo, "some [file].txt", Area::Staged);
+    assert!(!repo.can_edit_hunks(&change, &repo.diff(&change).unwrap()));
+}
+
+#[test]
+fn discarding_a_deletion_hunk_restores_the_file_without_staging_it() {
+    let dir = init();
+    let root = dir.path();
+    let path = root.join("gone.txt");
+    fs::write(&path, "no final newline").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "base"]);
+    fs::remove_file(&path).unwrap();
+
+    let repo = Repository::open(root).unwrap();
+    let change = find(&repo, "gone.txt", Area::Working);
+    let patch = repo.diff(&change).unwrap();
+    let header = hunk_headers(&patch).next().unwrap();
+    assert!(repo.is_only_hunk_change(&change, &patch));
+    repo.edit_hunk(&change, &patch, header, HunkAction::Discard).unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), "no final newline");
+    assert!(!repo.has_changes().unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn hunk_edits_leave_the_executable_bit_untouched() {
+    let dir = init();
+    let root = dir.path();
+    let path = root.join("script.sh");
+    git(root, &["config", "core.filemode", "true"]);
+    fs::write(&path, "base\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "base"]);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let repo = Repository::open(root).unwrap();
+    for (action, content) in [(HunkAction::Stage, "staged\n"), (HunkAction::Discard, "discard\n")] {
+        fs::write(&path, content).unwrap();
+        let change = find(&repo, "script.sh", Area::Working);
+        let patch = repo.diff(&change).unwrap();
+        let header = hunk_headers(&patch).next().unwrap();
+        assert!(!repo.is_only_hunk_change(&change, &patch));
+        repo.edit_hunk(&change, &patch, header, action).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "staged\n");
+        assert_eq!(git(root, &["show", ":script.sh"]), b"staged\n");
+        assert!(git(root, &["diff", "--cached", "--summary"]).is_empty());
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o111, 0o111);
+    }
 }
 
 #[test]

@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 use anyhow::Result;
 
@@ -106,6 +109,34 @@ impl Status {
             .iter()
             .map(|change| rows.get(&(change.area, change.file.path.as_path())).copied())
             .collect()
+    }
+
+    pub fn preview_stage(&self, paths: &HashSet<PathBuf>) -> Self {
+        let staged: HashSet<_> = self
+            .changes
+            .iter()
+            .filter(|change| change.area == Area::Staged)
+            .map(|change| &change.file.path)
+            .collect();
+        let changes = self
+            .changes
+            .iter()
+            .filter_map(|change| {
+                let mut next = change.clone();
+                if paths.contains(&change.file.path) && change.action() == Some(IndexAction::Stage)
+                {
+                    if staged.contains(&change.file.path) {
+                        return None;
+                    }
+                    next.area = Area::Staged;
+                    if change.area == Area::Untracked {
+                        next.file.code = 'A';
+                    }
+                }
+                Some(next)
+            })
+            .collect();
+        Self { branch: self.branch.clone(), changes }
     }
 
     pub fn commit_state(&self) -> CommitState {

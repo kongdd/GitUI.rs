@@ -26,7 +26,7 @@ use gpui_component::{Root, WindowExt};
 use tempfile::tempdir;
 
 use super::{
-    Page, Update, Workspace, WorkspaceWindow,
+    Page, Workspace, WorkspaceWindow,
     history::{HistoryRequest, HistoryTarget},
 };
 use crate::{CloseRepository, NextFile, OpenSettings, PreviousFile, Refresh};
@@ -51,7 +51,7 @@ fn git(path: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-fn repository(path: &Path) -> PathBuf {
+pub(super) fn repository(path: &Path) -> PathBuf {
     fs::create_dir(path).unwrap();
     git(path, &["init", "-q", "-b", "main"]);
     git(path, &["config", "core.autocrlf", "false"]);
@@ -62,13 +62,13 @@ fn repository(path: &Path) -> PathBuf {
     path.canonicalize().unwrap()
 }
 
-fn commit_file(repo: &Path, content: &str, message: &str) {
+pub(super) fn commit_file(repo: &Path, content: &str, message: &str) {
     fs::write(repo.join("file.txt"), content).unwrap();
     git(repo, &["add", "file.txt"]);
     git(repo, &["commit", "-qm", message]);
 }
 
-fn open_workspace(config: &Path, paths: Vec<PathBuf>) -> (TestApp, TestAppWindow<Root>) {
+pub(super) fn open_workspace(config: &Path, paths: Vec<PathBuf>) -> (TestApp, TestAppWindow<Root>) {
     let mut app = TestApp::with_text_system_and_assets(
         Arc::new(gpui::NoopTextSystem::new()),
         Arc::new(gpui_kit_assets::Assets),
@@ -94,11 +94,11 @@ fn view(root: &Root, cx: &App) -> Entity<Workspace> {
     root.view().clone().downcast::<WorkspaceWindow>().unwrap().read(cx).0.clone()
 }
 
-fn inspect<R>(window: &TestAppWindow<Root>, f: impl FnOnce(&Workspace, &App) -> R) -> R {
+pub(super) fn inspect<R>(window: &TestAppWindow<Root>, f: impl FnOnce(&Workspace, &App) -> R) -> R {
     window.read(|root, cx| f(view(root, cx).read(cx), cx))
 }
 
-fn update(
+pub(super) fn update(
     window: &mut TestAppWindow<Root>,
     f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
 ) {
@@ -293,7 +293,8 @@ fn stages_and_commits_with_preview_navigation() {
     update(&mut window, |this, window, cx| {
         let changes = this.tree().unwrap().catalog.status.changes.clone();
         assert_eq!(changes[0].area, Area::Untracked);
-        this.update(Update::Index(changes), window, cx);
+        this.change_index(changes, window, cx);
+        assert_eq!(this.tree().unwrap().catalog.status.changes[0].area, Area::Staged);
     });
     inspect(&window, |this, _| {
         let tree = this.tree().unwrap();

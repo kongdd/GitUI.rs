@@ -15,7 +15,7 @@ mod status;
 mod sync;
 mod watch;
 
-pub use diff::{ChangedFile, LineStats};
+pub use diff::{ChangedFile, HunkAction, LineStats};
 pub use history::read::{CommitSummary, RefGroup, Reference};
 pub use status::{
     Area, Change, ChangeGroup, ChangeStats, IndexAction, PendingStats, RemovalAction, Status,

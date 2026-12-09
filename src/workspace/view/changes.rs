@@ -17,8 +17,8 @@ use gpui_component::{
 };
 
 use super::{
-    BORDER, ChangeSelection, HISTORY_ROW_HEIGHT, MUTED, PANE_TOP_INSET, PAPER, Page, Update,
-    Workspace, Worktree, change_stats, column, disclosure, line_count_chips, row, svg_image,
+    BORDER, ChangeSelection, HISTORY_ROW_HEIGHT, MUTED, PANE_TOP_INSET, PAPER, Page, Workspace,
+    Worktree, change_stats, column, disclosure, line_count_chips, row, svg_image,
 };
 
 static SPARKLES: LazyLock<Arc<Image>> =
@@ -106,7 +106,7 @@ impl Workspace {
             move |this, _, window, cx| {
                 if let Some(tree) = this.tree() {
                     let files = selection.files(&tree.catalog.status.changes);
-                    this.update(Update::Index(files), window, cx);
+                    this.change_index(files, window, cx);
                 }
             },
         ));
@@ -316,7 +316,7 @@ fn commit_button(id: &'static str, enabled: bool) -> Button {
     }))
 }
 
-fn action_button(id: &'static str, enabled: bool) -> Button {
+pub(super) fn action_button(id: &'static str, enabled: bool) -> Button {
     Button::new(id)
         .secondary()
         .xsmall()
