@@ -1,13 +1,17 @@
+#[cfg(test)]
+#[path = "../../../tests/workspace/image_layout.rs"]
+mod tests;
+
 use std::sync::Arc;
 
 use gitui_rs::{
     git::{Area, ChangedFile, HunkAction},
-    patch::{Preview, path_change_spans},
+    patch::{Patch, Preview, path_change_spans},
     ui::repo_name,
 };
 use gpui::{
-    AnyElement, Context, Div, ElementId, FontWeight, HighlightStyle, MouseButton, Stateful,
-    StyledText, div, prelude::*, px, rgb,
+    AnyElement, Context, Div, ElementId, FontWeight, HighlightStyle, MouseButton, ObjectFit,
+    RenderImage, Stateful, StyledText, div, img, prelude::*, px, rgb,
 };
 use gpui_base::TextSelection;
 use gpui_component::{
@@ -19,7 +23,7 @@ use super::{
     ChangeSelection, HOVER, MUTED, PAPER, UNTRACKED, Workspace, Worktree, changes::action_button,
     column, diff, disclosure, line_counts, notice, row, scroll,
 };
-use crate::workspace::HunkTarget;
+use crate::workspace::{FilePreview, HunkTarget};
 
 pub(super) const EXPAND_CONTROL_HEIGHT: f32 = 29.;
 const RENAME_ARROW: &str = " → ";
@@ -171,59 +175,91 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let preview = tree.previews.get(index)?;
         self.request_preview(index, cx);
-        let cx = &*cx;
         Some(match preview {
             Preview::Loading => notice("Loading diff…").into_any_element(),
-            Preview::Ready(Ok(patch)) if !patch.text().is_empty() => {
-                let tab = self.tab().unwrap();
-                let tab_id = tab.message.entity_id();
-                let editable = tree
-                    .file(index)
-                    .1
-                    .zip(patch.snapshot())
-                    .filter(|(change, snapshot)| tree.repo.can_edit_hunks(change, snapshot));
-                let pending = editable
-                    .zip(self.pending_stage.as_ref().and_then(|pending| pending.hunk()))
-                    .filter(|((change, snapshot), target)| {
-                        target.tab == tab_id
-                            && *change == &target.change
-                            && Arc::ptr_eq(snapshot, &target.patch)
-                    })
-                    .map(|(_, target)| target.header.as_str());
-                let controls = editable.map(|(change, snapshot)| {
-                    move |line, header: &str| {
-                        self.hunk_actions(
-                            line,
-                            HunkTarget {
-                                tab: tab_id,
-                                change: change.clone(),
-                                patch: snapshot.clone(),
-                                header: header.to_owned(),
-                            },
-                            cx,
-                        )
-                    }
-                });
-                diff::view(
-                    patch,
-                    tab.summary.file_row(index),
-                    tab.split_diff,
-                    pending,
-                    controls.as_ref().map(|controls| controls as _),
+            Preview::Ready(Ok(FilePreview::Image { before, after, deleted, patch })) => column()
+                .child(
+                    row()
+                        .items_stretch()
+                        .gap_x(px(1.))
+                        .bg(rgb(super::BORDER))
+                        .child(image_pane(
+                            "Before",
+                            before.as_ref().map(|image| image.read(cx)),
+                            *deleted,
+                        ))
+                        .child(image_pane(
+                            "After",
+                            after.as_ref().map(|image| image.read(cx)),
+                            false,
+                        )),
                 )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                        if TextSelection::is_selectable_at(event.position, window, cx) {
-                            this.focus.focus(window, cx);
-                        }
-                    }),
-                )
-                .into_any_element()
+                .when_some(patch.as_ref(), |view, patch| {
+                    view.child(self.text_preview(tree, index, patch, cx))
+                })
+                .into_any_element(),
+            Preview::Ready(Ok(FilePreview::Text(patch))) => {
+                self.text_preview(tree, index, patch, cx)
             }
-            Preview::Ready(Ok(_)) => notice("No textual changes").into_any_element(),
             Preview::Ready(Err(error)) => notice(error.to_string()).into_any_element(),
         })
+    }
+
+    fn text_preview(
+        &self,
+        tree: &Worktree,
+        index: usize,
+        patch: &Patch,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if patch.text().is_empty() {
+            return notice("No textual changes").into_any_element();
+        }
+        let tab = self.tab().unwrap();
+        let tab_id = tab.message.entity_id();
+        let editable = tree
+            .file(index)
+            .1
+            .zip(patch.snapshot())
+            .filter(|(change, snapshot)| tree.repo.can_edit_hunks(change, snapshot));
+        let pending = editable
+            .zip(self.pending_stage.as_ref().and_then(|pending| pending.hunk()))
+            .filter(|((change, snapshot), target)| {
+                target.tab == tab_id
+                    && *change == &target.change
+                    && Arc::ptr_eq(snapshot, &target.patch)
+            })
+            .map(|(_, target)| target.header.as_str());
+        let controls = editable.map(|(change, snapshot)| {
+            move |line, header: &str| {
+                self.hunk_actions(
+                    line,
+                    HunkTarget {
+                        tab: tab_id,
+                        change: change.clone(),
+                        patch: snapshot.clone(),
+                        header: header.to_owned(),
+                    },
+                    cx,
+                )
+            }
+        });
+        diff::view(
+            patch,
+            tab.summary.file_row(index),
+            tab.split_diff,
+            pending,
+            controls.as_ref().map(|controls| controls as _),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                if TextSelection::is_selectable_at(event.position, window, cx) {
+                    this.focus.focus(window, cx);
+                }
+            }),
+        )
+        .into_any_element()
     }
 
     fn hunk_actions(&self, line: usize, target: HunkTarget, cx: &Context<Self>) -> Stateful<Div> {
@@ -261,6 +297,59 @@ impl Workspace {
                 ),
             )
     }
+}
+
+fn image_pane(label: &'static str, image: Option<&Arc<RenderImage>>, deleted: bool) -> Div {
+    row()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .justify_center()
+        .px_3()
+        .py(px(4.))
+        .bg(rgb(PAPER))
+        .map(|pane| match image {
+            Some(image) => pane.child(image_preview(image, deleted)),
+            None => pane.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child("No image")),
+        })
+        .child(
+            div()
+                .absolute()
+                .top(px(4.))
+                .left(px(4.))
+                .px(px(3.))
+                .rounded(px(2.))
+                .bg(rgb(PAPER).opacity(0.92))
+                .text_size(px(10.))
+                .line_height(px(14.))
+                .text_color(rgb(MUTED))
+                .child(label),
+        )
+}
+
+fn image_preview(image: &Arc<RenderImage>, deleted: bool) -> Div {
+    let size = image.size(0);
+    let scale = (360. / size.height.0 as f32).min(1.);
+    let width = px(size.width.0 as f32 * scale);
+    let height = px(size.height.0 as f32 * scale);
+    div()
+        .relative()
+        .w(width)
+        .min_w_0()
+        .max_w_full()
+        .h(height)
+        .child(img(image.clone()).w(width).max_w_full().h(height).object_fit(ObjectFit::Contain))
+        .when(deleted, |preview| {
+            preview.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top((height - px(2.)).max(px(0.)) / 2.)
+                    .h(px(2.))
+                    .bg(rgb(0xd1242f)),
+            )
+        })
 }
 
 pub(super) fn file_header_height(working: bool) -> f32 {

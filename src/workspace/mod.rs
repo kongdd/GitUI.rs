@@ -42,6 +42,7 @@ use gpui_component::input::TextareaState;
 
 use gitui_rs::git::history::HistoryOperation;
 use history::CommitSelection;
+use preview::{CachedPreview, FilePreview};
 use projects::ProjectTab;
 use stage::PendingStage;
 pub use view::WorkspaceWindow;
@@ -274,7 +275,7 @@ struct Worktree {
     catalog: Arc<Catalog>,
     page: Page,
     commit_files: Arc<[ChangedFile]>,
-    previews: Previews<Patch>,
+    previews: Previews<CachedPreview>,
     detail_file: Option<usize>,
 }
 
@@ -342,19 +343,16 @@ impl Worktree {
         }
     }
 
-    fn patch_job(&self, index: usize) -> impl FnOnce() -> Result<Patch> + Send + 'static {
+    fn preview_job(&self, index: usize) -> impl FnOnce() -> Result<FilePreview> + Send + 'static {
         let repo = self.repo.clone();
         let catalog = self.catalog.clone();
         let path = self.file(index).0.path.clone();
         let page = self.page;
         move || match page {
-            Page::Working => {
-                let bytes = repo.diff_bytes(&catalog.status.changes[index])?;
-                Ok(Patch::from_bytes(&path, bytes))
-            }
+            Page::Working => FilePreview::working(&repo, &catalog.status.changes[index]),
             Page::Commit(commit) => {
                 let text = repo.commit_diff(&catalog.commits[commit], &path)?;
-                Ok(Patch::new(&path, text))
+                Ok(FilePreview::Text(Patch::new(&path, text)))
             }
         }
     }

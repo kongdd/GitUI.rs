@@ -64,7 +64,7 @@ pub(super) fn view(
 ) -> Stateful<Div> {
     // Leave two ranges per file so a drag inside one split pane stays in that pane.
     let source = PatchView { patch, first_line: file_row as u64 * 2 * VISIBLE_LINES as u64 };
-    let mut lines = patch::lines(patch.text());
+    let mut lines = patch.lines();
     let visible: Vec<_> = lines.by_ref().take(VISIBLE_LINES).collect();
     let omitted = lines.next();
     // A truncated hunk may contain edits that the user cannot see.

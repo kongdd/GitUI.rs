@@ -6,6 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 
+mod contents;
 mod diff;
 pub mod github;
 pub mod history;
@@ -15,6 +16,7 @@ mod status;
 mod sync;
 mod watch;
 
+pub use contents::ChangeSide;
 pub use diff::{ChangedFile, HunkAction, LineStats};
 pub use history::read::{CommitSummary, RefGroup, Reference};
 pub use status::{

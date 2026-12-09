@@ -6,15 +6,12 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-use gitui_rs::{
-    git::{Area, Change, HunkAction, IndexAction, Repository, Status},
-    patch::Patch,
-};
-use gpui::{Context, ListOffset, PromptLevel, Window};
+use gitui_rs::git::{Area, Change, HunkAction, IndexAction, Repository, Status};
+use gpui::{App, Context, ListOffset, PromptLevel, Window};
 
-use super::{HunkTarget, Page, Summary, Tab, Workspace, Worktree};
+use super::{FilePreview, HunkTarget, Page, Summary, Tab, Workspace, Worktree};
 
-type IndexPreview = Option<(usize, Result<Patch>)>;
+type IndexPreview = Option<(usize, Result<FilePreview>)>;
 
 enum IndexEdit {
     Files(Vec<Change>),
@@ -79,12 +76,7 @@ impl IndexEdit {
                     .clone()
                     .find(|(_, change)| change.area == area)
                     .or_else(|| changes.into_iter().next())
-                    .map(|(index, change)| {
-                        let patch = repo
-                            .diff_bytes(change)
-                            .map(|bytes| Patch::from_bytes(&change.file.path, bytes));
-                        (index, patch)
-                    })
+                    .map(|(index, change)| (index, FilePreview::working(repo, change)))
             }
             _ => None,
         };
@@ -161,9 +153,7 @@ impl Workspace {
             window,
             cx,
             move || edit.write(&repo),
-            move |this, result, _, _| {
-                this.finish_index_edit(result, &paths);
-            },
+            move |this, result, _, cx| this.finish_index_edit(result, &paths, cx),
         );
     }
 
@@ -171,6 +161,7 @@ impl Workspace {
         &mut self,
         result: Result<(Status, IndexPreview)>,
         paths: &HashSet<PathBuf>,
+        cx: &mut App,
     ) {
         self.index_edit_files = None;
         let pending = self.pending_stage.take();
@@ -186,7 +177,7 @@ impl Workspace {
         };
         match result {
             Ok((status, preview)) => {
-                tab.refresh_index(status, |path| paths.contains(path), preview);
+                tab.refresh_index(status, |path| paths.contains(path), preview, cx);
                 if let Some((tree, summary)) = projected {
                     let rows = tab.tree.catalog.status.previous_rows(&tree.catalog.status);
                     summary.carry_scroll_to(&tab.summary, &rows);

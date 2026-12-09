@@ -4,8 +4,8 @@ use std::{fs, path::Path, process::Command};
 use std::os::unix::fs::PermissionsExt as _;
 
 use gitui_rs::git::{
-    Area, Change, ChangeStats, CommitMode, CommitState, HunkAction, IndexAction, LineStats,
-    PendingStats, Repository, SyncAction,
+    Area, Change, ChangeSide, ChangeStats, CommitMode, CommitState, HunkAction, IndexAction,
+    LineStats, PendingStats, Repository, SyncAction,
 };
 use gitui_rs::{history_graph::HistoryGraph, patch::Patch};
 use tempfile::{TempDir, tempdir};
@@ -34,6 +34,54 @@ fn find(repo: &Repository, path: &str, area: Area) -> Change {
         .into_iter()
         .find(|change| change.file.path == Path::new(path) && change.area == area)
         .unwrap()
+}
+
+#[test]
+fn change_contents_reads_both_git_versions_within_the_byte_limit() {
+    use ChangeSide::{After, Before};
+
+    let dir = init();
+    let root = dir.path();
+    let name = "some [file].png";
+    let path = root.join(name);
+    let repo = Repository::open(root).unwrap();
+    fs::write(&path, b"head").unwrap();
+    git(root, &["--literal-pathspecs", "add", name]);
+    git(root, &["commit", "-m", "base"]);
+
+    fs::write(&path, b"index").unwrap();
+    git(root, &["--literal-pathspecs", "add", name]);
+    fs::write(&path, b"working").unwrap();
+    let read = |area, side, limit| repo.change_contents(&find(&repo, name, area), side, limit);
+    assert_eq!(read(Area::Working, Before, 5).as_deref(), Some(b"index".as_slice()));
+    assert_eq!(read(Area::Working, After, 7).as_deref(), Some(b"working".as_slice()));
+    assert!(read(Area::Working, After, 6).is_none());
+    assert_eq!(read(Area::Staged, Before, 4).as_deref(), Some(b"head".as_slice()));
+    assert_eq!(read(Area::Staged, After, 5).as_deref(), Some(b"index".as_slice()));
+    assert!(read(Area::Staged, After, 4).is_none());
+
+    fs::remove_file(path).unwrap();
+    assert!(read(Area::Working, After, 7).is_none());
+    assert_eq!(read(Area::Working, Before, 5).as_deref(), Some(b"index".as_slice()));
+    git(root, &["add", "-u"]);
+    assert!(read(Area::Staged, After, 7).is_none());
+    assert_eq!(read(Area::Staged, Before, 4).as_deref(), Some(b"head".as_slice()));
+}
+
+#[test]
+fn change_contents_uses_the_old_path_before_a_rename() {
+    let dir = init();
+    let root = dir.path();
+    fs::write(root.join("old.png"), b"image").unwrap();
+    git(root, &["add", "old.png"]);
+    git(root, &["commit", "-m", "base"]);
+    git(root, &["mv", "old.png", "new.png"]);
+    let repo = Repository::open(root).unwrap();
+    let change = find(&repo, "new.png", Area::Staged);
+    assert_eq!(change.file.old_path.as_deref(), Some(Path::new("old.png")));
+    for side in [ChangeSide::Before, ChangeSide::After] {
+        assert_eq!(repo.change_contents(&change, side, 5).as_deref(), Some(b"image".as_slice()));
+    }
 }
 
 fn hunk_headers(patch: &str) -> impl Iterator<Item = &str> {

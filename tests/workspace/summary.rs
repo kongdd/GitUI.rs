@@ -4,16 +4,18 @@ use gitui_rs::{
     git::{Area, HunkAction},
     patch::Preview,
 };
-use gpui::{ListOffset, px};
+use gpui::{App, ListOffset, px};
 use tempfile::tempdir;
 
 use crate::workspace::{
-    HunkTarget, Tab,
+    FilePreview, HunkTarget, Tab,
     tests::{commit_file, inspect, open_workspace, repository, update},
 };
 
 fn first_hunk(tab: &Tab) -> Arc<HunkTarget> {
-    let Some(Preview::Ready(Ok(patch))) = tab.tree.previews.get(0) else { panic!("no patch") };
+    let Some(Preview::Ready(Ok(FilePreview::Text(patch)))) = tab.tree.previews.get(0) else {
+        panic!("no patch");
+    };
     Arc::new(HunkTarget {
         tab: tab.message.entity_id(),
         change: tab.tree.catalog.status.changes[0].clone(),
@@ -41,8 +43,8 @@ fn staging_a_hunk_preserves_the_scroll_anchor_and_other_previews() {
         let tab = this.tab_mut().unwrap();
         for index in 0..2 {
             tab.tree.previews.expand(index);
-            let patch = tab.tree.patch_job(index)();
-            tab.finish_preview(index, patch);
+            let patch = tab.tree.preview_job(index)();
+            tab.finish_preview(index, patch, cx);
         }
         let target = first_hunk(tab);
         tab.summary
@@ -72,12 +74,201 @@ fn staging_a_hunk_preserves_the_scroll_anchor_and_other_previews() {
             ListOffset { item_ix: tab.summary.file_rows[working], offset_in_item: px(18.) }
         );
         let ready = |index| match tree.previews.get(index) {
-            Some(Preview::Ready(Ok(patch))) => patch.text(),
+            Some(Preview::Ready(Ok(FilePreview::Text(patch)))) => patch.text(),
             _ => panic!("preview {index} was not ready"),
         };
         assert!(ready(working).contains("+keep me"));
         assert!(!ready(working).contains("+stage me"));
         assert!(ready(index(Area::Untracked)).contains("+other preview"));
+    });
+}
+
+#[test]
+fn image_preview_survives_staging_and_uses_the_index_version() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    let path = repo.join("pixel.PNG");
+    image::RgbaImage::from_pixel(2, 1, image::Rgba([255, 0, 0, 255])).save(&path).unwrap();
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    app.run_until_parked();
+
+    let assert_image = |tab: &Tab, cx: &App| {
+        let Some(Preview::Ready(Ok(FilePreview::Image {
+            before: None,
+            after: Some(image),
+            deleted: false,
+            ..
+        }))) = tab.tree.previews.get(0)
+        else {
+            panic!("image preview was not ready");
+        };
+        let image = image.read(cx);
+        assert_eq!(image.size(0), gpui::size(2.into(), 1.into()));
+        assert_eq!(&image.as_bytes(0).unwrap()[..4], &[0, 0, 255, 255]);
+    };
+    update(&mut window, |this, window, cx| {
+        this.watch.take();
+        let tab = this.tab_mut().unwrap();
+        tab.tree.previews.expand(0);
+        tab.finish_preview(0, tab.tree.preview_job(0)(), cx);
+        assert_image(tab, cx);
+        let changes = tab.tree.catalog.status.changes.clone();
+        this.change_index(changes, window, cx);
+    });
+    app.run_until_parked();
+
+    // Removing the working copy must not affect the staged preview.
+    fs::remove_file(path).unwrap();
+    update(&mut window, |this, _, cx| {
+        let tab = this.tab_mut().unwrap();
+        assert_eq!(tab.tree.catalog.status.changes[0].area, Area::Staged);
+        assert_image(tab, cx);
+        tab.finish_preview(0, tab.tree.preview_job(0)(), cx);
+        assert_image(tab, cx);
+    });
+}
+
+#[test]
+fn image_preview_releases_textures_on_replacement_and_collapse() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    image::RgbaImage::new(2, 2).save(repo.join("image.png")).unwrap();
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    app.run_until_parked();
+
+    let load = |window: &mut _| {
+        update(window, |this, window, cx| {
+            this.watch.take();
+            this.show_detail_file(Some(0), window, cx);
+            let tab = this.tab_mut().unwrap();
+            tab.finish_preview(0, tab.tree.preview_job(0)(), cx);
+        });
+        inspect(window, |this, cx| {
+            let Some(Preview::Ready(Ok(FilePreview::Image { after: Some(image), .. }))) =
+                this.tree().unwrap().previews.get(0)
+            else {
+                panic!("image preview was not ready");
+            };
+            image.read(cx).clone()
+        })
+    };
+    let first = load(&mut window);
+    window.draw();
+    window.update(|_, window, _| assert!(window.has_image_atlas_entry(&first)));
+
+    let second = load(&mut window);
+    window.draw();
+    window.update(|_, window, _| {
+        assert!(!window.has_image_atlas_entry(&first));
+        assert!(window.has_image_atlas_entry(&second));
+    });
+
+    update(&mut window, |this, _, cx| this.select_file(0, None, cx));
+    window.update(|_, window, _| assert!(!window.has_image_atlas_entry(&second)));
+}
+
+#[test]
+fn image_comparison_keeps_the_original_when_the_file_is_deleted() {
+    let dir = tempdir().unwrap();
+    let path = repository(&dir.path().join("repo"));
+    let image = path.join("image.png");
+    let save = |color| image::RgbaImage::from_pixel(2, 2, image::Rgba(color)).save(&image).unwrap();
+    save([255, 0, 0, 255]);
+    let repo = gitui_rs::git::Repository::open(&path).unwrap();
+    repo.change_index_batch(&repo.status().unwrap().changes).unwrap();
+    repo.commit("Add image").unwrap();
+    save([0, 255, 0, 255]);
+
+    let preview = || {
+        let changes = repo.status().unwrap().changes;
+        FilePreview::working(&repo, &changes[0]).unwrap()
+    };
+    let FilePreview::Image {
+        before: Some(before),
+        after: Some(after),
+        deleted: false,
+        patch: None,
+    } = preview()
+    else {
+        panic!("modified image should have both versions");
+    };
+    assert_eq!(&before.as_bytes(0).unwrap()[..4], &[0, 0, 255, 255]);
+    assert_eq!(&after.as_bytes(0).unwrap()[..4], &[0, 255, 0, 255]);
+
+    fs::remove_file(image).unwrap();
+    let FilePreview::Image { before: Some(before), after: None, deleted: true, .. } = preview()
+    else {
+        panic!("deleted image should only show its original version");
+    };
+    assert_eq!(&before.as_bytes(0).unwrap()[..4], &[0, 0, 255, 255]);
+}
+
+#[cfg(unix)]
+#[test]
+fn raster_preview_shows_mode_only_changes() {
+    use std::{os::unix::fs::PermissionsExt as _, process::Command};
+
+    let dir = tempdir().unwrap();
+    let root = repository(&dir.path().join("repo"));
+    let image = root.join("image.png");
+    image::RgbaImage::new(2, 2).save(&image).unwrap();
+    assert!(
+        Command::new("git")
+            .current_dir(&root)
+            .args(["config", "core.filemode", "true"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::set_permissions(&image, fs::Permissions::from_mode(0o644)).unwrap();
+    let repo = gitui_rs::git::Repository::open(&root).unwrap();
+    repo.change_index_batch(&repo.status().unwrap().changes).unwrap();
+    fs::set_permissions(&image, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let status = repo.status().unwrap();
+    let FilePreview::Image { before: Some(_), after: Some(_), patch: Some(patch), .. } =
+        FilePreview::working(&repo, &status.changes[0]).unwrap()
+    else {
+        panic!("expected two images and the mode change");
+    };
+    let lines: Vec<_> = patch.lines().map(|line| line.text).collect();
+    assert_eq!(lines, ["old mode 100644", "new mode 100755"]);
+}
+
+#[test]
+fn svg_preview_keeps_the_text_diff_and_ignores_linked_images() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    let linked = dir.path().join("linked.png");
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 255, 0, 255])).save(&linked).unwrap();
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 2 1">
+  <rect width="1" height="1" fill="red"/>
+  <image x="1" width="1" height="1" xlink:href="{}"/>
+</svg>
+"#,
+        linked.display()
+    );
+    fs::write(repo.join("image.svg"), svg).unwrap();
+    let (app, window) = open_workspace(dir.path(), vec![repo]);
+    app.run_until_parked();
+
+    inspect(&window, |this, _| {
+        let preview = this.tab().unwrap().tree.preview_job(0)().unwrap();
+        let FilePreview::Image {
+            before: None,
+            after: Some(image),
+            deleted: false,
+            patch: Some(patch),
+        } = preview
+        else {
+            panic!("expected rendered SVG and text diff");
+        };
+        assert_eq!(image.size(0), gpui::size(192.into(), 96.into()));
+        let pixels = image.as_bytes(0).unwrap();
+        assert_eq!(&pixels[..4], &[0, 0, 255, 255]);
+        assert_eq!(&pixels[96 * 4..97 * 4], &[0, 0, 0, 0]);
+        assert!(patch.text().contains("+  <rect"));
     });
 }
 
@@ -134,8 +325,8 @@ fn a_failed_index_write_restores_the_original_hunk() {
         this.watch.take();
         let tab = this.tab_mut().unwrap();
         tab.tree.previews.expand(0);
-        let patch = tab.tree.patch_job(0)();
-        tab.finish_preview(0, patch);
+        let patch = tab.tree.preview_job(0)();
+        tab.finish_preview(0, patch, cx);
         let target = first_hunk(tab);
         this.edit_hunk(HunkAction::Stage, target, window, cx);
         assert!(this.pending_stage.as_ref().unwrap().hunk().is_none());

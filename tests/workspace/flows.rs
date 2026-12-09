@@ -26,7 +26,7 @@ use gpui_component::{Root, WindowExt};
 use tempfile::tempdir;
 
 use super::{
-    Catalog, Page, Workspace, WorkspaceWindow, Worktree,
+    Catalog, FilePreview, Page, Workspace, WorkspaceWindow, Worktree,
     history::{HistoryRequest, HistoryTarget},
 };
 use crate::{CloseRepository, NextFile, OpenSettings, PreviousFile, Refresh};
@@ -231,7 +231,7 @@ fn assert_patch(window: &mut TestAppWindow<Root>, app: &TestApp, added: &str) {
     inspect(window, |this, _| {
         let tree = this.tree().unwrap();
         assert_eq!(tree.detail_file, Some(0));
-        let Some(Preview::Ready(Ok(patch))) = tree.previews.get(0) else {
+        let Some(Preview::Ready(Ok(FilePreview::Text(patch)))) = tree.previews.get(0) else {
             panic!("selected file has no patch");
         };
         assert!(patch.text().lines().any(|line| line == added), "{}", patch.text());
@@ -252,7 +252,9 @@ fn renders_highlighted_replacements_in_both_diff_layouts() {
     dispatch(&mut window, NextFile);
     assert_patch(&mut window, &app, "+\tprintln!(\"你好 new\");");
     inspect(&window, |this, _| {
-        let Some(Preview::Ready(Ok(patch))) = this.tree().unwrap().previews.get(0) else {
+        let Some(Preview::Ready(Ok(FilePreview::Text(patch)))) =
+            this.tree().unwrap().previews.get(0)
+        else {
             panic!("selected file has no patch");
         };
         assert!(!patch.tokens(2, true).is_empty());

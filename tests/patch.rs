@@ -1,4 +1,8 @@
-use gitui_rs::patch::{Kind, SplitRow::*, lines, path_change_spans, replacement_spans, split_rows};
+use std::path::Path;
+
+use gitui_rs::patch::{
+    Kind, Patch, SplitRow::*, lines, path_change_spans, replacement_spans, split_rows,
+};
 
 #[test]
 fn split_diff_aligns_context_and_replacements_and_keeps_hunks_separate() {
@@ -30,6 +34,16 @@ fn numbers_unified_diff_lines_on_each_side() {
     assert_eq!((lines[3].old, lines[3].new), (Some(4), Some(5)));
     assert_eq!((lines[5].old, lines[6].new), (Some(10), Some(11)));
     assert_eq!(lines[3].text, "same");
+}
+
+#[test]
+fn image_patch_hides_only_the_binary_notice_and_keeps_the_snapshot() {
+    let binary = "Binary files a/icon.png and b/icon.png differ";
+    let raw = format!("old mode 100644\nnew mode 100755\n{binary}\n@@ -0,0 +1 @@\n+{binary}\n");
+    let patch = Patch::for_image(Path::new("icon.png"), raw.clone().into_bytes());
+    let visible: Vec<_> = patch.lines().map(|line| line.text).collect();
+    assert_eq!(visible, ["old mode 100644", "new mode 100755", "@@ -0,0 +1 @@", binary]);
+    assert_eq!(patch.snapshot().unwrap().as_ref(), raw);
 }
 
 #[test]

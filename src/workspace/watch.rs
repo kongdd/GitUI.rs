@@ -1,13 +1,12 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::Result;
-use gitui_rs::{
-    git::{Change, RefreshScope, Repository, Status, Watch},
-    patch::Patch,
-};
-use gpui::{AsyncApp, BackgroundExecutor, Context, ScrollHandle, WeakEntity};
+use gitui_rs::git::{Change, RefreshScope, Repository, Status, Watch};
+use gpui::{App, AsyncApp, BackgroundExecutor, Context, ScrollHandle, WeakEntity};
 
-use super::{Catalog, Page, Summary, Tab, Workspace, Worktree, projects::HistoryPreload};
+use super::{
+    Catalog, FilePreview, Page, Summary, Tab, Workspace, Worktree, projects::HistoryPreload,
+};
 
 const BATCH: Duration = Duration::from_millis(180);
 const POLL: Duration = Duration::from_secs(5);
@@ -289,7 +288,8 @@ impl Tab {
         &mut self,
         status: Status,
         affected: impl Fn(&Path) -> bool,
-        preview: Option<(usize, Result<Patch>)>,
+        preview: Option<(usize, Result<FilePreview>)>,
+        cx: &mut App,
     ) {
         let before = self.tree.catalog.clone();
         let was_focused = self
@@ -298,12 +298,12 @@ impl Tab {
             .is_some_and(|index| affected(&before.status.changes[index].file.path));
         self.set_catalog(before.with_status(status));
         self.refresh_working(&before.status, |change| affected(&change.file.path), false);
-        if let Some((index, patch)) = preview {
+        if let Some((index, content)) = preview {
             self.tree.previews.expand(index);
             if was_focused {
                 self.tree.detail_file = Some(index);
             }
-            self.finish_preview(index, patch);
+            self.finish_preview(index, content, cx);
         }
     }
 
