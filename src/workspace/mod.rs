@@ -251,15 +251,8 @@ impl Catalog {
 
     fn commit_refs(&self, index: usize) -> impl Iterator<Item = (&RefGroup, &Reference)> {
         let commit = &self.commits[index];
-        self.locations.iter().flat_map(move |group| {
-            group
-                .refs
-                .iter()
-                .filter(move |reference| {
-                    reference.points_to(commit) && !self.filter.is_hidden(group, reference)
-                })
-                .map(move |reference| (group, reference))
-        })
+        RefGroup::commit_refs(&self.locations, commit)
+            .filter(|(group, reference)| !self.filter.is_hidden(group, reference))
     }
 }
 

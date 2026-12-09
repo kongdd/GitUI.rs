@@ -848,6 +848,38 @@ fn fetches_pulls_and_pushes_only_the_tracked_branch() {
 }
 
 #[test]
+fn pushes_only_the_selected_tag_to_the_selected_remote_without_an_upstream() {
+    let (source, origin) = repository_with_remote();
+    let path = source.path();
+    let backup = tempdir().unwrap();
+    git(backup.path(), &["init", "--bare", "-b", "main"]);
+    git(path, &["remote", "add", "backup", backup.path().to_str().unwrap()]);
+    git(path, &["switch", "--detach"]);
+    git(path, &["-c", "tag.gpgSign=false", "tag", "v1"]);
+    git(path, &["-c", "tag.gpgSign=false", "tag", "-a", "other", "-m", "Do not send"]);
+    git(path, &["config", "push.followTags", "true"]);
+    let repo = Repository::open(path).unwrap();
+    let targets = repo.sync_targets().unwrap();
+    assert_eq!(targets.remotes(), ["backup", "origin"]);
+    assert!(!targets.allows(SyncAction::Push));
+    assert!(repo.push_tag("v1", "missing").is_err());
+    assert!(repo.push_tag("*", "backup").is_err());
+
+    repo.push_tag("v1", "backup").unwrap();
+    let refs = ["for-each-ref", "--format=%(refname)"];
+    assert_eq!(git(origin.path(), &refs), b"refs/heads/main\n");
+    assert_eq!(git(backup.path(), &refs), b"refs/tags/v1\n");
+    let tag = ["rev-parse", "refs/tags/v1"];
+    let pushed = git(backup.path(), &tag);
+    assert_eq!(pushed, git(path, &tag));
+
+    git(path, &["commit", "--allow-empty", "-m", "Another commit"]);
+    git(path, &["-c", "tag.gpgSign=false", "tag", "-f", "v1"]);
+    assert!(repo.push_tag("v1", "backup").is_err());
+    assert_eq!(git(backup.path(), &tag), pushed);
+}
+
+#[test]
 fn sync_rejects_diverged_histories_and_stale_upstreams() {
     let (source, remote) = repository_with_remote();
     let clone = tracking_clone(remote.path());

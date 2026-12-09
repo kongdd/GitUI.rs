@@ -26,7 +26,7 @@ impl SyncAction {
 
 #[derive(Default, PartialEq, Eq)]
 pub struct SyncTargets {
-    has_remotes: bool,
+    remotes: Vec<String>,
     upstream: Option<Upstream>,
 }
 
@@ -40,9 +40,13 @@ struct Upstream {
 impl SyncTargets {
     pub fn allows(&self, action: SyncAction) -> bool {
         match action {
-            SyncAction::Fetch => self.has_remotes,
+            SyncAction::Fetch => !self.remotes.is_empty(),
             _ => self.upstream.is_some(),
         }
+    }
+
+    pub fn remotes(&self) -> &[String] {
+        &self.remotes
     }
 
     pub fn upstream_label(&self) -> Option<String> {
@@ -65,13 +69,16 @@ impl Repository {
     }
 
     pub(super) fn remote_targets(&self) -> Result<SyncTargets> {
-        let remotes = text(&self.run(["remote"])?);
-        let has_remotes = !remotes.is_empty();
-        let upstream = if has_remotes { self.upstream(&remotes)? } else { None };
-        Ok(SyncTargets { has_remotes, upstream })
+        let remotes = self.remotes()?;
+        let upstream = if remotes.is_empty() { None } else { self.upstream(&remotes)? };
+        Ok(SyncTargets { remotes, upstream })
     }
 
-    fn upstream(&self, remotes: &str) -> Result<Option<Upstream>> {
+    fn remotes(&self) -> Result<Vec<String>> {
+        Ok(text(&self.run(["remote"])?).lines().map(str::to_owned).collect())
+    }
+
+    fn upstream(&self, remotes: &[String]) -> Result<Option<Upstream>> {
         let output = self.output(["symbolic-ref", "--quiet", "HEAD"])?;
         if output.status.code() == Some(1) {
             return Ok(None);
@@ -88,7 +95,7 @@ impl Repository {
             let (local, target) = line.split_once('\t')?;
             let (remote, branch) = target.split_once('\t')?;
             (local == head
-                && remotes.lines().any(|name| name == remote)
+                && remotes.iter().any(|name| name == remote)
                 && branch.starts_with("refs/heads/"))
             .then(|| Upstream { local: local.into(), remote: remote.into(), branch: branch.into() })
         }))
@@ -132,12 +139,20 @@ impl Repository {
 
     fn push(&self, target: &Upstream, action: SyncAction) -> Result<()> {
         let refspec = format!("{}:{}", target.local, target.branch);
+        self.push_ref(&target.remote, &refspec, action.push_flag())
+    }
+
+    pub fn push_tag(&self, name: &str, remote: &str) -> Result<()> {
+        self.local_root()?;
+        ensure!(self.remotes()?.iter().any(|name| name == remote), "Unknown remote: {remote}");
+        let reference = format!("refs/tags/{name}");
+        self.run(["check-ref-format", &reference])?;
+        self.push_ref(remote, &format!("{reference}:{reference}"), None)
+    }
+
+    fn push_ref(&self, remote: &str, refspec: &str, flag: Option<&str>) -> Result<()> {
         let options = ["push", "--no-mirror", "--no-follow-tags", "--recurse-submodules=no"];
-        self.run(options.into_iter().chain(action.push_flag()).chain([
-            "--",
-            &target.remote,
-            &refspec,
-        ]))?;
+        self.run(options.into_iter().chain(flag).chain(["--", remote, refspec]))?;
         Ok(())
     }
 }

@@ -247,6 +247,7 @@ fn commit_metadata(
                 .when(group.title == "Branches", |chip| {
                     chip.bg(rgb(0x009df5)).text_color(rgb(0xffffff))
                 })
+                .when(group.is_tags(), |chip| chip.bg(rgb(0xffe4ad)).text_color(rgb(0x704c00)))
         }))
     }
 }

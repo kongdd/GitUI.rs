@@ -663,6 +663,28 @@ fn commit_actions_use_the_selected_hash_and_reword_keeps_the_index() {
 }
 
 #[test]
+fn lightweight_and_annotated_tags_take_priority_over_branch_badges() {
+    let test = Repo::new();
+    let base = test.commit("a", "base", "base");
+    test.commit("a", "head", "head");
+    test.git(&["branch", "topic", &base]);
+    test.git(&["update-ref", "refs/remotes/origin/topic", &base]);
+    test.git(&["-c", "tag.gpgSign=false", "tag", "v1", &base]);
+    test.git(&["-c", "tag.gpgSign=false", "tag", "-a", "v2", "-m", "Release", &base]);
+
+    let groups = test.repo.locations().unwrap();
+    assert_eq!(groups.iter().map(RefGroup::is_tags).collect::<Vec<_>>(), [false, false, true]);
+    assert!(test.repo.sync_targets().unwrap().remotes().is_empty());
+    let commit = test.repo.commit_summary(&base).unwrap();
+    let names: Vec<_> = RefGroup::commit_refs(&groups, &commit)
+        .map(|(_, reference)| reference.name.as_str())
+        .collect();
+    assert_eq!(names, ["v1", "v2", "topic", "origin/topic"]);
+    let head = test.repo.commit_summary("HEAD").unwrap();
+    assert!(RefGroup::commit_refs(&groups, &head).all(|(group, _)| !group.is_tags()));
+}
+
+#[test]
 fn branch_actions_rename_set_unset_and_delete_safely() {
     let test = Repo::new();
     test.commit("a", "base", "base");

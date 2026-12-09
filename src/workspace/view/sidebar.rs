@@ -1,11 +1,12 @@
 use gitui_rs::git::{RefGroup, Reference, history::RefScope};
 use gpui::{
-    App, Axis, ClickEvent, Context, Div, DragMoveEvent, ElementId, FontWeight, MouseButton,
-    MouseUpEvent, Stateful, Window, div, prelude::*, px, rgb, svg,
+    AnyElement, App, Axis, ClickEvent, Context, Div, DragMoveEvent, ElementId, FontWeight,
+    MouseButton, MouseUpEvent, Stateful, Window, div, prelude::*, px, rgb, svg,
 };
 use gpui_component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
+    menu::{ContextMenuExt, PopupMenuItem},
     resizable::{HandleEdge, resize_handle},
 };
 
@@ -111,11 +112,11 @@ impl Workspace {
         label: &str,
         indent: f32,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> AnyElement {
         let title = group.title;
         let name = &reference.name;
         let hidden = tree.catalog.filter.is_hidden(group, reference);
-        location_row()
+        let row = location_row()
             .id((ElementId::from("reference"), name.clone()))
             .pl(px(indent))
             .when(hidden, |row| row.text_color(rgb(0x7f858a)))
@@ -131,7 +132,12 @@ impl Workspace {
                     self.busy,
                     cx,
                 ))
-            })
+            });
+        if group.is_tags() && self.sync_available() && !tree.catalog.sync.remotes().is_empty() {
+            tag_context_menu(row, tree, name, cx)
+        } else {
+            row.into_any_element()
+        }
     }
 
     pub(super) fn sidebar_width(&self, pane: Sidebar, viewport: f32) -> f32 {
@@ -198,6 +204,33 @@ impl Workspace {
             self.save_settings(cx);
         }
     }
+}
+
+fn tag_context_menu(
+    row: Stateful<Div>,
+    tree: &Worktree,
+    name: &str,
+    cx: &Context<Workspace>,
+) -> AnyElement {
+    let repo = tree.repo.clone();
+    let targets = tree.catalog.sync.clone();
+    let name = name.to_owned();
+    let workspace = cx.weak_entity();
+    row.context_menu(move |mut menu, _, _| {
+        for remote in targets.remotes() {
+            let (repo, name, remote, workspace) =
+                (repo.clone(), name.clone(), remote.clone(), workspace.clone());
+            menu = menu.item(PopupMenuItem::new(format!("Push Tag to {remote}")).on_click(
+                move |_, window, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.push_tag(repo.clone(), name.clone(), remote.clone(), window, cx);
+                    });
+                },
+            ));
+        }
+        menu
+    })
+    .into_any_element()
 }
 
 fn location_row() -> Div {

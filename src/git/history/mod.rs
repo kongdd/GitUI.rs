@@ -130,6 +130,27 @@ pub enum RefScope {
 }
 
 impl RefGroup {
+    pub fn is_tags(&self) -> bool {
+        self.title == "Tags"
+    }
+
+    pub fn commit_refs<'a>(
+        groups: &'a [Self],
+        commit: &'a CommitSummary,
+    ) -> impl Iterator<Item = (&'a Self, &'a Reference)> {
+        groups
+            .iter()
+            .filter(|group| group.is_tags())
+            .chain(groups.iter().filter(|group| !group.is_tags()))
+            .flat_map(move |group| {
+                group
+                    .refs
+                    .iter()
+                    .filter(move |reference| reference.points_to(commit))
+                    .map(move |reference| (group, reference))
+            })
+    }
+
     pub fn remote_branches(&self) -> Option<RemoteBranches<'_>> {
         if self.remote() != Some(true) {
             return None;

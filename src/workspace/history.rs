@@ -276,6 +276,26 @@ impl Workspace {
         self.run_history(repo, window, cx, move || work.finish_history_rebase(abort));
     }
 
+    pub(super) fn push_tag(
+        &mut self,
+        repo: Repository,
+        name: String,
+        remote: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.sync_available() || !self.tree().is_some_and(|tree| tree.repo.same_location(&repo))
+        {
+            return;
+        }
+        self.run(
+            window,
+            cx,
+            move || repo.push_tag(&name, &remote),
+            |this, (), _, _| this.sync_status = Some("Tag pushed"),
+        );
+    }
+
     fn run_history(
         &mut self,
         repo: Repository,

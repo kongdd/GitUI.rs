@@ -20,6 +20,8 @@ Diff 自动高亮源码。统一视图自动折行，Markdown 保留标记与完
 
 工具栏的 Pull 仅允许快进，Push 默认普通推送，只更新当前分支的上游。Push 下拉菜单提供强推、带租约强推和跳过 pre-push 钩子；两种强推都需确认。未配置上游时仍可 Fetch。
 
+右键提交，选 **Create → Tag…** 创建本地 Git 标签；展开 **Locations → Tags**，右键标签并选择远端，只推送该标签，不推送分支或其他标签。
+
 在 **Settings → AI** 填写 OpenAI 兼容的 `/v1/chat/completions` 完整 URL、模型名、可选 API Key 和提交提示词。提示词留空使用默认规则。暂存后，点击提交框内的 ✨，发送提示词及暂存 diff（最多 64 KiB），生成草稿，不自动提交。API Key 按服务地址保存在 macOS 钥匙串；无需安装 Pi 或 Node.js。
 
 ### 发布版试用
