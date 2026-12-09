@@ -3,9 +3,7 @@ use std::sync::Arc;
 use gpui::{AppContext, Context};
 use tempfile::tempdir;
 
-use super::{
-    Catalog, PendingPage, Preload, Project, Repository, Session, Startup, Workspace, Worktree,
-};
+use super::{Catalog, PendingPage, Preload, Project, Repository, Workspace, Worktree};
 use crate::workspace::tests::{commit_file, inspect, open_workspace, repository, update};
 
 fn deferred<T: Clone + Send + 'static>(
@@ -16,26 +14,6 @@ fn deferred<T: Clone + Send + 'static>(
     let (send, receive) = async_channel::bounded(1);
     let load = cx.background_spawn(async move { Ok(receive.recv().await.unwrap()) }).shared();
     (send, load)
-}
-
-#[test]
-fn startup_restores_the_active_first_page_without_a_window() {
-    let dir = tempdir().unwrap();
-    let [inactive, active] = ["inactive", "active"].map(|name| repository(&dir.path().join(name)));
-    commit_file(&active, "one\n", "first");
-    let session = dir.path().join("session.json");
-    Session { projects: vec![inactive, active.clone()], active: Some(active.clone()) }
-        .save(&session)
-        .unwrap();
-
-    let (startup, work) = Startup::prepare(Vec::new(), None, Some(session));
-    std::thread::spawn(work).join().unwrap();
-    let restored = startup.restored.try_recv().unwrap();
-    let (index, tree) = restored.loaded.unwrap();
-    assert_eq!(index, 1);
-    assert_eq!(tree.repo.root(), active);
-    assert_eq!(tree.catalog.commits[0].subject, "first");
-    assert!(!tree.catalog.history_loaded);
 }
 
 #[test]

@@ -6,11 +6,11 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 
+mod change_ops;
 mod contents;
 mod diff;
 pub mod github;
 pub mod history;
-mod index;
 pub mod ssh;
 mod status;
 mod sync;

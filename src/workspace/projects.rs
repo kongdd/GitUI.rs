@@ -1,3 +1,8 @@
+mod preload;
+mod restore;
+
+pub(crate) use restore::Startup;
+
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -5,17 +10,14 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-use futures_util::{FutureExt, future::Shared};
+use futures_util::future::Shared;
 use gitui_rs::{
     git::{Repository, ssh::SshClone},
     session::Session,
     settings::Settings,
     ui::{repo_name, tab_after_close},
 };
-use gpui::{
-    AppContext, AsyncApp, BackgroundExecutor, Context, PathPromptOptions, PromptLevel,
-    ScrollHandle, Task, WeakEntity, Window,
-};
+use gpui::{AppContext, Context, PathPromptOptions, PromptLevel, ScrollHandle, Task, Window};
 use gpui_component::input::TextareaState;
 
 use super::{Catalog, Summary, Tab, Workspace, Worktree};
@@ -23,45 +25,6 @@ use super::{Catalog, Summary, Tab, Workspace, Worktree};
 #[cfg(test)]
 #[path = "../../tests/workspace/preload.rs"]
 mod tests;
-
-pub(crate) struct Startup {
-    pub(super) settings_path: Option<PathBuf>,
-    pub(super) session_path: Option<PathBuf>,
-    pub(super) settings: Settings,
-    pub(super) error: Option<String>,
-    pub(super) restored: async_channel::Receiver<RestoredProjects>,
-}
-
-impl Startup {
-    pub(crate) fn start(paths: Vec<PathBuf>) -> Self {
-        let (mut startup, work) = Self::prepare(paths, Settings::path(), Session::path());
-        if let Err(error) = std::thread::Builder::new().name("gitui-restore".into()).spawn(work) {
-            startup.error = Some(format!("Could not start session restore: {error}"));
-        }
-        startup
-    }
-
-    pub(super) fn prepare(
-        paths: Vec<PathBuf>,
-        settings_path: Option<PathBuf>,
-        session_path: Option<PathBuf>,
-    ) -> (Self, impl FnOnce() + Send + 'static) {
-        let (settings, error) = match settings_path.as_deref().map(Settings::load).transpose() {
-            Ok(settings) => (settings.unwrap_or_default(), None),
-            Err(error) => {
-                (Settings::default(), Some(format!("Could not load settings: {error:#}")))
-            }
-        };
-        let (send, restored) = async_channel::bounded(1);
-        let load_settings = settings.clone();
-        let load_session = session_path.clone();
-        let work = move || {
-            let result = restore_projects(load_session.as_deref(), paths, &load_settings);
-            let _ = send.try_send(result);
-        };
-        (Self { settings_path, session_path, settings, error, restored }, work)
-    }
-}
 
 type Preload<T> = Shared<Task<Result<T, Arc<anyhow::Error>>>>;
 pub(super) type HistoryPreload = Preload<Catalog>;
@@ -85,13 +48,6 @@ enum PendingPage {
     Ready(Box<Worktree>),
 }
 
-fn preload<T: Clone + Send + 'static>(
-    executor: &BackgroundExecutor,
-    work: impl FnOnce() -> Result<T> + Send + 'static,
-) -> Preload<T> {
-    executor.spawn(async move { work().map_err(Arc::new) }).shared()
-}
-
 impl Project {
     fn load(tree: Worktree, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let mut tab = Tab::new(tree, window, cx);
@@ -103,25 +59,6 @@ impl Project {
 }
 
 impl ProjectTab {
-    fn load_page(
-        &mut self,
-        settings: Settings,
-        executor: &BackgroundExecutor,
-    ) -> Option<Preload<(Repository, Catalog)>> {
-        let Project::Pending { path, page } = &mut self.project else { return None };
-        match page {
-            PendingPage::Ready(_) => None,
-            PendingPage::Loading(load) => Some(load.clone()),
-            PendingPage::Empty => {
-                let path = path.clone();
-                let load =
-                    preload(executor, move || load_local_catalog(open_local(&path)?, &settings));
-                *page = PendingPage::Loading(load.clone());
-                Some(load)
-            }
-        }
-    }
-
     pub(super) fn loaded(&self) -> Option<&Tab> {
         match &self.project {
             Project::Pending { .. } => None,
@@ -155,124 +92,6 @@ impl ProjectTab {
 }
 
 impl Workspace {
-    pub(super) fn restore(
-        &mut self,
-        restored: async_channel::Receiver<RestoredProjects>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.begin_busy(cx);
-        Self::finish_busy(
-            window,
-            cx,
-            async move { restored.recv().await },
-            |this, result, window, cx| {
-                let Ok(restored) = result else {
-                    this.error.get_or_insert_with(|| "Could not restore session.".into());
-                    return;
-                };
-                if let Some(warning) = restored.warning {
-                    this.error = Some(warning);
-                }
-                for path in restored.paths {
-                    this.push_tab(Project::Pending { path, page: PendingPage::Empty });
-                }
-                let mut active = 0;
-                if let Some((index, tree)) = restored.loaded {
-                    this.tabs[index].project = Project::load(tree, window, cx);
-                    active = index;
-                }
-                this.activate_tab(active, window, cx);
-                this.preload_tabs(0, cx);
-                if restored.save {
-                    this.save_session(cx);
-                }
-            },
-        );
-    }
-
-    fn preload_tabs(&self, start: usize, cx: &mut Context<Self>) {
-        let pending: Vec<_> = self.tabs[start..]
-            .iter()
-            .filter(|tab| tab.loaded().is_none())
-            .map(|tab| tab.id)
-            .collect();
-        if pending.is_empty() {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            for &id in &pending {
-                Self::preload_page(&this, cx, id).await?;
-            }
-            // Prepare every first page before walking any inactive repository's history.
-            for id in pending {
-                Self::preload_history(&this, cx, id).await?;
-            }
-            Ok::<(), anyhow::Error>(())
-        })
-        .detach();
-    }
-
-    fn project_tab_mut(&mut self, id: u64) -> Option<&mut ProjectTab> {
-        let index = self.tab_position(id)?;
-        self.tabs.get_mut(index)
-    }
-
-    async fn preload_page(this: &WeakEntity<Self>, cx: &mut AsyncApp, id: u64) -> Result<()> {
-        let load = this.update(cx, |this, cx| {
-            let settings = this.settings.clone();
-            this.project_tab_mut(id)?.load_page(settings, cx.background_executor())
-        })?;
-        let Some(load) = load else { return Ok(()) };
-        let result = load.clone().await;
-        this.update(cx, |this, cx| {
-            if this.busy && this.tabs.get(this.active).is_some_and(|tab| tab.id == id) {
-                return; // The waiting click owns the result.
-            }
-            let Some(tab) = this.project_tab_mut(id) else { return };
-            if let Project::Pending { page, .. } = &mut tab.project
-                && let PendingPage::Loading(current) = page
-                && current.ptr_eq(&load)
-            {
-                *page = result.map_or(PendingPage::Empty, |(repo, catalog)| {
-                    PendingPage::Ready(Box::new(Worktree::from_catalog(repo, catalog)))
-                });
-                this.header.update(cx, |_, cx| cx.notify());
-            }
-        })
-    }
-
-    async fn preload_history(this: &WeakEntity<Self>, cx: &mut AsyncApp, id: u64) -> Result<()> {
-        let load = this.update(cx, |this, cx| {
-            let tab = this.project_tab_mut(id)?;
-            let Project::Pending { page: PendingPage::Ready(tree), .. } = &tab.project else {
-                return None;
-            };
-            let repo = tree.repo.clone();
-            let filter = tree.catalog.filter.clone();
-            let load = preload(cx.background_executor(), move || {
-                Catalog::load_with_status(&repo, filter, None, Repository::status_paths)
-            });
-            tab.history_preload = Some(load.clone());
-            Some(load)
-        })?;
-        let Some(load) = load else { return Ok(()) };
-        let result = load.await;
-        this.update(cx, |this, cx| {
-            let Some(tab) = this.project_tab_mut(id) else { return };
-            if let Project::Pending { page: PendingPage::Ready(tree), .. } = &mut tab.project {
-                tab.history_preload = None;
-                if let Ok(catalog) = result {
-                    let changed = tree.catalog.status.has_changes() != catalog.status.has_changes();
-                    **tree = Worktree::from_catalog(tree.repo.clone(), catalog);
-                    if changed {
-                        this.header.update(cx, |_, cx| cx.notify());
-                    }
-                }
-            }
-        })
-    }
-
     pub(super) fn switch_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy || (self.active == index && self.tab().is_some()) {
             return;
@@ -593,67 +412,6 @@ impl Drop for Workspace {
             save.detach();
         }
     }
-}
-
-pub(super) struct RestoredProjects {
-    paths: Vec<PathBuf>,
-    loaded: Option<(usize, Worktree)>,
-    warning: Option<String>,
-    save: bool,
-}
-
-fn restore_projects(
-    session_path: Option<&Path>,
-    requested: Vec<PathBuf>,
-    settings: &Settings,
-) -> RestoredProjects {
-    let (saved, mut warning) = match session_path.map(Session::load).transpose() {
-        Ok(saved) => (saved.unwrap_or_default(), None),
-        Err(error) => (Session::default(), Some(format!("Could not restore session: {error:#}"))),
-    };
-    let mut paths = saved.projects;
-    let mut unique = HashSet::new();
-    paths.retain(|path| unique.insert(path.clone()));
-    let saved_active =
-        saved.active.and_then(|active| paths.iter().position(|path| *path == active));
-    let mut preferred = Vec::new();
-    for path in requested {
-        match open_local(&path) {
-            Ok(repo) => {
-                let index =
-                    paths.iter().position(|path| path == repo.root()).unwrap_or_else(|| {
-                        paths.push(repo.root().to_owned());
-                        paths.len() - 1
-                    });
-                preferred.push((index, repo));
-            }
-            Err(error) => warning = Some(format!("{error:#}")),
-        }
-    }
-    let added = !preferred.is_empty();
-    let mut tried = HashSet::new();
-    // Stop at the first usable tab; the rest keep only their saved paths.
-    let fallback = saved_active.into_iter().chain((0..paths.len()).rev());
-    let loaded = preferred
-        .into_iter()
-        .rev()
-        .map(|(index, repo)| (index, Some(repo)))
-        .chain(fallback.map(|index| (index, None)))
-        .filter(|(index, _)| tried.insert(*index))
-        .find_map(|(index, repo)| {
-            let result = repo
-                .map_or_else(|| open_local(&paths[index]), Ok)
-                .and_then(|repo| load_project(repo, settings));
-            match result {
-                Ok(tree) => Some((index, tree)),
-                Err(error) => {
-                    warning = Some(format!("{error:#}"));
-                    None
-                }
-            }
-        });
-    let save = added || loaded.as_ref().is_some_and(|(index, _)| Some(*index) != saved_active);
-    RestoredProjects { paths, loaded, warning, save }
 }
 
 fn open_local(path: &Path) -> Result<Repository> {
