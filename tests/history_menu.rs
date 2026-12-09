@@ -547,7 +547,6 @@ fn hiding_a_merged_remote_branch_removes_only_its_side_of_the_graph() {
     assert!(restored == full);
 }
 
-
 #[test]
 fn reset_modes_preserve_or_discard_only_the_expected_changes() {
     for mode in ResetMode::ALL {

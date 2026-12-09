@@ -731,7 +731,6 @@ fn toggling_branch_history_reuses_the_worktree_and_selected_commit() {
     }
 }
 
-
 #[test]
 fn commit_history_supports_range_selection_and_command_click() {
     let dir = tempdir().unwrap();
