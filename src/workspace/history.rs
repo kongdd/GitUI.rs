@@ -71,10 +71,8 @@ impl HistoryTarget {
 
     pub fn branches(&self) -> Vec<HistoryBranch> {
         self.catalog
-            .locations
-            .iter()
-            .flat_map(|group| group.branches())
-            .filter(|branch| branch.id == self.commit().id())
+            .commit_refs(self.index)
+            .filter_map(|(group, reference)| group.branch(reference))
             .collect()
     }
 }
@@ -304,6 +302,20 @@ impl Workspace {
                 this.error = error.map(|error| format!("{error:#}"));
             },
         );
+    }
+
+    pub(super) fn toggle_location(
+        &mut self,
+        title: &'static str,
+        name: Option<&str>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tree) = self.tree() else { return };
+        let locations = tree.catalog.locations.clone();
+        if let Some(group) = locations.iter().find(|group| group.title == title) {
+            self.history_filter(window, cx, |filter| filter.toggle_visibility(group, name));
+        }
     }
 
     pub(super) fn history_filter(

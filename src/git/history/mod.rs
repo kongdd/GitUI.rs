@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, ensure};
 
-use super::{CommitSummary, RefGroup, Repository, Status, text};
+use super::{CommitSummary, RefGroup, Reference, Repository, Status, text};
 
 mod edit;
 pub(super) mod read;
@@ -100,7 +100,7 @@ pub struct HistoryBranch {
 
 impl HistoryBranch {
     fn namespace(&self) -> &'static str {
-        if self.remote { "refs/remotes/" } else { "refs/heads/" }
+        branch_namespace(self.remote)
     }
 
     fn reference(&self) -> String {
@@ -122,21 +122,34 @@ impl HistoryBranch {
 }
 
 impl RefGroup {
-    pub fn branches(&self) -> impl Iterator<Item = HistoryBranch> + '_ {
-        self.refs.iter().filter_map(|reference| {
-            let remote = match self.title {
-                "Branches" => false,
-                "Remotes" => true,
-                _ => return None,
-            };
-            Some(HistoryBranch {
-                name: reference.name.clone(),
-                id: reference.target.clone(),
-                remote,
-                upstream: reference.upstream,
-            })
+    fn remote(&self) -> Option<bool> {
+        match self.title {
+            "Branches" => Some(false),
+            "Remotes" => Some(true),
+            _ => None,
+        }
+    }
+
+    pub fn supports_visibility(&self) -> bool {
+        self.remote().is_some()
+    }
+
+    pub fn branch(&self, reference: &Reference) -> Option<HistoryBranch> {
+        Some(HistoryBranch {
+            remote: self.remote()?,
+            name: reference.name.clone(),
+            id: reference.target.clone(),
+            upstream: reference.upstream,
         })
     }
+
+    pub fn branches(&self) -> impl Iterator<Item = HistoryBranch> + '_ {
+        self.refs.iter().filter_map(|reference| self.branch(reference))
+    }
+}
+
+fn branch_namespace(remote: bool) -> &'static str {
+    if remote { "refs/remotes/" } else { "refs/heads/" }
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -176,18 +189,40 @@ impl HistoryFilter {
         })
     }
 
-    pub fn filter_locations(&self, groups: &mut [RefGroup]) {
-        for group in groups {
-            let namespace = match group.title {
-                "Branches" => "refs/heads/",
-                "Remotes" => "refs/remotes/",
-                _ => continue,
-            };
-            group.refs.retain(|reference| {
-                !self.hidden.contains(&format!("{namespace}{}", reference.name))
-            });
+    pub fn is_hidden(&self, group: &RefGroup, reference: &Reference) -> bool {
+        is_hidden(&self.hidden, group.remote(), reference)
+    }
+
+    pub fn toggle_visibility(&mut self, group: &RefGroup, name: Option<&str>) {
+        let Some(remote) = group.remote() else { return };
+        let namespace = branch_namespace(remote);
+        let refs: Vec<_> = group
+            .refs
+            .iter()
+            .filter(|reference| name.is_none_or(|name| reference.name == name))
+            .map(|reference| format!("{namespace}{}", reference.name))
+            .collect();
+        if refs.iter().any(|reference| !self.hidden.contains(reference)) {
+            self.hidden.extend(refs);
+        } else {
+            for reference in refs {
+                self.hidden.remove(&reference);
+            }
         }
     }
+
+    pub fn filter_locations(&self, groups: &mut [RefGroup]) {
+        for group in groups {
+            let remote = group.remote();
+            group.refs.retain(|reference| !is_hidden(&self.hidden, remote, reference));
+        }
+    }
+}
+
+fn is_hidden(hidden: &BTreeSet<String>, remote: Option<bool>, reference: &Reference) -> bool {
+    remote.is_some_and(|remote| {
+        hidden.contains(&format!("{}{}", branch_namespace(remote), reference.name))
+    })
 }
 
 impl Repository {

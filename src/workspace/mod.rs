@@ -108,10 +108,9 @@ impl Catalog {
         let (commits, head) = repo.filtered_history(&filter)?;
         let ancestors =
             repo.history_ancestors(&commits, head.as_deref(), filter.search.as_ref())?;
-        let mut locations = repo.locations()?;
+        let locations = repo.locations()?;
         let has_remote_branches =
             locations.iter().any(|group| group.title == "Remotes" && !group.refs.is_empty());
-        filter.filter_locations(&mut locations);
         Ok(Self {
             graph: Arc::new(HistoryGraph::new(&commits, head.as_deref())),
             pending_stats: status.pending_stats(),
@@ -151,7 +150,9 @@ impl Catalog {
             group
                 .refs
                 .iter()
-                .filter(move |reference| reference.points_to(commit))
+                .filter(move |reference| {
+                    reference.points_to(commit) && !self.filter.is_hidden(group, reference)
+                })
                 .map(move |reference| (group, reference))
         })
     }

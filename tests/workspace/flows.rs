@@ -332,6 +332,37 @@ fn fills(window: &mut TestAppWindow<Root>, color: gpui::Hsla) -> Vec<Bounds<Pixe
 }
 
 #[test]
+fn location_eyes_toggle_branches_without_collapsing_the_group() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "base\n", "base");
+    git(&repo, &["switch", "-c", "topic"]);
+    commit_file(&repo, "topic\n", "topic");
+    git(&repo, &["switch", "main"]);
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    app.run_until_parked();
+    let panel = fills(&mut window, rgb(0xe2e6e8).into())
+        .into_iter()
+        .max_by_key(|bounds| bounds.size.height)
+        .unwrap();
+    let group = point(panel.right() - px(18.), panel.top() + px(44.));
+    let topic = group + point(px(0.), px(48.));
+    window.simulate_mouse_move(panel.origin + point(px(10.), px(10.)));
+    window.draw();
+    let shows_topic = |window: &TestAppWindow<Root>| {
+        inspect(window, |this, _| {
+            this.tree().unwrap().catalog.commits.iter().any(|commit| commit.subject == "topic")
+        })
+    };
+    for (eye, shown) in [(topic, false), (topic, true), (group, false), (group, true)] {
+        window.simulate_click(eye, MouseButton::Left);
+        app.run_until_parked();
+        assert_eq!(shows_topic(&window), shown);
+        assert!(inspect(&window, |this, _| this.tab().unwrap().open_groups.contains("Branches")));
+    }
+}
+
+#[test]
 fn highlights_the_file_row_and_only_the_button_under_the_pointer() {
     let dir = tempdir().unwrap();
     let repo = repository(&dir.path().join("repo"));

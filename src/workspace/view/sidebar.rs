@@ -1,8 +1,13 @@
+use gitui_rs::git::{RefGroup, Reference};
 use gpui::{
-    Axis, Context, Div, DragMoveEvent, FontWeight, MouseButton, MouseUpEvent, Window, div,
-    prelude::*, px, rgb,
+    Axis, Context, Div, DragMoveEvent, ElementId, FontWeight, MouseButton, MouseUpEvent, Window,
+    div, prelude::*, px, rgb, svg,
 };
-use gpui_component::resizable::{HandleEdge, resize_handle};
+use gpui_component::{
+    Disableable, Sizable,
+    button::{Button, ButtonVariants},
+    resizable::{HandleEdge, resize_handle},
+};
 
 use super::{
     HOVER, MUTED, PANE_HEADER_HEIGHT, Sidebar, Workspace, Worktree, band, column, disclosure, row,
@@ -11,56 +16,92 @@ use super::{
 
 const PANEL: u32 = 0xeceff1;
 const SIDEBAR: u32 = 0xe2e6e8;
+const LOCATIONS_PANE: &str = "locations-pane";
 
 impl Workspace {
     pub(super) fn locations(&self, tree: &Worktree, window: &Window, cx: &Context<Self>) -> Div {
-        let content = scroll("refs").pt_1().children(tree.catalog.locations.iter().map(|group| {
-            let title = group.title;
-            let expanded =
-                self.tabs[self.active].open_groups.contains(title) && !group.refs.is_empty();
-            let label = format!("{} ({})", title.to_uppercase(), group.refs.len());
-            column()
-                .child(
-                    row()
-                        .id(title)
-                        .h(px(24.))
-                        .px_2()
-                        .gap_1()
-                        .text_size(px(11.))
-                        .text_color(rgb(MUTED))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(disclosure(expanded, 0x7d8082))
-                        .child(label.clone())
-                        .when(!group.refs.is_empty(), |header| {
-                            header
-                                .role(gpui::Role::Button)
-                                .aria_label(label)
-                                .aria_expanded(expanded)
-                                .cursor_pointer()
-                                .hover(|style| style.bg(rgb(HOVER)))
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.toggle_group(title, cx)),
-                                )
-                        }),
-                )
-                .when(expanded, |section| {
-                    section.children(group.refs.iter().map(|reference| {
-                        let name = &reference.name;
-                        div()
-                            .mx_2()
-                            .pl_4()
-                            .py(px(2.))
-                            .text_size(px(12.))
-                            .text_ellipsis()
-                            .when(
-                                title == "Branches" && *name == tree.catalog.status.branch,
-                                |label| label.font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child(name.clone())
-                    }))
-                })
-        }));
+        let content = scroll("refs").pt_1().children(
+            tree.catalog.locations.iter().map(|group| self.location_group(tree, group, cx)),
+        );
         self.sidebar(Sidebar::Locations, content, window, cx)
+    }
+
+    fn location_group(
+        &self,
+        tree: &Worktree,
+        group: &RefGroup,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let title = group.title;
+        let expanded = self.tabs[self.active].open_groups.contains(title) && !group.refs.is_empty();
+        let label = format!("{} ({})", title.to_uppercase(), group.refs.len());
+        column()
+            .id(title)
+            .child(
+                location_row()
+                    .child(
+                        row()
+                            .id("disclosure")
+                            .h_full()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .text_size(px(11.))
+                            .text_color(rgb(MUTED))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(disclosure(expanded, 0x7d8082))
+                            .child(div().text_ellipsis().child(label.clone()))
+                            .when(!group.refs.is_empty(), |header| {
+                                header
+                                    .role(gpui::Role::Button)
+                                    .aria_label(label)
+                                    .aria_expanded(expanded)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_group(title, cx)
+                                    }))
+                            }),
+                    )
+                    .when(group.supports_visibility() && !group.refs.is_empty(), |header| {
+                        let hidden = group
+                            .refs
+                            .iter()
+                            .all(|reference| tree.catalog.filter.is_hidden(group, reference));
+                        header.child(visibility_button(title, None, hidden, self.busy, cx))
+                    }),
+            )
+            .when(expanded, |section| {
+                section.children(
+                    group
+                        .refs
+                        .iter()
+                        .map(|reference| self.location_ref(tree, group, reference, cx)),
+                )
+            })
+    }
+
+    fn location_ref(
+        &self,
+        tree: &Worktree,
+        group: &RefGroup,
+        reference: &Reference,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let title = group.title;
+        let name = &reference.name;
+        let hidden = tree.catalog.filter.is_hidden(group, reference);
+        location_row()
+            .id((ElementId::from("reference"), name.clone()))
+            .pl_6()
+            .text_size(px(12.))
+            .when(hidden, |row| row.text_color(rgb(MUTED)))
+            .when(title == "Branches" && *name == tree.catalog.status.branch, |row| {
+                row.font_weight(FontWeight::SEMIBOLD)
+            })
+            .child(div().flex_1().min_w_0().text_ellipsis().child(name.clone()))
+            .when(group.supports_visibility(), |row| {
+                row.child(visibility_button(title, Some(name.clone()), hidden, self.busy, cx))
+            })
     }
 
     pub(super) fn sidebar_width(&self, pane: Sidebar, viewport: f32) -> f32 {
@@ -88,6 +129,7 @@ impl Workspace {
             .w(width)
             .flex_shrink_0()
             .bg(rgb(background))
+            .when(pane == Sidebar::Locations, |panel| panel.group(LOCATIONS_PANE))
             .child(pane_header(title, background))
             .child(content)
             .child(
@@ -127,6 +169,33 @@ impl Workspace {
             self.save_settings(cx);
         }
     }
+}
+
+fn location_row() -> Div {
+    row().h(px(24.)).px_2().gap_1().hover(|style| style.bg(rgb(HOVER)))
+}
+
+fn visibility_button(
+    title: &'static str,
+    name: Option<String>,
+    hidden: bool,
+    busy: bool,
+    cx: &Context<Workspace>,
+) -> Div {
+    let (action, icon) = if hidden { ("Show", "eye-off") } else { ("Hide", "eye") };
+    let label = format!("{action} {}", name.as_deref().unwrap_or(title));
+    div().flex_shrink_0().invisible().group_hover(LOCATIONS_PANE, |style| style.visible()).child(
+        Button::new("visibility")
+            .ghost()
+            .with_size(px(20.))
+            .accessibility_label(label.clone())
+            .tooltip(label)
+            .disabled(busy)
+            .child(svg().path(format!("icons/{icon}.svg")).size(px(14.)).text_color(rgb(MUTED)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_location(title, name.as_deref(), window, cx);
+            })),
+    )
 }
 
 struct SidebarDrag;

@@ -454,6 +454,41 @@ fn branch_visibility_and_search_only_walk_matching_refs() {
 }
 
 #[test]
+fn location_visibility_toggles_one_branch_or_its_group() {
+    let test = Repo::new();
+    let base = test.commit("a", "base", "base");
+    test.git(&["switch", "-c", "topic"]);
+    let tip = test.commit("a", "topic", "topic");
+    test.git(&["switch", "main"]);
+    test.git(&["update-ref", "refs/remotes/origin/main", &base]);
+    test.git(&["tag", "v1"]);
+    let locations = test.repo.locations().unwrap();
+    let [local, remote, tags] = locations.as_slice() else { panic!("expected three groups") };
+    let mut filter = HistoryFilter::default();
+    let has_tip = |filter: &HistoryFilter| {
+        test.repo.filtered_history(filter).unwrap().0.iter().any(|commit| commit.id() == tip)
+    };
+
+    assert!(local.supports_visibility() && remote.supports_visibility());
+    assert!(!tags.supports_visibility());
+    filter.toggle_visibility(local, Some("topic"));
+    assert!(!has_tip(&filter));
+    assert!(!filter.is_hidden(local, &local.refs[0]));
+    assert!(filter.is_hidden(local, &local.refs[1]));
+    filter.toggle_visibility(local, Some("topic"));
+    assert!(has_tip(&filter));
+
+    filter.toggle_visibility(local, Some("topic"));
+    filter.toggle_visibility(local, None);
+    assert!(local.refs.iter().all(|reference| filter.is_hidden(local, reference)));
+    assert!(!filter.is_hidden(remote, &remote.refs[0]));
+    filter.toggle_visibility(local, None);
+    filter.toggle_visibility(tags, None);
+    assert!(!filter.has_hidden());
+    assert!(has_tip(&filter));
+}
+
+#[test]
 fn reset_modes_preserve_or_discard_only_the_expected_changes() {
     for mode in ResetMode::ALL {
         let test = Repo::new();
