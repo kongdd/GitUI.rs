@@ -179,6 +179,27 @@ impl Workspace {
         self.start_ci_refresh(None, false, cx);
     }
 
+    pub(super) fn push_complete(
+        &mut self,
+        tab_id: gpui::EntityId,
+        pushed: &Catalog,
+        cx: &mut Context<Self>,
+    ) {
+        let active = self.tab().is_some_and(|tab| tab.message.entity_id() == tab_id);
+        if active {
+            self.sync_status = Some("Push complete");
+        }
+        let Some(tab) = self.tab_by_id(tab_id).filter(|tab| tab.tree.catalog.sync == pushed.sync)
+        else {
+            return;
+        };
+        if active {
+            self.start_ci_refresh(pushed.head.clone(), false, cx);
+        } else {
+            tab.ci.pushed = pushed.head.clone();
+        }
+    }
+
     pub(super) fn refresh_ci_commit(&self, id: &str) {
         if let Some(tx) = self.tabs.get(self.active).and_then(|tab| tab.ci.refresh.as_ref()) {
             let _ = tx.try_send(id.to_owned());

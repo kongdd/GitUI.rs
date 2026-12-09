@@ -59,6 +59,7 @@ pub struct Workspace {
     focus: FocusHandle,
     removal: RemovalConfirmation,
     busy: bool,
+    pushes: HashSet<PathBuf>,
     error: Option<String>,
     sync_status: Option<&'static str>,
     settings: Settings,
@@ -293,6 +294,7 @@ impl Workspace {
             focus,
             removal: RemovalConfirmation::default(),
             busy: false,
+            pushes: HashSet::new(),
             error,
             sync_status: None,
             settings,
@@ -504,8 +506,18 @@ impl Workspace {
         }
     }
 
+    fn push_in_progress(&self) -> bool {
+        self.tree()
+            .is_some_and(|tree| tree.repo.is_local() && self.pushes.contains(tree.repo.root()))
+    }
+
+    fn sync_available(&self) -> bool {
+        !self.busy && !self.push_in_progress()
+    }
+
     fn sync(&mut self, action: SyncAction, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tab().filter(|tab| !self.busy && tab.tree.catalog.sync.allows(action))
+        let Some(tab) =
+            self.tab().filter(|tab| self.sync_available() && tab.tree.catalog.sync.allows(action))
         else {
             return;
         };
@@ -544,9 +556,15 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy || !self.tree().is_some_and(|tree| tree.repo.same_location(&repo)) {
+        if !self.sync_available() || !self.tree().is_some_and(|tree| tree.repo.same_location(&repo))
+        {
             return;
         }
+        let status = match action {
+            SyncAction::Fetch => "Fetch complete",
+            SyncAction::Pull => "Pull complete",
+            _ => return self.run_push(action, repo, catalog, cx),
+        };
         self.run(
             window,
             cx,
@@ -556,19 +574,44 @@ impl Workspace {
                     .context("Sync completed; use ⌘R to reload.")
             },
             move |this, tree, _, cx| {
-                let pushed = match action {
-                    SyncAction::Fetch | SyncAction::Pull => None,
-                    _ => tree.catalog.head.clone(),
-                };
                 this.replace_tree(tree);
-                this.start_ci_refresh(pushed, false, cx);
-                this.sync_status = Some(match action {
-                    SyncAction::Fetch => "Fetch complete",
-                    SyncAction::Pull => "Pull complete",
-                    _ => "Push complete",
-                });
+                this.refresh_ci(cx);
+                this.sync_status = Some(status);
             },
         );
+    }
+
+    fn run_push(
+        &mut self,
+        action: SyncAction,
+        repo: Repository,
+        catalog: Arc<Catalog>,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = self.tab().unwrap().message.entity_id();
+        let root = repo.root().to_owned();
+        self.pushes.insert(root.clone());
+        self.error = None;
+        self.sync_status = None;
+        cx.notify();
+
+        // Ref changes are picked up by the watcher without replacing the current page.
+        let targets = catalog.sync.clone();
+        let push = cx.background_executor().spawn(async move { repo.sync(action, &targets) });
+        cx.spawn(async move |this, cx| {
+            let result = push.await;
+            let _ = this.update(cx, |this, cx| {
+                this.pushes.remove(&root);
+                match result {
+                    Ok(()) => this.push_complete(tab, &catalog, cx),
+                    Err(error) => {
+                        this.error = Some(format!("Push failed in {}: {error:#}", root.display()));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn replace_tree(&mut self, tree: Worktree) -> &mut Tab {

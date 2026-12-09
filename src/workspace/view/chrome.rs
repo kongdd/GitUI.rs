@@ -252,7 +252,13 @@ impl Workspace {
                     .text_size(px(11.))
                     .text_color(rgb(MUTED))
                     .when_some(
-                        if self.busy { Some("Working…") } else { self.sync_status },
+                        if self.push_in_progress() {
+                            Some("Pushing…")
+                        } else if self.busy {
+                            Some("Working…")
+                        } else {
+                            self.sync_status
+                        },
                         |bar, status| bar.child(div().min_w_0().text_ellipsis().child(status)),
                     )
                     .when(tree.repo.is_local(), |bar| {
@@ -300,16 +306,19 @@ impl Workspace {
             .id(id)
             .flex_shrink_0()
             .child(
-                icon_button("primary", label, arrow, !self.busy && targets.allows(action))
-                    .bg(rgb(CONTROL))
-                    .px_0()
-                    .rounded_none()
-                    .rounded_tl(px(2.))
-                    .rounded_bl(px(2.))
-                    .tooltip(tooltip)
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.sync(action, window, cx)),
-                    ),
+                icon_button(
+                    "primary",
+                    label,
+                    arrow,
+                    self.sync_available() && targets.allows(action),
+                )
+                .bg(rgb(CONTROL))
+                .px_0()
+                .rounded_none()
+                .rounded_tl(px(2.))
+                .rounded_bl(px(2.))
+                .tooltip(tooltip)
+                .on_click(cx.listener(move |this, _, window, cx| this.sync(action, window, cx))),
             )
             .child(div().w(px(1.)).h(px(27.)).bg(rgb(0xcbd3d9)))
             .child(options)
@@ -327,7 +336,7 @@ impl Workspace {
         } else {
             ("Pull options", SyncAction::Fetch)
         };
-        let enabled = !self.busy && targets.allows(check);
+        let enabled = self.sync_available() && targets.allows(check);
         let trigger = icon_button("options", label, CARET, enabled)
             .bg(rgb(CONTROL))
             .px_0()

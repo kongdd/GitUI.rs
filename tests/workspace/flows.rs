@@ -585,6 +585,57 @@ fn push_menu_retains_selection_and_esc_dismisses_it() {
 }
 
 #[test]
+fn push_keeps_commit_navigation_and_tab_switching_available() {
+    let dir = tempdir().unwrap();
+    let (repo, remote) = push_fixture(dir.path());
+    let other = repository(&dir.path().join("other"));
+    commit_file(&repo, "updated", "Update");
+    let (app, mut window) = open_workspace(dir.path(), vec![other.clone(), repo.clone()]);
+    update(&mut window, |this, window, cx| this.switch_tab(0, window, cx));
+    app.run_until_parked();
+    update(&mut window, |this, window, cx| this.switch_tab(1, window, cx));
+
+    update(&mut window, |this, window, cx| {
+        this.sync(SyncAction::Push, window, cx);
+        assert!(this.push_in_progress());
+        assert!(!this.sync_available());
+        this.sync(SyncAction::ForcePush, window, cx);
+        this.navigate(Page::Commit(1), window, cx);
+        assert!(this.tree().unwrap().page == Page::Commit(1));
+
+        this.switch_tab(0, window, cx);
+        assert_eq!(this.tree().unwrap().repo.root(), other);
+        assert!(this.sync_available());
+        this.switch_tab(1, window, cx);
+        assert!(this.push_in_progress());
+    });
+
+    assert!(!app.has_pending_prompt());
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        assert!(this.sync_available());
+        assert_eq!(this.sync_status, Some("Push complete"));
+        assert!(this.tree().unwrap().page == Page::Commit(1));
+    });
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/main"]), git(&repo, &["rev-parse", "HEAD"]));
+}
+
+#[test]
+fn push_failure_allows_retry() {
+    let dir = tempdir().unwrap();
+    let (repo, remote) = push_fixture(dir.path());
+    fs::remove_dir_all(remote).unwrap();
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+
+    update(&mut window, |this, window, cx| this.sync(SyncAction::Push, window, cx));
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        assert!(this.sync_available());
+        assert!(this.error.as_deref().unwrap().contains("Push failed"));
+    });
+}
+
+#[test]
 fn force_push_waits_for_confirmation() {
     let dir = tempdir().unwrap();
     let (repo, remote) = push_fixture(dir.path());
