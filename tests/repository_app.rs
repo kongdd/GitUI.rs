@@ -1,6 +1,8 @@
 use std::{ffi::OsStr, path::Path, sync::Arc};
 
-use gitui_rs::repository_app::{AppEdit, AppPlacement, RepositoryApp, RepositoryApps};
+use gitui_rs::repository_app::{
+    AppEdit, AppPlacement, RepositoryApp, RepositoryApps, ReviewEditor,
+};
 use gpui::SvgRenderer;
 
 #[test]
@@ -17,6 +19,130 @@ fn built_in_apps_open_the_repository_by_bundle_id() {
             [OsStr::new("-b"), OsStr::new(id), OsStr::new("--"), root.as_os_str(),]
         );
     }
+}
+
+#[test]
+fn review_editors_activate_the_project_before_opening_the_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let install = dir.path().join("My Editor & Tools");
+    let root = Path::new("仓库 & docs");
+    let absolute = std::path::absolute(root).unwrap();
+    let file = Path::new("src/my & file.rs");
+    let mut location = absolute.join(file).into_os_string();
+    location.push(":42:1");
+    #[cfg(windows)]
+    let (code, zed) = ("Code.exe", "bin/zed.exe");
+    #[cfg(not(windows))]
+    let (code, zed) = ("Contents/Resources/app/bin/code", "Contents/MacOS/cli");
+    #[cfg(windows)]
+    for name in [code, zed, "Zed.exe", "resources/app/out/cli.js"] {
+        install_file(&install, name, b"");
+    }
+    for (editor, exe, flags) in [
+        (ReviewEditor::VsCode, code, &["--reuse-window", "--goto"][..]),
+        (ReviewEditor::Zed, zed, &["--existing"][..]),
+    ] {
+        let commands =
+            editor.open_commands(std::slice::from_ref(&install), root, file, 42).unwrap();
+        for (cmd, (flags, target)) in
+            commands.iter().zip([(&[][..], absolute.as_os_str()), (flags, location.as_os_str())])
+        {
+            assert_eq!(cmd.get_program(), install.join(exe));
+            let mut args = cmd.get_args();
+            #[cfg(windows)]
+            if editor == ReviewEditor::VsCode {
+                assert_eq!(
+                    Path::new(args.next().unwrap()),
+                    install.join("resources/app/out/cli.js")
+                );
+                let node = (OsStr::new("ELECTRON_RUN_AS_NODE"), Some(OsStr::new("1")));
+                assert!(cmd.get_envs().any(|env| env == node));
+            }
+            for flag in flags {
+                assert_eq!(args.next(), Some(OsStr::new(flag)));
+            }
+            assert_eq!(args.collect::<Vec<_>>(), [target]);
+        }
+    }
+}
+
+#[test]
+fn review_editor_rejects_non_relative_files_and_zero_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let editor = ReviewEditor::VsCode;
+    for file in [root.join("file.rs"), "../file.rs".into(), "".into()] {
+        let error = editor.open_commands(&[], root, &file, 1).unwrap_err();
+        assert!(error.to_string().contains("repository-relative"));
+    }
+    let error = editor.open_commands(&[], root, Path::new("file.rs"), 0).unwrap_err();
+    assert!(error.to_string().contains("start at 1"));
+}
+
+#[cfg(windows)]
+fn install_file(dir: &Path, name: &str, bytes: &[u8]) {
+    let path = dir.join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_code_uses_the_active_commit_for_drive_and_unc_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let install = tmp.path().join("Code & Tools");
+    let script = "abcdef1234/resources/app/out/cli.js";
+    for name in ["Code.exe", "0123456789/resources/app/out/cli.js", script] {
+        install_file(&install, name, b"");
+    }
+    install_file(
+        &install,
+        "bin/code.cmd",
+        br#""%~dp0..\Code.exe" "%~dp0..\abcdef1234\resources\app\out\cli.js" %*"#,
+    );
+    let installations = [tmp.path().join("missing"), install.clone()];
+    for (root, expected) in [
+        (r"C:\my repo", r"C:\my repo"),
+        (r"\\?\C:\my repo", r"C:\my repo"),
+        (r"\\server\share\my repo", r"\\server\share\my repo"),
+        (r"\\?\UNC\server\share\my repo", r"\\server\share\my repo"),
+    ] {
+        let [project, focus] = ReviewEditor::VsCode
+            .open_commands(&installations, Path::new(root), Path::new("a & b.rs"), 7)
+            .unwrap();
+        assert_eq!(project.get_args().nth(1), Some(OsStr::new(expected)));
+        assert_eq!(Path::new(focus.get_args().next().unwrap()), install.join(script));
+        assert_eq!(focus.get_args().last(), Some(OsStr::new(&format!(r"{expected}\a & b.rs:7:1"))));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_review_editor_rejects_gui_only_installs_and_drive_relative_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("Zed.exe"), b"").unwrap();
+    let install = [tmp.path().to_owned()];
+    let editor = ReviewEditor::Zed;
+    let error = editor.open_commands(&install, tmp.path(), Path::new("a.rs"), 1).unwrap_err();
+    assert!(error.to_string().contains("CLI"));
+    for file in [r"D:a.rs", r"\a.rs", r"D:\a.rs", r"\\server\share\a.rs"] {
+        let error = editor.open_commands(&install, tmp.path(), Path::new(file), 1).unwrap_err();
+        assert!(error.to_string().contains("repository-relative"));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_never_resolves_a_relative_cli_from_the_working_directory() {
+    let tmp = tempfile::tempdir_in(".").unwrap();
+    for name in ["Zed.exe", "bin/zed.exe"] {
+        install_file(tmp.path(), name, b"");
+    }
+    let relative = [tmp.path().file_name().unwrap().into()];
+    let error = ReviewEditor::Zed
+        .open_commands(&relative, tmp.path(), Path::new("file.rs"), 1)
+        .unwrap_err();
+    assert!(error.to_string().contains("CLI"));
 }
 
 #[test]

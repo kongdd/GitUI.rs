@@ -31,7 +31,14 @@ impl Render for MeasuredDiff {
                 div()
                     .relative()
                     .w(px(140.))
-                    .child(super::view(&self.patch, 0, self.split, self.pending, controls))
+                    .child(super::view(
+                        &self.patch,
+                        0,
+                        self.split,
+                        self.pending,
+                        controls,
+                        &Default::default(),
+                    ))
                     .child(
                         canvas(move |bounds, _, _| height.set(bounds.size.height), |_, _, _, _| {})
                             .absolute()
@@ -233,7 +240,7 @@ fn a_truncated_hunk_has_no_controls() {
             count.set(count.get() + 1);
             div().id("test-controls")
         };
-        let _ = super::view(&patch, 0, split, None, Some(&controls));
+        let _ = super::view(&patch, 0, split, None, Some(&controls), &Default::default());
         assert_eq!(count.get(), 1);
     }
 }

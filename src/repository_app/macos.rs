@@ -67,11 +67,16 @@ impl RepositoryApp {
 
     pub fn icon_png(&self) -> Option<Vec<u8>> {
         let workspace = NSWorkspace::sharedWorkspace();
-        let url = self.preferred_path().and_then(NSURL::from_directory_path).or_else(|| {
-            workspace.URLForApplicationWithBundleIdentifier(&NSString::from_str(&self.bundle_id))
-        })?;
-        icon_png(&workspace, &url.to_file_path()?)
+        let path =
+            self.preferred_path().map(Path::to_owned).or_else(|| bundle_path(&self.bundle_id))?;
+        icon_png(&workspace, &path)
     }
+}
+
+pub(super) fn bundle_path(id: &str) -> Option<PathBuf> {
+    NSWorkspace::sharedWorkspace()
+        .URLForApplicationWithBundleIdentifier(&NSString::from_str(id))?
+        .to_file_path()
 }
 
 fn icon_png(workspace: &NSWorkspace, path: &Path) -> Option<Vec<u8>> {

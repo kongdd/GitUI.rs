@@ -289,13 +289,38 @@ impl Workspace {
         );
     }
 
-    pub(crate) fn open(&mut self, paths: Vec<PathBuf>, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn open(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.pending_paths.extend(paths);
         self.open_pending(window, cx);
     }
 
-    pub(super) fn open_pending(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.busy || self.pending_paths.is_empty() {
+    pub(crate) fn open_ssh_urls(
+        &mut self,
+        requests: Vec<crate::open_request::SshRequest>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_ssh.extend(requests);
+        self.open_pending(window, cx);
+    }
+
+    pub(super) fn open_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::open_request::SshRequest;
+
+        if self.busy {
+            return;
+        }
+        if self.pending_paths.is_empty() {
+            match self.pending_ssh.pop_front() {
+                Some(SshRequest::Direct(address)) => self.open_ssh(address, window, cx),
+                Some(SshRequest::Confirm(address)) => self.confirm_ssh(address, window, cx),
+                None => {}
+            }
             return;
         }
         let paths = std::mem::take(&mut self.pending_paths);

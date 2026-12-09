@@ -10,7 +10,10 @@ use crate::git::Repository;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
+mod review;
 mod ssh;
+
+pub use review::ReviewEditor;
 
 use ssh::SshEditor;
 

@@ -1,7 +1,8 @@
 use std::path::Path;
 
 use gitui_rs::patch::{
-    Kind, Patch, SplitRow::*, lines, path_change_spans, replacement_spans, split_rows,
+    Kind, Patch, ReviewChunk, ReviewLocation, SplitRow::*, lines, path_change_spans,
+    replacement_spans, split_rows,
 };
 
 #[test]
@@ -34,6 +35,78 @@ fn numbers_unified_diff_lines_on_each_side() {
     assert_eq!((lines[3].old, lines[3].new), (Some(4), Some(5)));
     assert_eq!((lines[5].old, lines[6].new), (Some(10), Some(11)));
     assert_eq!(lines[3].text, "same");
+}
+
+#[test]
+fn reviews_renamed_lines_on_their_own_side_but_opens_the_current_file() {
+    let patch = "rename from a\nrename to b\n@@ -8,3 +14,2 @@ fn main\n same\n-old\n-extra\n+new";
+    let rows: Vec<_> = lines(patch).collect();
+    let chunk = ReviewChunk::parse(rows[2].text).unwrap();
+    let old = ReviewLocation { old_path: true, start: 8, end: 10, line: None, editor_line: 14 };
+    let new = ReviewLocation { old_path: false, start: 14, end: 15, line: None, editor_line: 14 };
+    assert_eq!(chunk.location(&rows[2], false), new);
+    assert_eq!(chunk.location(&rows[2], true), old);
+    assert_eq!(chunk.location(&rows[3], false), ReviewLocation { line: Some(14), ..new });
+    assert_eq!(chunk.location(&rows[3], true), ReviewLocation { line: Some(8), ..old });
+    assert_eq!(
+        chunk.location(&rows[5], false),
+        ReviewLocation { line: Some(10), editor_line: 15, ..old }
+    );
+    assert_eq!(
+        chunk.location(&rows[6], true),
+        ReviewLocation { line: Some(15), editor_line: 15, ..new }
+    );
+}
+
+#[test]
+fn removed_rows_open_next_surviving_line_or_the_end_of_the_new_range() {
+    for (patch, expected) in [
+        ("@@ -8,4 +14,3 @@\n first\n second\n-removed\n third", 16),
+        ("@@ -8,3 +14,2 @@\n first\n second\n-removed", 15),
+        ("@@ -7 +6,0 @@\n-removed", 6),
+    ] {
+        let row = lines(patch).find(|row| row.kind == Kind::Removed).unwrap();
+        let location = row.chunk.unwrap().location(&row, true);
+        assert_eq!(location.line, row.old);
+        assert_eq!(location.editor_line, expected);
+    }
+}
+
+#[test]
+fn reviews_empty_ranges_without_targeting_an_absent_line() {
+    for (header, old_path, start, end, editor_line) in [
+        ("@@ -0,0 +1,3 @@", false, 1, 3, 1),
+        ("@@ -7,3 +0,0 @@", true, 7, 9, 1),
+        ("@@ -7 +6,0 @@", true, 7, 7, 6),
+        ("@@ -0,0 +0,0 @@", false, 1, 1, 1),
+    ] {
+        let chunk = ReviewChunk::parse(header).unwrap();
+        let row = lines(header).next().unwrap();
+        for side in [false, true] {
+            assert_eq!(
+                chunk.location(&row, side),
+                ReviewLocation { old_path, start, end, line: None, editor_line }
+            );
+        }
+    }
+}
+
+#[test]
+fn rejects_invalid_review_headers() {
+    for header in [
+        "rename from a",
+        "@@@ -1 -1 +1 @@@",
+        "@@ -1 +1",
+        "@@ -1 +1 @@@",
+        "@@ -1, +1 @@",
+        "@@ -1 +1,x @@",
+        "@@ -0 +1 @@",
+        "@@ --1 +1 @@",
+        "@@ -1 ++1 @@",
+    ] {
+        assert!(ReviewChunk::parse(header).is_none(), "{header}");
+    }
+    assert!(ReviewChunk::parse(&format!("@@ -1 +{},2 @@", usize::MAX)).is_none());
 }
 
 #[test]

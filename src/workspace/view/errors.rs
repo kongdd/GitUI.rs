@@ -56,6 +56,9 @@ impl Workspace {
                 div()
                     .id("error-panel")
                     .track_focus(&self.error_focus)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.error_focus.focus(window, cx);
+                    }))
                     .w_full()
                     .max_w(px(if panel == ErrorPanel::Live { 590. } else { 1120. }))
                     .occlude()

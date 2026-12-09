@@ -16,6 +16,7 @@ use gpui::{
 use gpui_component::{
     ActiveTheme,
     button::{ButtonCustomVariant, ButtonVariants},
+    menu::ContextMenuExt,
 };
 
 use super::{
@@ -216,9 +217,8 @@ impl Workspace {
         }
         let tab = self.tab().unwrap();
         let tab_id = tab.message.entity_id();
-        let editable = tree
-            .file(index)
-            .1
+        let (file, change) = tree.file(index);
+        let editable = change
             .zip(patch.snapshot())
             .filter(|(change, snapshot)| tree.repo.can_edit_hunks(change, snapshot));
         let pending = editable
@@ -243,14 +243,30 @@ impl Workspace {
                 )
             }
         });
+        let menu = super::review_menu::ReviewMenu {
+            workspace: cx.weak_entity(),
+            editor_root: if cfg!(any(target_os = "macos", windows)) {
+                tree.review_editor_root(change).map(ToOwned::to_owned)
+            } else {
+                None
+            },
+            file: file.clone(),
+        };
+        let busy = self.busy;
+        let pressed = Default::default();
         diff::view(
             patch,
             tab.summary.file_row(index),
             tab.split_diff,
             pending,
             controls.as_ref().map(|controls| controls as _),
+            &pressed,
         )
         .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_selection))
+        .context_menu(move |popup, _, _| match pressed.take() {
+            Some(location) => menu.build(popup, location, busy),
+            None => popup,
+        })
         .into_any_element()
     }
 

@@ -1,0 +1,57 @@
+use std::{ffi::OsString, path::PathBuf};
+
+use percent_encoding::percent_decode_str;
+use url::Url;
+
+#[cfg(test)]
+#[path = "../tests/workspace/open_request.rs"]
+mod tests;
+
+const SSH_EVENT: &str = "gitui://open-ssh?url=";
+const SSH_SCHEME: &str = "ssh://";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SshRequest {
+    Direct(String),
+    Confirm(String),
+}
+
+#[derive(Default)]
+pub(crate) struct OpenRequest {
+    pub paths: Vec<PathBuf>,
+    pub ssh: Vec<SshRequest>,
+}
+
+impl OpenRequest {
+    pub(crate) fn from_args(args: impl IntoIterator<Item = OsString>) -> Self {
+        let mut request = Self::default();
+        for arg in args {
+            if let Some(address) = arg.to_str().filter(|arg| arg.starts_with(SSH_SCHEME)) {
+                request.ssh.push(SshRequest::Direct(address.to_owned()));
+            } else {
+                request.paths.push(arg.into());
+            }
+        }
+        request
+    }
+
+    pub(crate) fn from_urls(urls: Vec<String>) -> Self {
+        let mut request = Self::default();
+        for url in urls {
+            if let Some(address) = url.strip_prefix(SSH_EVENT) {
+                // Leave the inner URL's escapes for SshLocation to decode.
+                if let Ok(address) = percent_decode_str(address).decode_utf8()
+                    && address.starts_with(SSH_SCHEME)
+                {
+                    request.ssh.push(SshRequest::Confirm(address.into_owned()));
+                }
+            } else if let Ok(url) = Url::parse(&url)
+                && url.scheme() == "file"
+                && let Ok(path) = url.to_file_path()
+            {
+                request.paths.push(path);
+            }
+        }
+        request
+    }
+}

@@ -24,8 +24,60 @@ impl Workspace {
         if self.busy || window.has_active_dialog(cx) {
             return;
         }
+        self.open_dialog(None, window, cx);
+    }
+
+    pub(super) fn confirm_ssh(
+        &mut self,
+        address: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.begin_busy(cx);
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Connect to this SSH address?",
+            Some(&format!("{address:?}")),
+            &["Cancel", "Connect"],
+            cx,
+        );
+        Self::finish_busy(window, cx, answer, move |this, answer, window, cx| {
+            if answer.ok() == Some(1) {
+                this.open_ssh(address, window, cx);
+            }
+        });
+    }
+
+    pub(super) fn open_ssh(&mut self, address: String, window: &Window, cx: &mut Context<Self>) {
+        let source = address.clone();
+        self.run(
+            window,
+            cx,
+            move || visit_ssh(&source),
+            move |this, visit, window, cx| match visit {
+                SshVisit::Repository(repo) => this.open_project(window, cx, move || Ok(repo)),
+                SshVisit::Directory(directory) => {
+                    this.open_dialog(Some((address, directory)), window, cx);
+                }
+            },
+        );
+    }
+
+    fn open_dialog(
+        &mut self,
+        start: Option<(String, SshDirectory)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let workspace = cx.weak_entity();
-        let address = cx.new(|cx| InputState::new(window, cx).placeholder("ssh://host:~"));
+        let (value, directory) = start.unzip();
+        let address = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("ssh://host:~");
+            if let Some(value) = value {
+                input.set_value(value, window, cx);
+            }
+            input
+        });
         let focus = address.read(cx).focus_handle(cx);
         let body = cx.new(|cx: &mut Context<OpenDialog>| {
             cx.observe(&address, |_, _, cx| cx.notify()).detach();
@@ -35,7 +87,13 @@ impl Workspace {
                 }
             })
             .detach();
-            OpenDialog { workspace, address, directory: None, busy: false, error: None }
+            OpenDialog {
+                workspace,
+                address,
+                directory: directory.map(Arc::new),
+                busy: false,
+                error: None,
+            }
         });
         let initial_focus = Cell::new(true);
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -47,13 +105,14 @@ impl Workspace {
     }
 }
 
+fn visit_ssh(address: &str) -> Result<SshVisit> {
+    address.parse::<SshLocation>()?.visit()
+}
+
 impl OpenDialog {
     fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let location = self.address.read(cx).value().trim().parse::<SshLocation>();
-        match location {
-            Ok(location) => self.visit(window, cx, move || location.visit()),
-            Err(error) => self.show_error(error, cx),
-        }
+        let address = self.address.read(cx).value();
+        self.visit(window, cx, move || visit_ssh(address.trim()));
     }
 
     fn navigate(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {

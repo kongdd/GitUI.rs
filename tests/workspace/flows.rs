@@ -19,8 +19,8 @@ use gitui_rs::{
     ui::ChangeSelection,
 };
 use gpui::{
-    Action, App, AppContext, Bounds, Context, Entity, Modifiers, MouseButton, MouseMoveEvent,
-    Pixels, Point, TestApp, TestAppWindow, Window, point, px, rgb, size,
+    Action, App, AppContext, Bounds, Context, Entity, Focusable, Modifiers, MouseButton,
+    MouseMoveEvent, Pixels, Point, TestApp, TestAppWindow, Window, point, px, rgb, size,
 };
 use gpui_component::{Root, WindowExt};
 use tempfile::tempdir;
@@ -122,6 +122,39 @@ fn open_repository_shortcut_shows_the_chooser() {
             .unwrap()
     });
     assert!(shown);
+}
+
+#[test]
+fn external_ssh_requests_require_separate_confirmation() {
+    let config = tempdir().unwrap();
+    let (app, mut window) = open_workspace(config.path(), Vec::new());
+    app.run_until_parked();
+
+    let request = crate::open_request::OpenRequest::from_urls(vec![
+        "gitui://open-ssh?url=ssh%3A%2F%2F-invalid-host%2Frepo".into(),
+        "gitui://open-ssh?url=ssh%3A%2F%2Fhost%3A0%2Frepo".into(),
+    ]);
+    update(&mut window, |this, window, cx| this.open_ssh_urls(request.ssh, window, cx));
+    app.run_until_parked();
+    assert!(app.has_pending_prompt());
+    inspect(&window, |this, _| {
+        assert!(this.busy);
+        assert!(this.error.is_none());
+        assert_eq!(this.pending_ssh.len(), 1);
+    });
+
+    app.simulate_prompt_answer("Cancel");
+    app.run_until_parked();
+    assert!(app.has_pending_prompt());
+    inspect(&window, |this, _| assert!(this.error.is_none()));
+
+    app.simulate_prompt_answer("Connect");
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        assert!(!this.busy);
+        assert!(this.pending_ssh.is_empty());
+        assert_eq!(this.error.as_deref(), Some("Invalid SSH port."));
+    });
 }
 
 #[test]
@@ -265,6 +298,71 @@ fn renders_highlighted_replacements_in_both_diff_layouts() {
         update(&mut window, |this, _, cx| this.toggle_diff_layout(cx));
         window.draw();
         inspect(&window, |this, _| assert_eq!(this.tab().unwrap().split_diff, split));
+    }
+}
+
+#[test]
+fn review_editor_requires_worktree_line_numbers() {
+    let dir = tempdir().unwrap();
+    let root = repository(&dir.path().join("repo"));
+    fs::write(root.join("deleted.txt"), "base\n").unwrap();
+    git(&root, &["add", "deleted.txt"]);
+    commit_file(&root, "base\n", "Base");
+    fs::write(root.join("file.txt"), "staged\n").unwrap();
+    git(&root, &["add", "file.txt"]);
+    fs::write(root.join("file.txt"), "working\n").unwrap();
+    fs::write(root.join("new.txt"), "untracked\n").unwrap();
+    fs::remove_file(root.join("deleted.txt")).unwrap();
+
+    let repo = Repository::open(&root).unwrap();
+    let tree = Worktree::load(repo.clone(), Default::default()).unwrap();
+    let changes = &tree.catalog.status.changes;
+    for (path, area, expected) in [
+        ("file.txt", Area::Working, Some(root.as_path())),
+        ("new.txt", Area::Untracked, Some(root.as_path())),
+        ("file.txt", Area::Staged, None),
+        ("deleted.txt", Area::Working, None),
+    ] {
+        let change = changes
+            .iter()
+            .find(|change| change.area == area && change.file.path == Path::new(path))
+            .unwrap();
+        assert_eq!(tree.review_editor_root(Some(change)), expected);
+    }
+
+    let files = repo.commit_files(&tree.catalog.commits[0]).unwrap();
+    let history = Worktree::new(repo, tree.catalog.clone(), Page::Commit(0), files);
+    assert_eq!(history.review_editor_root(history.file(0).1), None);
+}
+
+#[test]
+fn review_menu_copies_the_clicked_hunk_or_line_in_both_layouts() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "first\nold\nlast\n", "Base");
+    fs::write(repo.join("file.txt"), "first\nnew\nlast\n").unwrap();
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    dispatch(&mut window, NextFile);
+    assert_patch(&mut window, &app, "+new");
+
+    for split in [false, true] {
+        if split {
+            update(&mut window, |this, _, cx| this.toggle_diff_layout(cx));
+        }
+        // The hunk button offers the range, not a fictitious line; a code row offers both.
+        for (color, expected) in [(0xc9d0d6, "file.txt:1-3"), (0xb8efbd, "file.txt:2")] {
+            let row =
+                fills(&mut window, rgb(color).into()).into_iter().max_by_key(|b| b.left()).unwrap();
+            window.simulate_click(row.center(), MouseButton::Right);
+            window.simulate_mouse_move(point(px(0.), px(0.)));
+            window.simulate_keystrokes("up enter");
+            app.run_until_parked();
+            assert_eq!(
+                app.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+                Some(expected),
+                "split={split}"
+            );
+        }
     }
 }
 
@@ -816,6 +914,17 @@ fn push_failure_focuses_the_message_and_escape_keeps_its_history() {
         assert!(!failure.output.is_empty());
     });
     window.draw();
+    window.simulate_mouse_move(point(px(0.), px(0.)));
+    update(&mut window, |this, window, cx| {
+        assert!(this.error_focus.is_focused(window));
+        this.tab().unwrap().message.focus_handle(cx).focus(window, cx);
+    });
+    let panel = fills(&mut window, rgb(0xffdf83).into()).pop().unwrap();
+    window.simulate_mouse_move(panel.center());
+    update(&mut window, |this, window, cx| {
+        assert!(this.tab().unwrap().message.focus_handle(cx).is_focused(window));
+    });
+    window.simulate_click(panel.center(), MouseButton::Left);
     update(&mut window, |this, window, _| assert!(this.error_focus.is_focused(window)));
     window.simulate_keystroke("escape");
     assert!(inspect(&window, |this, _| this.error_panel.is_none()));

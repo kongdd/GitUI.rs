@@ -1,16 +1,18 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod open_request;
 #[cfg(all(feature = "trial", not(debug_assertions)))]
 mod startup_error;
 mod workspace;
 
-use std::{path::PathBuf, time::Duration};
+use std::time::Duration;
 
 use gpui::{
     App, AppContext, Bounds, KeyBinding, Menu, MenuItem, WindowBounds, WindowOptions, actions, px,
     rgb, size,
 };
 use gpui_component::{Root, Theme, TitleBar};
+use open_request::{OpenRequest, SshRequest};
 use workspace::{Startup, Workspace, WorkspaceWindow};
 
 actions!(
@@ -25,22 +27,19 @@ fn main() {
         std::process::exit(1);
     }
 
-    let paths = std::env::args_os().skip(1).map(Into::into).collect();
+    let OpenRequest { paths, ssh } = OpenRequest::from_args(std::env::args_os().skip(1));
     let startup = Startup::start(paths);
     let (incoming, requests) = async_channel::unbounded();
     let app = gpui_platform::application().with_assets(gpui_kit_assets::Assets);
     let reopen = incoming.clone();
     app.on_open_urls(move |urls| {
-        let paths: Vec<_> = urls
-            .into_iter()
-            .filter_map(|url| url::Url::parse(&url).ok()?.to_file_path().ok())
-            .collect();
-        if !paths.is_empty() {
-            let _ = incoming.try_send(paths);
+        let request = OpenRequest::from_urls(urls);
+        if !request.paths.is_empty() || !request.ssh.is_empty() {
+            let _ = incoming.try_send(request);
         }
     });
     app.on_reopen(move |_| {
-        let _ = reopen.try_send(Vec::new());
+        let _ = reopen.try_send(OpenRequest::default());
     });
     app.run(move |cx| {
         init_ui(cx);
@@ -65,12 +64,12 @@ fn main() {
                 ],
             },
         ]);
-        let first_window = create_workspace(startup, cx);
+        let first_window = create_workspace(startup, ssh, cx);
         cx.spawn(async move |cx| {
             first_window.await.expect("Open GitUI window");
             cx.update(|cx| cx.activate(true));
-            while let Ok(paths) = requests.recv().await {
-                if let Some(opening) = cx.update(|cx| open_workspace(paths, cx)) {
+            while let Ok(request) = requests.recv().await {
+                if let Some(opening) = cx.update(|cx| open_workspace(request, cx)) {
                     opening.await.expect("Reopen GitUI window");
                 }
             }
@@ -135,7 +134,8 @@ fn init_ui(cx: &mut App) {
 
 type OpeningWindow = gpui::Task<anyhow::Result<gpui::WindowHandle<Root>>>;
 
-fn open_workspace(paths: Vec<PathBuf>, cx: &mut App) -> Option<OpeningWindow> {
+fn open_workspace(request: OpenRequest, cx: &mut App) -> Option<OpeningWindow> {
+    let OpenRequest { paths, ssh } = request;
     if let Some(window) =
         cx.windows().into_iter().filter_map(|window| window.downcast::<Root>()).find(|window| {
             window
@@ -147,15 +147,18 @@ fn open_workspace(paths: Vec<PathBuf>, cx: &mut App) -> Option<OpeningWindow> {
             window.activate_window();
             if let Ok(view) = root.view().clone().downcast::<WorkspaceWindow>() {
                 let workspace = view.read(cx).0.clone();
-                workspace.update(cx, |this, cx| this.open(paths, window, cx));
+                workspace.update(cx, |this, cx| {
+                    this.open(paths, window, cx);
+                    this.open_ssh_urls(ssh, window, cx);
+                });
             }
         });
         return None;
     }
-    Some(create_workspace(Startup::start(paths), cx))
+    Some(create_workspace(Startup::start(paths), ssh, cx))
 }
 
-fn create_workspace(startup: Startup, cx: &mut App) -> OpeningWindow {
+fn create_workspace(startup: Startup, ssh: Vec<SshRequest>, cx: &mut App) -> OpeningWindow {
     let bounds = Bounds::centered(None, size(px(1280.), px(780.)), cx);
     cx.open_window(
         WindowOptions {
@@ -166,7 +169,11 @@ fn create_workspace(startup: Startup, cx: &mut App) -> OpeningWindow {
             ..TitleBar::window_options()
         },
         |window, cx| {
-            let view = cx.new(|cx| Workspace::new(startup, window, cx));
+            let view = cx.new(|cx| {
+                let mut workspace = Workspace::new(startup, window, cx);
+                workspace.open_ssh_urls(ssh, window, cx);
+                workspace
+            });
             let view = cx.new(|_| WorkspaceWindow(view));
             cx.new(|cx| Root::new(view, window, cx))
         },

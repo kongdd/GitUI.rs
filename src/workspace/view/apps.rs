@@ -1,6 +1,8 @@
 use std::sync::{Arc, LazyLock};
 
-use gitui_rs::repository_app::{REX_BUNDLE_ID, RepositoryApp, VSCODE_BUNDLE_ID, ZED_BUNDLE_ID};
+use gitui_rs::repository_app::{
+    REX_BUNDLE_ID, RepositoryApp, ReviewEditor, VSCODE_BUNDLE_ID, ZED_BUNDLE_ID,
+};
 use gpui::{
     Context, Div, Image, SharedString, StyledImage, WeakEntity, div, img, prelude::*, px, rgb,
 };
@@ -107,15 +109,25 @@ fn open_in_item(
     asset: Option<Arc<Image>>,
     workspace: WeakEntity<Workspace>,
 ) -> PopupMenuItem {
-    let name = SharedString::from(app.name.clone());
+    icon_item(app.name.clone().into(), asset).on_click(move |_, window, cx| {
+        let _ = workspace.update(cx, |this, cx| this.open_in_app(app.clone(), window, cx));
+    })
+}
+
+pub(super) fn editor_item(editor: ReviewEditor) -> PopupMenuItem {
+    let (name, icon) = match editor {
+        ReviewEditor::VsCode => ("Open in VS Code", &VSCODE),
+        ReviewEditor::Zed => ("Open in Zed", &ZED),
+    };
+    icon_item(name.into(), Some(Arc::clone(icon)))
+}
+
+fn icon_item(name: SharedString, asset: Option<Arc<Image>>) -> PopupMenuItem {
     PopupMenuItem::element({
         let name = name.clone();
         move |_, _| row().gap_2().child(app_icon(asset.clone(), 16., false)).child(name.clone())
     })
     .accessibility_label(name)
-    .on_click(move |_, window, cx| {
-        let _ = workspace.update(cx, |this, cx| this.open_in_app(app.clone(), window, cx));
-    })
 }
 
 fn app_icon(asset: Option<Arc<Image>>, size: f32, muted: bool) -> Div {

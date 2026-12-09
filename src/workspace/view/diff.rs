@@ -2,9 +2,9 @@
 #[path = "../../../tests/workspace/diff_layout.rs"]
 mod tests;
 
-use std::ops::Range;
+use std::{cell::Cell, ops::Range, rc::Rc};
 
-use gitui_rs::patch::{self, Kind, Line, Patch, SplitRow, Token, VISIBLE_LINES};
+use gitui_rs::patch::{self, Kind, Line, Patch, ReviewLocation, SplitRow, Token, VISIBLE_LINES};
 use gpui::{
     App, ClipboardItem, Div, FontStyle, FontWeight, HighlightStyle, Pixels, Stateful,
     UnderlineStyle, Window, combine_highlights, div, prelude::*, px, rgb,
@@ -84,10 +84,19 @@ pub(super) fn escape_copy_marks(text: String) -> String {
 #[derive(Clone, Copy)]
 struct PatchView<'a> {
     patch: &'a Patch,
+    pressed: &'a Rc<Cell<Option<ReviewLocation>>>,
     first_line: u64,
 }
 
 impl PatchView<'_> {
+    // Rows identify the target; a single popup on the patch handles the press.
+    fn target<E: InteractiveElement>(self, row: E, line: &Line, old: bool) -> E {
+        let Some(chunk) = line.chunk else { return row };
+        let pressed = self.pressed.clone();
+        let location = chunk.location(line, old);
+        row.on_mouse_down(gpui::MouseButton::Right, move |_, _, _| pressed.set(Some(location)))
+    }
+
     fn selectable(self, index: usize, mut text: String) -> SelectableText {
         let order = self.first_line + index as u64;
         if text.is_empty() {
@@ -110,11 +119,13 @@ pub(super) fn view(
     split: bool,
     pending: Option<&str>,
     render: Option<Controls<'_>>,
+    pressed: &Rc<Cell<Option<ReviewLocation>>>,
 ) -> Stateful<Div> {
-    // Leave two ranges per file so a drag inside one split pane stays in that pane.
-    let source = PatchView { patch, first_line: file_row as u64 * 2 * VISIBLE_LINES as u64 };
     let mut lines = patch.lines();
     let visible: Vec<_> = lines.by_ref().take(VISIBLE_LINES).collect();
+    // Leave two ranges per file so a drag inside one split pane stays in that pane.
+    let source =
+        PatchView { patch, first_line: file_row as u64 * 2 * VISIBLE_LINES as u64, pressed };
     let omitted = lines.next();
     // A truncated hunk may contain edits that the user cannot see.
     let cutoff = if omitted.as_ref().is_some_and(|line| !is_hunk_header(line)) {
@@ -183,8 +194,8 @@ fn unified_view(
     let width = gutters.into_iter().flatten().sum();
     let rows = lines.iter().enumerate().filter(|(index, _)| !hidden.contains(index));
     column().min_w_0().whitespace_normal().children(rows.map(|(index, line)| {
-        if let Some(render) = controls.at(index, line) {
-            return note(width, HUNK_HEIGHT)
+        let row = if let Some(render) = controls.at(index, line) {
+            note(width, HUNK_HEIGHT)
                 .child(
                     div()
                         .flex_1()
@@ -193,9 +204,11 @@ fn unified_view(
                         .cursor_text()
                         .child(source.selectable(index, line.text.to_owned())),
                 )
-                .child(render(index, line.text));
-        }
-        code_row(line, source, index, line.kind == Kind::Removed, gutters, true)
+                .child(render(index, line.text))
+        } else {
+            code_row(line, source, index, line.kind == Kind::Removed, gutters, true)
+        };
+        source.target(row, line, line.kind == Kind::Removed)
     }))
 }
 
@@ -221,7 +234,8 @@ fn split_view(
                 SplitRow::Note(index) => {
                     if let Some(render) = controls.at(index, &lines[index]) {
                         // Keep the buttons fixed while either column scrolls horizontally.
-                        let buttons = render(index, lines[index].text);
+                        let buttons =
+                            source.target(render(index, lines[index].text), &lines[index], false);
                         actions.push(buttons.absolute().top(px(top)).right_0().h(px(HUNK_HEIGHT)));
                         HUNK_HEIGHT
                     } else {
@@ -247,14 +261,19 @@ fn split_view(
             let source = PatchView { first_line, ..source };
             let gutters = [old.then_some(gutter_width), (!old).then_some(gutter_width)];
             let cells = rows.iter().map(|(row, height)| match *row {
-                SplitRow::Note(index) => note(gutter_width, *height).when(old, |note| {
-                    note.cursor_text().child(source.selectable(index, lines[index].text.to_owned()))
-                }),
+                SplitRow::Note(index) => {
+                    let note = note(gutter_width, *height).when(old, |note| {
+                        note.cursor_text()
+                            .child(source.selectable(index, lines[index].text.to_owned()))
+                    });
+                    source.target(note, &lines[index], old)
+                }
                 SplitRow::Code(left, right) => {
                     let Some(index) = (if old { left } else { right }) else {
                         return div().h(px(LINE_HEIGHT)).bg(rgb(GUTTER));
                     };
-                    code_row(&lines[index], source, index, old, gutters, false)
+                    let row = code_row(&lines[index], source, index, old, gutters, false);
+                    source.target(row, &lines[index], old)
                 }
             });
             column()

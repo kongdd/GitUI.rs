@@ -8,6 +8,7 @@ mod history;
 mod history_graph;
 mod history_menu;
 mod push_menu;
+mod review_menu;
 mod sidebar;
 mod summary;
 mod tab_drag;

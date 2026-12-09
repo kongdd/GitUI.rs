@@ -2,6 +2,11 @@
 name = "gitui-rs"
 version = "0.1.0"
 edition = "2024"
+default-run = "gitui-rs"
+
+[[bin]]
+name = "gitui"
+path = "cli/main.rs"
 
 [workspace]
 members = ["crates/craft-license"]

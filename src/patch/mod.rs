@@ -1,9 +1,11 @@
 mod preview;
 mod render;
+mod review;
 mod syntax;
 
 pub use preview::{Preview, Previews};
 pub use render::{Patch, VISIBLE_LINES};
+pub use review::{ReviewChunk, ReviewLocation};
 pub use syntax::Token;
 
 use std::ops::Range;
@@ -25,15 +27,25 @@ pub struct Line<'a> {
     pub old: Option<usize>,
     pub new: Option<usize>,
     pub text: &'a str,
+    pub chunk: Option<ReviewChunk>,
+    removal_anchor: Option<usize>,
 }
 
 pub fn lines(patch: &str) -> impl Iterator<Item = Line<'_>> {
-    let mut counters = None;
+    let mut hunk = None;
     patch.lines().filter_map(move |text| {
-        let mut line = Line { kind: Kind::Note, old: None, new: None, text };
-        if let Some(starts) = hunk_starts(text) {
-            counters = Some(starts);
-        } else if let Some((old, new)) = &mut counters {
+        let mut line = Line {
+            kind: Kind::Note,
+            old: None,
+            new: None,
+            text,
+            chunk: None,
+            removal_anchor: None,
+        };
+        if let Some(chunk) = ReviewChunk::parse(text) {
+            hunk = Some((chunk, chunk.starts()));
+            line.chunk = Some(chunk);
+        } else if let Some((chunk, (old, new))) = &mut hunk {
             match text.as_bytes().first() {
                 // Git can omit the context prefix with diff.suppressBlankEmpty.
                 Some(b' ') | None => {
@@ -48,9 +60,11 @@ pub fn lines(patch: &str) -> impl Iterator<Item = Line<'_>> {
                 Some(b'-') => {
                     line.kind = Kind::Removed;
                     line.old = Some(advance(old));
+                    line.removal_anchor = Some(chunk.removal_anchor(*new));
                 }
-                _ => {}
+                _ => return Some(line),
             }
+            line.chunk = Some(*chunk);
         } else if ["diff --git ", "index ", "--- ", "+++ "]
             .iter()
             .any(|prefix| text.starts_with(prefix))
@@ -175,14 +189,8 @@ fn matching_bytes(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) 
     a.zip(b).take_while(|(a, b)| a == b).map(|(ch, _)| ch.len_utf8()).sum()
 }
 
-fn hunk_starts(header: &str) -> Option<(usize, usize)> {
-    let mut fields = header.strip_prefix("@@ ")?.split_whitespace();
-    let start = |range: &str, sign| range.strip_prefix(sign)?.split(',').next()?.parse().ok();
-    Some((start(fields.next()?, '-')?, start(fields.next()?, '+')?))
-}
-
 fn advance(line: &mut usize) -> usize {
     let number = *line;
-    *line += 1;
+    *line = number.saturating_add(1);
     number
 }

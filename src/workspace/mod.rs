@@ -23,13 +23,13 @@ mod tests;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
 use anyhow::{Context as _, Result};
 use gitui_rs::git::history::HistoryFilter;
-use gitui_rs::git::{Change, ChangedFile, CommitMode, LineStats, RemovalAction, Repository};
+use gitui_rs::git::{Area, Change, ChangedFile, CommitMode, LineStats, RemovalAction, Repository};
 use gitui_rs::patch::Previews;
 use gitui_rs::repository_app::RepositoryApp;
 use gitui_rs::settings::Settings;
@@ -62,6 +62,7 @@ pub struct Workspace {
     #[cfg(test)]
     render_count: usize,
     pending_paths: Vec<PathBuf>,
+    pending_ssh: VecDeque<crate::open_request::SshRequest>,
     focus: FocusHandle,
     error_focus: FocusHandle,
     error_panel: Option<ErrorPanel>,
@@ -182,6 +183,15 @@ impl Worktree {
         }
     }
 
+    fn review_editor_root(&self, change: Option<&Change>) -> Option<&Path> {
+        let change = change?;
+        // Only these diffs use the working file for their new-side line numbers.
+        (self.repo.is_local()
+            && matches!(change.area, Area::Working | Area::Untracked)
+            && change.file.code != 'D')
+            .then(|| self.repo.root())
+    }
+
     fn preview_job(&self, index: usize) -> impl FnOnce() -> Result<FilePreview> + Send + 'static {
         let repo = self.repo.clone();
         let catalog = self.catalog.clone();
@@ -215,6 +225,7 @@ impl Workspace {
             #[cfg(test)]
             render_count: 0,
             pending_paths: Vec::new(),
+            pending_ssh: VecDeque::new(),
             focus,
             error_focus: cx.focus_handle(),
             error_panel: None,
