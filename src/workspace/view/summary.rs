@@ -282,9 +282,9 @@ impl Workspace {
         let tab = self.tab().unwrap();
         let tree = &tab.tree;
         match tab.summary.rows[index] {
-            Row::Commit(index) => {
-                commit_header(&tree.catalog.commits[index], tree).into_any_element()
-            }
+            Row::Commit(index) => commit_header(&tree.catalog.commits[index], tree)
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::focus_selection))
+                .into_any_element(),
             Row::ChangedFiles(count) => section("Changed Files", count).into_any_element(),
             Row::Group(_) | Row::Expand => {
                 div().h(px(tab.summary.rows[index].sticky_height(compact))).into_any_element()

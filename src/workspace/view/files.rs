@@ -13,7 +13,6 @@ use gpui::{
     AnyElement, Context, Div, ElementId, FontWeight, HighlightStyle, MouseButton, ObjectFit,
     RenderImage, Stateful, StyledText, div, img, prelude::*, px, rgb,
 };
-use gpui_base::TextSelection;
 use gpui_component::{
     ActiveTheme,
     button::{ButtonCustomVariant, ButtonVariants},
@@ -251,14 +250,7 @@ impl Workspace {
             pending,
             controls.as_ref().map(|controls| controls as _),
         )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                if TextSelection::is_selectable_at(event.position, window, cx) {
-                    this.focus.focus(window, cx);
-                }
-            }),
-        )
+        .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_selection))
         .into_any_element()
     }
 

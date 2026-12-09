@@ -5,6 +5,7 @@ use gitui_rs::{
 };
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
 
+use gpui_base::SelectableText;
 use gpui_component::{
     Icon, IconName, Sizable,
     button::{Button, ButtonCustomVariant, ButtonVariants},
@@ -181,6 +182,10 @@ impl Workspace {
 
 pub(super) fn commit_header(commit: &CommitSummary, tree: &Worktree) -> Div {
     let hash = |value: &str| div().font_family("Menlo").text_size(px(11.)).child(value.to_owned());
+    let selectable = |id: &'static str, text: &str, order| {
+        SelectableText::new(id, super::diff::escape_copy_marks(text.to_owned()))
+            .document_order(order)
+    };
     let author = format!("{} <{}>", commit.author, commit.author_email);
     let parents = if commit.parents.is_empty() { "—".into() } else { commit.parents.join("\n") };
     column()
@@ -202,6 +207,8 @@ pub(super) fn commit_header(commit: &CommitSummary, tree: &Worktree) -> Div {
         ))
         .child(
             column()
+                .id(SharedString::from(commit.id().to_owned()))
+                .cursor_text()
                 .my_2()
                 .p_2()
                 .gap_1()
@@ -210,10 +217,14 @@ pub(super) fn commit_header(commit: &CommitSummary, tree: &Worktree) -> Div {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(15.))
                         .line_height(px(20.))
-                        .child(commit.subject.clone()),
+                        .child(selectable("subject", &commit.subject, 0)),
                 )
                 .when(!commit.body.is_empty(), |message| {
-                    message.child(div().text_size(px(13.)).child(commit.body.clone()))
+                    message.child(div().text_size(px(13.)).child(selectable(
+                        "body",
+                        &commit.body,
+                        1,
+                    )))
                 }),
         )
 }

@@ -127,6 +127,17 @@ impl Render for Workspace {
 }
 
 impl Workspace {
+    fn focus_selection(
+        &mut self,
+        event: &gpui::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if gpui_base::TextSelection::is_selectable_at(event.position, window, cx) {
+            self.focus.focus(window, cx);
+        }
+    }
+
     fn detail(&self, tree: &Worktree, window: &Window, cx: &mut Context<Self>) -> Div {
         let viewport = window.viewport_size().width.into();
         let locations = if self.settings.show_locations {

@@ -4,13 +4,43 @@ use gitui_rs::{
     git::{Area, HunkAction},
     patch::Preview,
 };
-use gpui::{App, ListOffset, px};
+use gpui::{App, ListOffset, MouseButton, MouseMoveEvent, point, px};
 use tempfile::tempdir;
 
 use crate::workspace::{
     FilePreview, HunkTarget, Tab,
     tests::{commit_file, inspect, open_workspace, repository, update},
 };
+
+#[test]
+fn copies_commit_title_and_multiline_description_in_order() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "file", "Title\n\nFirst\nLast\u{2060}.");
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    app.run_until_parked();
+    update(&mut window, |this, window, cx| this.navigate(super::Page::Commit(0), window, cx));
+    app.run_until_parked();
+    window.draw();
+    let bounds =
+        inspect(&window, |this, _| this.tab().unwrap().summary.state.bounds_for_item(0).unwrap());
+    let start = point(bounds.left() + px(20.), bounds.bottom() - px(68.));
+    let end = point(start.x + px(70.), bounds.bottom() - px(24.));
+    window.simulate_mouse_down(start, MouseButton::Left);
+    window.simulate_event(MouseMoveEvent {
+        position: end,
+        pressed_button: Some(MouseButton::Left),
+        modifiers: Default::default(),
+    });
+    window.simulate_mouse_up(end, MouseButton::Left);
+    window.draw();
+    let copy = app.read(|cx| if cx.platform_info().is_mac() { "cmd-c" } else { "ctrl-c" });
+    window.simulate_keystroke(copy);
+    assert_eq!(
+        app.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some("Title\nFirst\nLast\u{2060}.")
+    );
+}
 
 fn first_hunk(tab: &Tab) -> Arc<HunkTarget> {
     let Some(Preview::Ready(Ok(FilePreview::Text(patch)))) = tab.tree.previews.get(0) else {

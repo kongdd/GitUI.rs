@@ -66,6 +66,21 @@ fn restore_blank_rows(text: &str) -> String {
     restored
 }
 
+// The workspace copy handler decodes these invisible markers in every selected run.
+pub(super) fn escape_copy_marks(text: String) -> String {
+    if !text.contains(COPY_MARKS) {
+        return text;
+    }
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        escaped.push(ch);
+        if COPY_MARKS.contains(&ch) {
+            escaped.push(ch);
+        }
+    }
+    escaped
+}
+
 #[derive(Clone, Copy)]
 struct PatchView<'a> {
     patch: &'a Patch,
@@ -82,16 +97,8 @@ impl PatchView<'_> {
             // A cross-line drag may include just one edge of this row.
             text.insert(0, SPACE_GUARD);
             text.push(SPACE_GUARD);
-        } else if text.contains(COPY_MARKS) {
-            // Escape real separators so copying does not delete source characters.
-            let mut escaped = String::with_capacity(text.len());
-            for ch in text.chars() {
-                escaped.push(ch);
-                if COPY_MARKS.contains(&ch) {
-                    escaped.push(ch);
-                }
-            }
-            text = escaped;
+        } else {
+            text = escape_copy_marks(text);
         }
         SelectableText::new(("diff-line", order), text).document_order(order)
     }
