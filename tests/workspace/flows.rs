@@ -699,6 +699,40 @@ fn history_reset_cancels_or_returns_to_the_selected_commit() {
 }
 
 #[test]
+fn toggling_branch_history_reuses_the_worktree_and_selected_commit() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "base\n", "base");
+    git(&repo, &["switch", "-c", "topic"]);
+    commit_file(&repo, "topic\n", "topic");
+    git(&repo, &["switch", "main"]);
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    app.run_until_parked();
+    let (before, files) = inspect(&window, |this, _| {
+        let tree = this.tree().unwrap();
+        (tree.catalog.clone(), tree.commit_files.clone())
+    });
+
+    for visible in [false, true] {
+        update(&mut window, |this, window, cx| {
+            this.toggle_location("Branches", Some("topic"), window, cx);
+        });
+        app.run_until_parked();
+        inspect(&window, |this, _| {
+            assert!(this.error.is_none(), "{:?}", this.error);
+            let tree = this.tree().unwrap();
+            let catalog = &tree.catalog;
+            assert!(Arc::ptr_eq(&catalog.status, &before.status));
+            assert!(Arc::ptr_eq(&catalog.locations, &before.locations));
+            assert!(Arc::ptr_eq(&tree.commit_files, &files));
+            assert!(tree.page == Page::Commit(catalog.graph.head.unwrap()));
+            assert_eq!(catalog.commits.iter().any(|commit| commit.subject == "topic"), visible);
+        });
+    }
+}
+
+
+#[test]
 fn commit_history_supports_range_selection_and_command_click() {
     let dir = tempdir().unwrap();
     let repo = repository(&dir.path().join("repo"));

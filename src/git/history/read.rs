@@ -1,12 +1,14 @@
+use std::collections::{BTreeSet, HashMap, HashSet};
+
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, FixedOffset};
 
 use super::HistoryFilter;
 use crate::git::{ChangedFile, Repository, diff::FIND_RENAMES, git_path, text};
 
-pub(in crate::git) const HISTORY_LIMIT: &str = "-80";
+pub(in crate::git) const HISTORY_LIMIT: usize = 80;
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CommitSummary {
     id: String,
     pub tree_id: String,
@@ -44,6 +46,62 @@ impl Reference {
     }
 }
 
+struct BranchTips<'a> {
+    visible: BTreeSet<&'a str>,
+    hidden: BTreeSet<&'a str>,
+}
+
+impl<'a> BranchTips<'a> {
+    fn new(filter: &HistoryFilter, head: Option<&'a str>, locations: &'a [RefGroup]) -> Self {
+        let mut visible: BTreeSet<_> = head.into_iter().collect();
+        let mut hidden = BTreeSet::new();
+        for group in locations.iter().filter(|group| group.supports_visibility()) {
+            for reference in &group.refs {
+                let tips =
+                    if filter.is_hidden(group, reference) { &mut hidden } else { &mut visible };
+                tips.insert(reference.target.as_str());
+            }
+        }
+        hidden.retain(|tip| !visible.contains(tip));
+        Self { visible, hidden }
+    }
+
+    fn project(&self, cached: &[CommitSummary]) -> Option<Vec<CommitSummary>> {
+        let by_id: HashMap<_, _> = cached.iter().map(|commit| (commit.id(), commit)).collect();
+        let visible = walk_cached(&by_id, self.visible.iter().copied(), false)?;
+        let protected = walk_cached(&by_id, self.visible.iter().copied(), true)?;
+        let hidden = self.hidden.iter().copied().filter(|tip| !protected.contains(tip));
+        let masked = walk_cached(&by_id, hidden, false)?;
+        Some(
+            cached
+                .iter()
+                .filter(|commit| {
+                    let id = commit.id();
+                    visible.contains(id) && (!masked.contains(id) || protected.contains(id))
+                })
+                .cloned()
+                .collect(),
+        )
+    }
+}
+
+fn walk_cached<'a>(
+    commits: &HashMap<&str, &'a CommitSummary>,
+    tips: impl IntoIterator<Item = &'a str>,
+    first_parent: bool,
+) -> Option<HashSet<&'a str>> {
+    let mut pending: Vec<_> = tips.into_iter().collect();
+    let mut seen = HashSet::new();
+    while let Some(id) = pending.pop() {
+        if seen.insert(id) {
+            let parents = &commits.get(id)?.parents;
+            let parents = if first_parent { &parents[..parents.len().min(1)] } else { parents };
+            pending.extend(parents.iter().map(String::as_str));
+        }
+    }
+    Some(seen)
+}
+
 impl Repository {
     pub fn recent_commits(&self) -> Result<Vec<CommitSummary>> {
         if !self.has_head()? {
@@ -56,13 +114,94 @@ impl Repository {
         self.filtered_history(&HistoryFilter::default())
     }
 
+    /// Reuse loaded summaries from an unsearched history snapshot, in topological order.
+    pub fn visible_history(
+        &self,
+        filter: &HistoryFilter,
+        head: Option<&str>,
+        locations: &[RefGroup],
+        cached: &[CommitSummary],
+    ) -> Result<Vec<CommitSummary>> {
+        let tips = BranchTips::new(filter, head, locations);
+        if tips.visible.is_empty() {
+            return Ok(Vec::new());
+        }
+        // A missing tip or parent means the cached window cannot answer the filter alone.
+        if !cached.is_empty()
+            && let Some(commits) = tips.project(cached)
+        {
+            return Ok(commits);
+        }
+
+        let BranchTips { visible, mut hidden } = tips;
+        let protected = if hidden.is_empty() {
+            String::new()
+        } else {
+            text(
+                &self.run(
+                    ["rev-list", "--first-parent"]
+                        .into_iter()
+                        .chain(visible.iter().copied())
+                        .chain(["--"]),
+                )?,
+            )
+        };
+        let protected: HashSet<_> = protected.lines().collect();
+        // A hidden ref on a visible first-parent chain has no separate lane to hide.
+        hidden.retain(|tip| !protected.contains(tip));
+        if hidden.is_empty() && cached.is_empty() {
+            return self.log_commits(visible);
+        }
+
+        let masked = if hidden.is_empty() {
+            String::new()
+        } else {
+            text(&self.run(["rev-list"].into_iter().chain(hidden).chain(["--"]))?)
+        };
+        let masked: HashSet<_> = masked.lines().filter(|id| !protected.contains(id)).collect();
+        let limit = format!("--max-count={}", HISTORY_LIMIT + masked.len());
+        let ordered =
+            text(&self.run(
+                ["rev-list", "--topo-order", &limit].into_iter().chain(visible).chain(["--"]),
+            )?);
+        let ids = ordered.lines().filter(|id| !masked.contains(id)).take(HISTORY_LIMIT);
+        self.log_missing(ids, cached)
+    }
+
+    fn log_missing<'a>(
+        &self,
+        ids: impl Iterator<Item = &'a str>,
+        cached: &[CommitSummary],
+    ) -> Result<Vec<CommitSummary>> {
+        let ids: Vec<_> = ids.collect();
+        let cached: HashMap<_, _> = cached.iter().map(|commit| (commit.id(), commit)).collect();
+        let mut missing = ids.iter().copied().filter(|id| !cached.contains_key(id)).peekable();
+        let mut added = HashMap::new();
+        if missing.peek().is_some() {
+            for commit in self.log_commits(["--no-walk=unsorted"].into_iter().chain(missing))? {
+                added.insert(commit.id().to_owned(), commit);
+            }
+        }
+        ids.into_iter()
+            .map(|id| {
+                cached
+                    .get(id)
+                    .copied()
+                    .cloned()
+                    .or_else(|| added.remove(id))
+                    .with_context(|| format!("Missing Git commit {id}"))
+            })
+            .collect()
+    }
+
     pub(super) fn log_commits<'a>(
         &self,
         revisions: impl IntoIterator<Item = &'a str>,
     ) -> Result<Vec<CommitSummary>> {
+        let limit = format!("--max-count={HISTORY_LIMIT}");
         let args = [
             "log",
-            HISTORY_LIMIT,
+            &limit,
             "--topo-order",
             "-z",
             "--root",
@@ -74,6 +213,7 @@ impl Repository {
             "--diff-merges=first-parent",
             "--format=%x00%H%x00%T%x00%P%x00%aI%x00%an%x00%ae%x00%s%x00%b",
         ];
+        let revisions = revisions.into_iter().map(|revision| revision);
         parse_history(&self.run(args.into_iter().chain(revisions).chain(["--"]))?)
     }
 

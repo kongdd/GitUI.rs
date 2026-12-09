@@ -160,7 +160,11 @@ async fn reload(
 impl Catalog {
     fn refresh(&self, repo: &Repository, load_history: bool) -> Result<Self> {
         if load_history {
-            Self::load(repo, self.filter.clone())
+            let mut catalog = Self::load(repo, self.filter.clone())?;
+            if catalog.head == self.head && catalog.locations == self.locations {
+                catalog.history_cache = self.history_cache.clone();
+            }
+            Ok(catalog)
         } else {
             Ok(self.with_status(repo.status()?))
         }
@@ -181,10 +185,7 @@ impl Tab {
         let before = self.tree.catalog.clone();
         let changed = *before != catalog;
         if changed {
-            if before.commits != catalog.commits {
-                self.commit_selection = Default::default();
-            }
-            self.tree.catalog = Arc::new(catalog);
+            self.set_catalog(catalog);
         }
         match self.tree.page {
             Page::Working => self.refresh_working(&before, refresh) || changed,
@@ -194,6 +195,21 @@ impl Tab {
             }
             Page::Commit(_) => false,
         }
+    }
+
+    pub(super) fn apply_visibility(&mut self, catalog: Catalog) {
+        let before = self.tree.catalog.clone();
+        self.set_catalog(catalog);
+        if let Page::Commit(index) = self.tree.page {
+            self.refresh_commit(&before, index);
+        }
+    }
+
+    fn set_catalog(&mut self, catalog: Catalog) {
+        if self.tree.catalog.commits != catalog.commits {
+            self.commit_selection = Default::default();
+        }
+        self.tree.catalog = Arc::new(catalog);
     }
 
     fn refresh_working(&mut self, before: &Catalog, refresh: &Refresh) -> bool {

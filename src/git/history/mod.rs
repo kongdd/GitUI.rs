@@ -183,12 +183,6 @@ impl HistoryFilter {
         !self.hidden.is_empty()
     }
 
-    fn excludes<'a>(&'a self, namespace: &'a str) -> impl Iterator<Item = String> + 'a {
-        self.hidden.iter().filter_map(move |reference| {
-            reference.strip_prefix(namespace).map(|name| format!("--exclude={name}"))
-        })
-    }
-
     pub fn is_hidden(&self, group: &RefGroup, reference: &Reference) -> bool {
         is_hidden(&self.hidden, group.remote(), reference)
     }
@@ -231,23 +225,18 @@ impl Repository {
         filter: &HistoryFilter,
     ) -> Result<(Vec<CommitSummary>, Option<String>)> {
         let head = self.head_id()?;
-        let mut args = Vec::new();
-        if let Some(search) = &filter.search {
+        let commits = if let Some(search) = &filter.search {
             let reference = search.branch.reference();
             let tip = self.run(["rev-parse", "--verify", "--end-of-options", &reference]);
             let id =
                 tip.map_or_else(|_| search.branch.id.clone(), |id| text(&id).trim_end().to_owned());
-            args.extend(search.grep_args());
-            args.push(id);
+            self.log_commits(search.grep_args().iter().map(String::as_str).chain([id.as_str()]))?
+        } else if filter.has_hidden() {
+            self.visible_history(filter, head.as_deref(), &self.locations()?, &[])?
         } else {
-            for (namespace, flag) in [("refs/heads/", "--branches"), ("refs/remotes/", "--remotes")]
-            {
-                args.extend(filter.excludes(namespace));
-                args.push(flag.into());
-            }
-            args.extend(head.iter().cloned());
-        }
-        Ok((self.log_commits(args.iter().map(String::as_str))?, head))
+            self.log_commits(["--branches", "--remotes"].into_iter().chain(head.as_deref()))?
+        };
+        Ok((commits, head))
     }
 
     pub fn commit_message(&self, id: &str) -> Result<String> {

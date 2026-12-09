@@ -123,11 +123,12 @@ fn branch_commits(repo: &Repository, scope: CiScope, now: i64) -> Result<Vec<CiC
         CiScope::Hours24 => (HISTORY_LIMIT, 1),
         CiScope::Days3 => (HISTORY_LIMIT, 3),
         CiScope::Days7 => (HISTORY_LIMIT, 7),
-        CiScope::Commits5 => ("-5", 0),
-        CiScope::Commits10 => ("-10", 0),
-        CiScope::Commits20 => ("-20", 0),
+        CiScope::Commits5 => (5, 0),
+        CiScope::Commits10 => (10, 0),
+        CiScope::Commits20 => (20, 0),
     };
-    let log = text(&repo.run(["rev-list", limit, "--topo-order", "--timestamp", "HEAD", "--"])?);
+    let limit = format!("--max-count={limit}");
+    let log = text(&repo.run(["rev-list", &limit, "--topo-order", "--timestamp", "HEAD", "--"])?);
     Ok(log
         .lines()
         .filter_map(|line| {

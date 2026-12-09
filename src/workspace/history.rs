@@ -325,9 +325,22 @@ impl Workspace {
         edit: impl FnOnce(&mut HistoryFilter),
     ) {
         let Some(tree) = self.tree() else { return };
-        let (repo, mut filter) = (tree.repo.clone(), tree.catalog.filter.clone());
+        let (repo, catalog) = (tree.repo.clone(), tree.catalog.clone());
+        let mut filter = catalog.filter.clone();
         edit(&mut filter);
-        self.replace(window, cx, false, false, move || Worktree::load(repo, filter, None));
+        if filter == catalog.filter {
+            return;
+        }
+        if filter.search != catalog.filter.search {
+            self.replace(window, cx, false, false, move || Worktree::load(repo, filter, None));
+            return;
+        }
+        self.run(
+            window,
+            cx,
+            move || catalog.with_visibility(&repo, filter),
+            |this, catalog, _, _| this.tabs[this.active].apply_visibility(catalog),
+        );
     }
 }
 

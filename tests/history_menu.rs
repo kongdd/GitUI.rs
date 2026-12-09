@@ -7,6 +7,7 @@ use gitui_rs::git::{
         HistoryFilter, HistoryOperation, ResetMode, history_edits,
     },
 };
+use gitui_rs::history_graph::HistoryGraph;
 use tempfile::{TempDir, tempdir};
 
 struct Repo {
@@ -487,6 +488,65 @@ fn location_visibility_toggles_one_branch_or_its_group() {
     assert!(!filter.has_hidden());
     assert!(has_tip(&filter));
 }
+
+#[test]
+fn hiding_a_merged_remote_branch_removes_only_its_side_of_the_graph() {
+    let test = Repo::new();
+    let base = test.commit("base", "base", "base");
+    test.git(&["switch", "-c", "topic"]);
+    let topic_commit = test.commit("topic", "one", "topic one");
+    let tip = test.commit("topic", "two", "topic two");
+    test.git(&["update-ref", "refs/remotes/origin/topic", &tip]);
+    test.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/topic"]);
+    test.git(&["switch", "main"]);
+    let main = test.commit("main", "main", "main");
+    test.git(&["merge", "--no-ff", "--no-edit", "topic"]);
+    let merge = test.git(&["rev-parse", "HEAD"]);
+    test.git(&["update-ref", "refs/remotes/origin/merged", &merge]);
+    test.git(&["branch", "-d", "topic"]);
+    test.git(&["switch", "-c", "other", &main]);
+    let other = test.commit("other", "other", "other");
+    test.git(&["switch", "main"]);
+    test.git(&["merge", "--no-ff", "--no-edit", "other"]);
+    test.git(&["branch", "-d", "other"]);
+
+    let locations = test.repo.locations().unwrap();
+    let remote = locations.iter().find(|group| group.title == "Remotes").unwrap();
+    let mut filter = HistoryFilter::default();
+    filter.toggle_visibility(remote, Some("origin/topic"));
+    let (full, head) = test.repo.branch_history().unwrap();
+    let commits = test.repo.visible_history(&filter, head.as_deref(), &locations, &[]).unwrap();
+    let partial =
+        test.repo.visible_history(&filter, head.as_deref(), &locations, &full[..1]).unwrap();
+    assert!(partial == commits);
+    let ids: Vec<_> = commits.iter().map(|commit| commit.id()).collect();
+    assert!([&base, &main, &other].into_iter().all(|id| ids.contains(&id.as_str())));
+    assert!([&topic_commit, &tip].into_iter().all(|id| !ids.contains(&id.as_str())));
+    let index = ids.iter().position(|id| *id == merge).unwrap();
+    assert_eq!(commits[index].parents, [main, tip.clone()]);
+    let graph = HistoryGraph::visible(&commits, head.as_deref());
+    assert_eq!(graph.rows[index + 1].outgoing.len(), 1);
+    assert_eq!(graph.rows[1].outgoing.len(), 2);
+
+    filter.toggle_visibility(remote, Some("origin/topic"));
+    filter.toggle_visibility(remote, Some("origin/merged"));
+    let (commits, _) = test.repo.filtered_history(&filter).unwrap();
+    assert!(commits.iter().any(|commit| commit.id() == tip));
+    filter.toggle_visibility(remote, None);
+    let (commits, _) = test.repo.filtered_history(&filter).unwrap();
+    assert!(!commits.iter().any(|commit| commit.id() == tip));
+
+    // A complete snapshot can hide and restore the branch without opening Git objects.
+    let root = test.repo.root();
+    fs::rename(root.join(".git"), root.join("git-backup")).unwrap();
+    let projected = test.repo.visible_history(&filter, head.as_deref(), &locations, &full).unwrap();
+    assert_eq!(projected.len(), commits.len());
+    assert!(projected.iter().all(|commit| ids.contains(&commit.id())));
+    filter.show_all();
+    let restored = test.repo.visible_history(&filter, head.as_deref(), &locations, &full).unwrap();
+    assert!(restored == full);
+}
+
 
 #[test]
 fn reset_modes_preserve_or_discard_only_the_expected_changes() {

@@ -87,12 +87,13 @@ struct Tab {
     commit_selection: CommitSelection,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Catalog {
-    status: Status,
+    status: Arc<Status>,
     pending_stats: PendingStats,
     locations: Arc<[RefGroup]>,
     commits: Arc<[CommitSummary]>,
+    history_cache: Option<Arc<[CommitSummary]>>,
     graph: Arc<HistoryGraph>,
     ancestors: Arc<HashSet<String>>,
     head: Option<String>,
@@ -105,7 +106,7 @@ struct Catalog {
 
 impl Catalog {
     fn load(repo: &Repository, filter: HistoryFilter) -> Result<Self> {
-        let status = repo.status()?;
+        let status = Arc::new(repo.status()?);
         let (commits, head) = repo.filtered_history(&filter)?;
         let ancestors =
             repo.history_ancestors(&commits, head.as_deref(), filter.search.as_ref())?;
@@ -113,11 +114,12 @@ impl Catalog {
         let has_remote_branches =
             locations.iter().any(|group| group.title == "Remotes" && !group.refs.is_empty());
         Ok(Self {
-            graph: Arc::new(HistoryGraph::new(&commits, head.as_deref())),
+            graph: Self::history_graph(&commits, head.as_deref(), &filter),
             pending_stats: status.pending_stats(),
             status,
             locations: locations.into(),
             commits: commits.into(),
+            history_cache: None,
             ancestors: Arc::new(ancestors),
             head,
             operation: repo.history_operation()?,
@@ -129,20 +131,38 @@ impl Catalog {
     }
 
     fn with_status(&self, status: Status) -> Self {
-        Self {
-            pending_stats: status.pending_stats(),
-            status,
-            locations: self.locations.clone(),
-            commits: self.commits.clone(),
-            graph: self.graph.clone(),
-            ancestors: self.ancestors.clone(),
-            head: self.head.clone(),
-            operation: self.operation,
-            filter: self.filter.clone(),
-            has_remote_branches: self.has_remote_branches,
-            author: self.author.clone(),
-            sync: self.sync.clone(),
+        Self { pending_stats: status.pending_stats(), status: Arc::new(status), ..self.clone() }
+    }
+
+    fn with_visibility(&self, repo: &Repository, filter: HistoryFilter) -> Result<Self> {
+        if filter.search.is_some() {
+            return Ok(Self { filter, ..self.clone() });
         }
+        let head = self.head.as_deref();
+        let cached = self.history_cache.as_deref().unwrap_or(&self.commits);
+        let commits = repo.visible_history(&filter, head, &self.locations, cached)?;
+        Ok(Self {
+            graph: Self::history_graph(&commits, head, &filter),
+            ancestors: Arc::new(repo.history_ancestors(&commits, head, None)?),
+            commits: commits.into(),
+            history_cache: filter
+                .has_hidden()
+                .then(|| self.history_cache.as_ref().unwrap_or(&self.commits).clone()),
+            filter,
+            ..self.clone()
+        })
+    }
+
+    fn history_graph(
+        commits: &[CommitSummary],
+        head: Option<&str>,
+        filter: &HistoryFilter,
+    ) -> Arc<HistoryGraph> {
+        Arc::new(if filter.has_hidden() && filter.search.is_none() {
+            HistoryGraph::visible(commits, head)
+        } else {
+            HistoryGraph::new(commits, head)
+        })
     }
 
     fn commit_refs(&self, index: usize) -> impl Iterator<Item = (&RefGroup, &Reference)> {
