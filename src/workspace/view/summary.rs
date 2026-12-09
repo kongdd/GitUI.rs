@@ -157,6 +157,10 @@ impl Summary {
         None
     }
 
+    pub(super) fn file_row(&self, index: usize) -> usize {
+        self.file_rows[index]
+    }
+
     pub(in crate::workspace) fn align_file(&self, index: usize, y: Pixels) {
         if let Some(item) = self.state.bounds_for_item(self.file_rows[index]) {
             self.state.scroll_by(item.top() - y);

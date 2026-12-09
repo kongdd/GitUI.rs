@@ -6,14 +6,16 @@ use std::ops::Range;
 
 use gitui_rs::patch::{self, Kind, Line, Patch, SplitRow, Token, VISIBLE_LINES};
 use gpui::{
-    Div, FontStyle, FontWeight, HighlightStyle, Pixels, Stateful, StyledText, UnderlineStyle,
-    combine_highlights, div, prelude::*, px, rgb,
+    App, ClipboardItem, Div, FontStyle, FontWeight, HighlightStyle, Pixels, Stateful,
+    UnderlineStyle, Window, combine_highlights, div, prelude::*, px, rgb,
 };
+use gpui_base::{SelectableText, TextSelection, input::Copy};
 
 use super::{BORDER, PAPER, column, notice, row};
 
 const LINE_HEIGHT: f32 = 15.;
-const HUNK_HEIGHT: f32 = 29.;
+const NOTE_HEIGHT: f32 = 14.;
+const HUNK_HEIGHT: f32 = 21.;
 const GUTTER_PADDING: f32 = 8.;
 const DIGIT_WIDTH: f32 = 7.; // Rounded up for 11 px Menlo.
 const GUTTER: u32 = 0xf1f3f4;
@@ -31,12 +33,37 @@ impl<'a> HunkControls<'a> {
     }
 }
 
+pub(super) fn copy_selection(_: &Copy, window: &mut Window, cx: &mut App) {
+    let text = TextSelection::selected_text(window, cx);
+    if text.is_empty() {
+        cx.propagate();
+    } else {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PatchView<'a> {
+    patch: &'a Patch,
+    first_line: u64,
+}
+
+impl PatchView<'_> {
+    fn selectable(self, index: usize, text: String) -> SelectableText {
+        let order = self.first_line + index as u64;
+        SelectableText::new(("diff-line", order), text).document_order(order)
+    }
+}
+
 pub(super) fn view(
     patch: &Patch,
+    file_row: usize,
     split: bool,
     pending: Option<&str>,
     render: Option<Controls<'_>>,
-) -> Div {
+) -> Stateful<Div> {
+    // Leave two ranges per file so a drag inside one split pane stays in that pane.
+    let source = PatchView { patch, first_line: file_row as u64 * 2 * VISIBLE_LINES as u64 };
     let mut lines = patch::lines(patch.text());
     let visible: Vec<_> = lines.by_ref().take(VISIBLE_LINES).collect();
     let omitted = lines.next();
@@ -50,19 +77,27 @@ pub(super) fn view(
     let hidden = pending.and_then(|header| hidden_hunk(&visible, header)).unwrap_or_default();
     let gutter_width = gutter_width(&visible, split);
     let body = if split {
-        split_view(patch, &visible, gutter_width, controls, &hidden)
+        split_view(source, &visible, gutter_width, controls, &hidden)
     } else {
         let rows = visible.iter().enumerate().filter(|(index, _)| !hidden.contains(index));
         column().min_w_0().whitespace_normal().children(rows.map(|(index, line)| {
             if let Some(render) = controls.at(index, line) {
                 return note(gutter_width, HUNK_HEIGHT)
-                    .child(div().flex_1().min_w_0().text_ellipsis().child(line.text.to_owned()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .cursor_text()
+                            .child(source.selectable(index, line.text.to_owned())),
+                    )
                     .child(render(index, line.text));
             }
-            code_row(line, patch, index, line.kind == Kind::Removed, line.new, true, gutter_width)
+            code_row(line, source, index, line.kind == Kind::Removed, line.new, true, gutter_width)
         }))
     };
     column()
+        .id(("patch", file_row))
         .min_w_0()
         .font_family("Menlo")
         .text_size(px(11.))
@@ -93,7 +128,7 @@ fn gutter_width(lines: &[Line<'_>], split: bool) -> Pixels {
 }
 
 fn split_view(
-    patch: &Patch,
+    source: PatchView<'_>,
     lines: &[Line<'_>],
     gutter_width: Pixels,
     controls: HunkControls<'_>,
@@ -110,15 +145,18 @@ fn split_view(
             }
         })
         .map(|row| {
-            let height = if let SplitRow::Note(index) = row
-                && let Some(render) = controls.at(index, &lines[index])
-            {
-                // Keep the buttons fixed while either column scrolls horizontally.
-                let buttons = render(index, lines[index].text);
-                actions.push(buttons.absolute().top(px(top)).right_0().h(px(HUNK_HEIGHT)));
-                HUNK_HEIGHT
-            } else {
-                LINE_HEIGHT
+            let height = match row {
+                SplitRow::Note(index) => {
+                    if let Some(render) = controls.at(index, &lines[index]) {
+                        // Keep the buttons fixed while either column scrolls horizontally.
+                        let buttons = render(index, lines[index].text);
+                        actions.push(buttons.absolute().top(px(top)).right_0().h(px(HUNK_HEIGHT)));
+                        HUNK_HEIGHT
+                    } else {
+                        NOTE_HEIGHT
+                    }
+                }
+                SplitRow::Code(..) => LINE_HEIGHT,
             };
             top += height;
             (row, height)
@@ -131,16 +169,19 @@ fn split_view(
         .bg(rgb(BORDER))
         .whitespace_nowrap()
         .children([("patch-old", true), ("patch-new", false)].map(|(id, old)| {
+            let first_line = source.first_line + if old { 0 } else { VISIBLE_LINES as u64 };
+            let source = PatchView { first_line, ..source };
             let cells = rows.iter().map(|(row, height)| match *row {
-                SplitRow::Note(index) => note(gutter_width, *height)
-                    .when(old, |note| note.child(lines[index].text.to_owned())),
+                SplitRow::Note(index) => note(gutter_width, *height).when(old, |note| {
+                    note.cursor_text().child(source.selectable(index, lines[index].text.to_owned()))
+                }),
                 SplitRow::Code(left, right) => {
                     let Some(index) = (if old { left } else { right }) else {
-                        return div().h(px(*height)).bg(rgb(GUTTER));
+                        return div().h(px(LINE_HEIGHT)).bg(rgb(GUTTER));
                     };
                     let line = &lines[index];
                     let number = if old { line.old } else { line.new };
-                    code_row(line, patch, index, old, number, false, gutter_width)
+                    code_row(line, source, index, old, number, false, gutter_width)
                 }
             });
             column()
@@ -159,35 +200,46 @@ fn is_hunk_header(line: &Line<'_>) -> bool {
 
 fn code_row(
     line: &Line<'_>,
-    patch: &Patch,
+    source: PatchView<'_>,
     index: usize,
     old: bool,
     number: Option<usize>,
     wrap: bool,
     gutter_width: Pixels,
 ) -> Div {
-    let changed = patch.changed(index);
+    let changed = source.patch.changed(index);
     let (background, highlight) = match line.kind {
         Kind::Added if changed.is_empty() => (0xb8efbd, 0xb8efbd),
         Kind::Added => (0xdff8e3, 0xb7e9bd),
         Kind::Removed => (0xfce1e0, 0xf4c1bf),
         Kind::Context => (PAPER, PAPER),
-        Kind::Note => return note(gutter_width, LINE_HEIGHT).child(line.text.to_owned()),
+        Kind::Note => {
+            return note(gutter_width, NOTE_HEIGHT)
+                .cursor_text()
+                .child(source.selectable(index, line.text.to_owned()));
+        }
     };
-    let tokens = patch.tokens(index, old);
+    let tokens = source.patch.tokens(index, old);
     row()
         .items_start()
         .min_h(px(LINE_HEIGHT))
         .flex_shrink_0()
         .bg(rgb(background))
         .child(gutter(number, gutter_width))
-        .child(div().when(wrap, |text| text.flex_1().min_w_0()).child(code(
-            line.text,
-            tokens,
-            changed,
-            highlight,
-            line.kind == Kind::Context,
-        )))
+        .child(
+            // Keep the selection hitbox in this pane past the last character.
+            column().flex_grow(1.).when(wrap, |text| text.flex_1().min_w_0()).cursor_text().child(
+                code(
+                    source,
+                    index,
+                    line.text,
+                    tokens,
+                    changed,
+                    highlight,
+                    line.kind == Kind::Context,
+                ),
+            ),
+        )
 }
 
 fn gutter(number: Option<usize>, width: Pixels) -> Div {
@@ -203,12 +255,14 @@ fn gutter(number: Option<usize>, width: Pixels) -> Div {
 }
 
 fn code(
+    source: PatchView<'_>,
+    index: usize,
     text: &str,
     tokens: &[Token],
     spans: &[Range<usize>],
     highlight: u32,
     context: bool,
-) -> StyledText {
+) -> SelectableText {
     let colors = tokens.iter().map(|token| {
         let style = HighlightStyle {
             font_style: token.italic.then_some(FontStyle::Italic),
@@ -221,14 +275,14 @@ fn code(
         };
         (token.range.clone(), style)
     });
-    let styled = StyledText::new(text.replace('\t', "    "));
+    let styled = source.selectable(index, text.replace('\t', "    "));
     if spans.is_empty() {
-        return styled.with_highlights(expand_tabs(text, colors));
+        return styled.highlights(expand_tabs(text, colors));
     }
     let changed =
         HighlightStyle { background_color: Some(rgb(highlight).into()), ..Default::default() };
     let spans = spans.iter().cloned().map(|span| (span, changed));
-    styled.with_highlights(expand_tabs(text, combine_highlights(colors, spans)))
+    styled.highlights(expand_tabs(text, combine_highlights(colors, spans)))
 }
 
 fn expand_tabs<'a>(
@@ -247,6 +301,7 @@ fn expand_tabs<'a>(
 fn note(gutter_width: Pixels, height: f32) -> Div {
     row()
         .h(px(height))
+        .line_height(px(NOTE_HEIGHT))
         .flex_shrink_0()
         .whitespace_nowrap()
         .pl(gutter_width)

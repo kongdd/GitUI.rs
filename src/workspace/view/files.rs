@@ -6,9 +6,10 @@ use gitui_rs::{
     ui::repo_name,
 };
 use gpui::{
-    AnyElement, Context, Div, ElementId, FontWeight, HighlightStyle, Stateful, StyledText, div,
-    prelude::*, px, rgb,
+    AnyElement, Context, Div, ElementId, FontWeight, HighlightStyle, MouseButton, Stateful,
+    StyledText, div, prelude::*, px, rgb,
 };
+use gpui_base::TextSelection;
 use gpui_component::{
     ActiveTheme,
     button::{ButtonCustomVariant, ButtonVariants},
@@ -170,6 +171,7 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let preview = tree.previews.get(index)?;
         self.request_preview(index, cx);
+        let cx = &*cx;
         Some(match preview {
             Preview::Loading => notice("Loading diff…").into_any_element(),
             Preview::Ready(Ok(patch)) if !patch.text().is_empty() => {
@@ -204,9 +206,18 @@ impl Workspace {
                 });
                 diff::view(
                     patch,
+                    tab.summary.file_row(index),
                     tab.split_diff,
                     pending,
                     controls.as_ref().map(|controls| controls as _),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                        if TextSelection::is_selectable_at(event.position, window, cx) {
+                            this.focus.focus(window, cx);
+                        }
+                    }),
                 )
                 .into_any_element()
             }
@@ -239,7 +250,7 @@ impl Workspace {
                             .custom(style)
                             .when(!self.busy, |button| button.bg(fill))
                             .label(label)
-                            .h(px(21.))
+                            .h(px(19.))
                             .rounded(px(2.))
                             .flex_1()
                             .min_w_0()

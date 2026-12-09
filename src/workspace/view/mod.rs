@@ -56,6 +56,7 @@ impl Render for Workspace {
             .size_full()
             .track_focus(&self.focus)
             .key_context("GitUI")
+            .on_action(diff::copy_selection)
             .capture_any_mouse_up(cx.listener(Self::finish_resize))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_resize))
             .on_action(cx.listener(|this, _: &PreviousFile, window, cx| {
