@@ -188,6 +188,17 @@ impl Change {
 }
 
 impl Repository {
+    pub fn has_changes(&self) -> Result<bool> {
+        let output = self.run([
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "--no-renames",
+            "--untracked-files=normal",
+        ])?;
+        Ok(!output.is_empty())
+    }
+
     pub fn status(&self) -> Result<Status> {
         let branch = self.current_branch()?.unwrap_or_else(|| "Detached HEAD".into());
         let mut changes = self.changes()?;

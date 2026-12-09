@@ -9,7 +9,9 @@ use std::{
 use gitui_rs::{
     git::{
         Area, CommitMode, SyncAction,
-        history::{CommitAction, HistoryEdit, HistoryOperation, ResetMode, history_edits},
+        history::{
+            CommitAction, HistoryEdit, HistoryOperation, RefScope, ResetMode, history_edits,
+        },
     },
     patch::Preview,
     session::Session,
@@ -165,7 +167,7 @@ fn timed_worktree_refresh_keeps_pending_previews_for_the_same_file() {
     let interval = Duration::from_secs(1);
     start_timed_refresh(&mut window, interval);
     update(&mut window, |this, _, cx| {
-        let tab = &mut this.tabs[this.active];
+        let tab = this.tab_mut().unwrap();
         tab.tree.previews.expand(0);
         let preview = cx.spawn(async |_, _| std::future::pending::<()>().await);
         tab.preview_jobs.insert(0, preview);
@@ -339,16 +341,15 @@ fn location_eyes_toggle_branches_without_collapsing_the_group() {
     git(&repo, &["switch", "-c", "topic"]);
     commit_file(&repo, "topic\n", "topic");
     git(&repo, &["switch", "main"]);
+    git(&repo, &["update-ref", "refs/remotes/origin/main", "main"]);
     let (app, mut window) = open_workspace(dir.path(), vec![repo]);
     app.run_until_parked();
-    let panel = fills(&mut window, rgb(0xe2e6e8).into())
+    let panel = fills(&mut window, rgb(0xe1e2e3).into())
         .into_iter()
         .max_by_key(|bounds| bounds.size.height)
         .unwrap();
-    let group = point(panel.right() - px(18.), panel.top() + px(44.));
-    let topic = group + point(px(0.), px(48.));
-    window.simulate_mouse_move(panel.origin + point(px(10.), px(10.)));
-    window.draw();
+    let group = point(panel.right() - px(10.), panel.top() + px(37.5));
+    let topic = group + point(px(0.), px(38.));
     let shows_topic = |window: &TestAppWindow<Root>| {
         inspect(window, |this, _| {
             this.tree().unwrap().catalog.commits.iter().any(|commit| commit.subject == "topic")
@@ -360,6 +361,66 @@ fn location_eyes_toggle_branches_without_collapsing_the_group() {
         assert_eq!(shows_topic(&window), shown);
         assert!(inspect(&window, |this, _| this.tab().unwrap().open_groups.contains("Branches")));
     }
+
+    let origin = group + point(px(0.), px(76.));
+    window.simulate_click(origin, MouseButton::Left);
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        let tab = this.tab().unwrap();
+        let catalog = &tab.tree.catalog;
+        let remote = &catalog.locations[1];
+        assert!(catalog.filter.is_hidden(remote, &remote.refs[0]));
+        assert!(!tab.closed_remotes.contains("origin"));
+    });
+    window.simulate_click(point(panel.left() + px(18.), origin.y), MouseButton::Left);
+    app.run_until_parked();
+    assert!(inspect(&window, |this, _| this.tab().unwrap().closed_remotes.contains("origin")));
+}
+
+#[test]
+fn restores_hidden_branches_per_repository() {
+    let dir = tempdir().unwrap();
+    let first = repository(&dir.path().join("first"));
+    let second = repository(&dir.path().join("second"));
+    for repo in [&first, &second] {
+        commit_file(repo, "base\n", "base");
+        git(repo, &["switch", "-c", "topic"]);
+        commit_file(repo, "topic\n", "topic");
+        git(repo, &["switch", "main"]);
+    }
+
+    {
+        let (app, mut window) = open_workspace(dir.path(), vec![second.clone(), first.clone()]);
+        update(&mut window, |this, window, cx| {
+            assert_eq!(this.tree().unwrap().repo.root(), first);
+            this.toggle_location("Branches", &RefScope::Branch("topic".into()), window, cx);
+        });
+        app.run_until_parked();
+    }
+
+    let (app, mut window) = open_workspace(dir.path(), Vec::new());
+    inspect(&window, |this, _| {
+        assert_eq!(this.tabs.len(), 2);
+        assert!(this.tabs[0].loaded().is_none());
+        let tree = this.tree().unwrap();
+        assert_eq!(tree.repo.root(), first);
+        assert!(tree.catalog.filter.has_hidden());
+        assert!(!tree.catalog.commits.iter().any(|commit| commit.subject == "topic"));
+    });
+    update(&mut window, |this, window, cx| this.switch_tab(0, window, cx));
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        let tree = this.tree().unwrap();
+        assert_eq!(tree.repo.root(), second);
+        assert!(!tree.catalog.filter.has_hidden());
+        assert!(tree.catalog.commits.iter().any(|commit| commit.subject == "topic"));
+    });
+    update(&mut window, |this, window, cx| {
+        this.switch_tab(1, window, cx);
+        this.history_filter(window, cx, |filter| filter.show_all());
+    });
+    app.run_until_parked();
+    assert!(Settings::load(&dir.path().join("settings.json")).unwrap().hidden_branches.is_empty());
 }
 
 #[test]
@@ -482,7 +543,7 @@ fn only_the_ci_badge_opens_the_compact_refresh_menu() {
     let mut refresh = None;
     update(&mut window, |this, window, cx| {
         this.navigate(Page::Commit(1), window, cx);
-        refresh = Some(this.tabs[this.active].ci.seed_refresh_menu(&id));
+        refresh = Some(this.tab_mut().unwrap().ci.seed_refresh_menu(&id));
         cx.notify();
     });
     let refresh = refresh.unwrap();
@@ -715,7 +776,7 @@ fn toggling_branch_history_reuses_the_worktree_and_selected_commit() {
 
     for visible in [false, true] {
         update(&mut window, |this, window, cx| {
-            this.toggle_location("Branches", Some("topic"), window, cx);
+            this.toggle_location("Branches", &RefScope::Branch("topic".into()), window, cx);
         });
         app.run_until_parked();
         inspect(&window, |this, _| {
@@ -816,6 +877,7 @@ fn restores_tabs_and_only_closes_a_draft_after_confirmation() {
     inspect(&window, |this, _| {
         assert_eq!(this.tabs.len(), 2);
         assert_eq!(this.tree().unwrap().repo.root(), first);
+        assert!(this.tabs[1].loaded().is_none());
     });
     update(&mut window, |this, window, cx| this.open(vec![second.clone()], window, cx));
     inspect(&window, |this, _| {
@@ -843,6 +905,85 @@ fn restores_tabs_and_only_closes_a_draft_after_confirmation() {
         Session::load(&session).unwrap(),
         Session { projects: vec![first.clone()], active: Some(first) }
     );
+}
+
+#[test]
+fn background_status_shows_a_dot_without_loading_the_tab_or_changing_its_width() {
+    let dir = tempdir().unwrap();
+    let [dirty, clean] = ["dirty", "clean"].map(|name| repository(&dir.path().join(name)));
+    let untracked = dirty.join("new.txt");
+    fs::write(&untracked, "new").unwrap();
+    Session { projects: vec![dirty.clone(), clean.clone()], active: Some(clean) }
+        .save(&dir.path().join("session.json"))
+        .unwrap();
+    let (app, mut window) = open_workspace(dir.path(), Vec::new());
+    app.run_until_parked();
+    inspect(&window, |this, _| assert!(this.tabs[0].loaded().is_none()));
+    let dot_color = rgb(0xa4762a).into();
+    let [dot] = fills(&mut window, dot_color).try_into().unwrap();
+    assert!(tab_bounds(&window, 0).contains(&dot.center()));
+    let widths = [0, 1].map(|index| tab_bounds(&window, index).size.width);
+
+    fs::remove_file(untracked).unwrap();
+    update(&mut window, |this, window, cx| this.switch_tab(0, window, cx));
+    app.run_until_parked();
+    inspect(&window, |this, _| assert_eq!(this.tree().unwrap().repo.root(), dirty));
+    assert!(fills(&mut window, dot_color).is_empty());
+    assert_eq!([0, 1].map(|index| tab_bounds(&window, index).size.width), widths);
+}
+
+#[test]
+fn restore_defers_missing_tabs_and_loads_the_neighbor_on_close() {
+    let dir = tempdir().unwrap();
+    let [first, second] = ["first", "second"].map(|name| repository(&dir.path().join(name)));
+    let missing = dir.path().join("missing");
+    let session = dir.path().join("session.json");
+    Session {
+        projects: vec![first.clone(), missing.clone(), second.clone()],
+        active: Some(first.clone()),
+    }
+    .save(&session)
+    .unwrap();
+    let (app, mut window) = open_workspace(dir.path(), Vec::new());
+    inspect(&window, |this, _| {
+        assert_eq!(this.tree().unwrap().repo.root(), first);
+        assert!(this.error.is_none());
+        assert!(this.tabs[1..].iter().all(|tab| tab.loaded().is_none()));
+    });
+
+    update(&mut window, |this, window, cx| this.switch_tab(1, window, cx));
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        assert_eq!(this.tree().unwrap().repo.root(), first);
+        assert!(this.error.as_ref().unwrap().contains("missing"));
+    });
+    update(&mut window, |this, window, cx| {
+        this.close_tab(1, window, cx);
+        this.close_tab(0, window, cx);
+    });
+    app.run_until_parked();
+    inspect(&window, |this, _| assert_eq!(this.tree().unwrap().repo.root(), second));
+    assert_eq!(
+        Session::load(&session).unwrap(),
+        Session { projects: vec![second.clone()], active: Some(second) },
+    );
+}
+
+#[test]
+fn restore_falls_back_when_the_saved_active_tab_is_missing() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    let missing = dir.path().join("missing");
+    let session = dir.path().join("session.json");
+    let projects = vec![repo.clone(), missing.clone()];
+    Session { projects: projects.clone(), active: Some(missing) }.save(&session).unwrap();
+    let (app, window) = open_workspace(dir.path(), Vec::new());
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        assert_eq!(this.tree().unwrap().repo.root(), repo);
+        assert!(this.error.as_ref().unwrap().contains("missing"));
+    });
+    assert_eq!(Session::load(&session).unwrap(), Session { projects, active: Some(repo) });
 }
 
 fn tab_bounds(window: &TestAppWindow<Root>, index: usize) -> Bounds<Pixels> {
@@ -908,8 +1049,11 @@ fn dragging_repository_tabs_preserves_selection_and_saves_order() {
     let dir = tempdir().unwrap();
     let [first, second, third] =
         ["first", "second", "third"].map(|name| repository(&dir.path().join(name)));
-    let (_app, mut window) =
+    let (app, mut window) =
         open_workspace(dir.path(), vec![first.clone(), second.clone(), third.clone()]);
+    inspect(&window, |this, _| {
+        assert!(this.tabs[..2].iter().all(|tab| tab.loaded().is_none()));
+    });
     update(&mut window, |this, window, cx| {
         this.tab()
             .unwrap()
@@ -955,10 +1099,10 @@ fn dragging_repository_tabs_preserves_selection_and_saves_order() {
     let second_tab = tab_point(tab_bounds(&window, 1));
     window.simulate_click(second_tab, MouseButton::Left);
     assert_eq!(Session::load(&session).unwrap().active, Some(second));
-    update(&mut window, |this, window, cx| {
-        this.switch_tab(2, window, cx);
-        this.switch_tab(0, window, cx);
-    });
+    update(&mut window, |this, window, cx| this.switch_tab(2, window, cx));
+    app.run_until_parked();
+    update(&mut window, |this, window, cx| this.switch_tab(0, window, cx));
+    inspect(&window, |this, cx| assert_eq!(this.tab().unwrap().message.read(cx).value(), "Draft"));
     assert_eq!(Session::load(&session).unwrap().active, Some(third));
 }
 

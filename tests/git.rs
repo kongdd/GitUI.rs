@@ -40,8 +40,10 @@ fn find(repo: &Repository, path: &str, area: Area) -> Change {
 fn stages_and_unstages_literal_paths_before_the_first_commit() {
     let dir = init();
     let repo = Repository::open(dir.path()).unwrap();
+    assert!(!repo.has_changes().unwrap());
     let name = if cfg!(windows) { "项目 [1].txt" } else { "file*[.]\n.txt" };
     fs::write(dir.path().join(name), "first\n").unwrap();
+    assert!(repo.has_changes().unwrap());
     let status = repo.status().unwrap();
     assert_eq!(status.branch, "main");
     assert!(status.commit_state() == CommitState::Empty);
@@ -58,6 +60,7 @@ fn stages_and_unstages_literal_paths_before_the_first_commit() {
     assert!(repo.diff(&untracked).unwrap().contains("+first"));
     assert!(repo.commit("  ").is_err());
     repo.change_index(&untracked).unwrap();
+    assert!(repo.has_changes().unwrap());
 
     let staged = find(&repo, name, Area::Staged);
     assert_eq!(staged.action(), Some(IndexAction::Unstage));

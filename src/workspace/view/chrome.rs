@@ -15,7 +15,7 @@ use gpui_component::{
 use super::{
     MUTED, PANE_HEADER_HEIGHT, PAPER, Workspace, Worktree, band, column, push_menu::PushMenu, row,
 };
-use crate::workspace::{Tab, Update};
+use crate::workspace::{ProjectTab, Update};
 
 const TAB_STRIP: u32 = 0xa8b1b9;
 const TAB_HEIGHT: f32 = 32.;
@@ -132,13 +132,19 @@ impl Workspace {
             )
     }
 
-    fn repo_tab(&self, index: usize, tab: &Tab, cx: &Context<Self>) -> Stateful<Div> {
-        let tree = &tab.tree;
-        let id = tab.message.entity_id();
+    fn repo_tab(&self, index: usize, tab: &ProjectTab, cx: &Context<Self>) -> Stateful<Div> {
+        let loaded = tab.loaded();
+        let (name, path) = if let Some(tab) = loaded {
+            let repo = &tab.tree.repo;
+            let path = repo.ssh_label().unwrap_or_else(|| repo.root().display().to_string());
+            (repo_tab_name(repo), path)
+        } else {
+            let path = tab.local_path().unwrap();
+            (repo_name(path).into_owned(), path.display().to_string())
+        };
+        let dirty = tab.has_changes();
+        let id = tab.id;
         let reorderable = !self.busy && self.tabs.len() > 1;
-        let root = tree.repo.root();
-        let name = repo_tab_name(&tree.repo);
-        let path = tree.repo.ssh_label().unwrap_or_else(|| root.display().to_string());
         let active = self.active == index;
         let drag = self.tab_drag.clone();
         let select =
@@ -167,16 +173,9 @@ impl Workspace {
                     .gap_2()
                     .cursor_pointer()
                     .child(icon(FOLDER, 16., if active { 0x48525a } else { 0x707d87 }))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_ellipsis()
-                            .when(active, |name| name.font_weight(FontWeight::SEMIBOLD))
-                            .child(name.clone()),
-                    )
-                    .when(tree.catalog.status.has_changes(), |tab| {
-                        tab.aria_description("Uncommitted changes").child(change_dot())
-                    })
+                    .child(div().min_w_0().text_ellipsis().child(name.clone()))
+                    .when(dirty, |tab| tab.aria_description("Uncommitted changes"))
+                    .child(change_indicator(dirty))
                     .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
                     .when(reorderable, |tab| {
                         tab.cursor_grab()
@@ -270,7 +269,7 @@ impl Workspace {
     }
 
     fn diff_mode_button(&self, cx: &Context<Self>) -> Button {
-        let (label, asset) = if self.tabs[self.active].split_diff {
+        let (label, asset) = if self.tab().unwrap().split_diff {
             ("Switch to unified diff", SPLIT_DIFF)
         } else {
             ("Switch to side-by-side diff", UNIFIED_DIFF)
@@ -381,7 +380,7 @@ impl Workspace {
                     cx.listener(|this, _, window, cx| this.show_detail_file(None, window, cx)),
                 ),
             )
-            .child(tab_strip("detail-tabs", &self.tabs[self.active].detail_scroll).children(
+            .child(tab_strip("detail-tabs", &self.tab().unwrap().detail_scroll).children(
                 (0..tree.file_count()).map(|index| {
                     let (file, _) = tree.file(index);
                     let name = repo_name(&file.path).into_owned();
@@ -415,13 +414,11 @@ fn branch_field(tree: &Worktree) -> Div {
                 .text_size(px(13.))
                 .child(status.branch.clone()),
         )
-        .child(
-            div().w(px(6.)).mr_1().flex_shrink_0().children(status.has_changes().then(change_dot)),
-        )
+        .child(change_indicator(status.has_changes()).mr_1())
 }
 
-fn change_dot() -> Div {
-    div().size(px(6.)).flex_shrink_0().rounded_full().bg(rgb(0xa4762a))
+fn change_indicator(dirty: bool) -> Div {
+    div().size(px(6.)).flex_shrink_0().when(dirty, |dot| dot.rounded_full().bg(rgb(0xa4762a)))
 }
 
 fn tab_strip(id: &'static str, scroll: &ScrollHandle) -> Stateful<Div> {

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
 
@@ -121,7 +121,28 @@ impl HistoryBranch {
     }
 }
 
+type RemoteBranches<'a> = BTreeMap<&'a str, Vec<(&'a str, &'a Reference)>>;
+
+pub enum RefScope {
+    Group,
+    Remote(String),
+    Branch(String),
+}
+
 impl RefGroup {
+    pub fn remote_branches(&self) -> Option<RemoteBranches<'_>> {
+        if self.remote() != Some(true) {
+            return None;
+        }
+        let mut remotes = RemoteBranches::new();
+        for reference in &self.refs {
+            if let Some((remote, branch)) = reference.name.split_once('/') {
+                remotes.entry(remote).or_default().push((branch, reference));
+            }
+        }
+        Some(remotes)
+    }
+
     fn remote(&self) -> Option<bool> {
         match self.title {
             "Branches" => Some(false),
@@ -154,7 +175,7 @@ fn branch_namespace(remote: bool) -> &'static str {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct HistoryFilter {
-    hidden: BTreeSet<String>,
+    pub hidden: BTreeSet<String>,
     pub search: Option<BranchSearch>,
 }
 
@@ -187,13 +208,20 @@ impl HistoryFilter {
         is_hidden(&self.hidden, group.remote(), reference)
     }
 
-    pub fn toggle_visibility(&mut self, group: &RefGroup, name: Option<&str>) {
+    pub fn toggle_visibility(&mut self, group: &RefGroup, scope: &RefScope) {
         let Some(remote) = group.remote() else { return };
         let namespace = branch_namespace(remote);
         let refs: Vec<_> = group
             .refs
             .iter()
-            .filter(|reference| name.is_none_or(|name| reference.name == name))
+            .filter(|reference| match scope {
+                RefScope::Group => true,
+                RefScope::Remote(name) => {
+                    remote
+                        && reference.name.split_once('/').is_some_and(|(remote, _)| remote == name)
+                }
+                RefScope::Branch(name) => &reference.name == name,
+            })
             .map(|reference| format!("{namespace}{}", reference.name))
             .collect();
         if refs.iter().any(|reference| !self.hidden.contains(reference)) {

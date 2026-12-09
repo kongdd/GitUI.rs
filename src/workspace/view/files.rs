@@ -159,7 +159,7 @@ impl Workspace {
         Some(match preview {
             Preview::Loading => notice("Loading diff…").into_any_element(),
             Preview::Ready(Ok(patch)) if !patch.text().is_empty() => {
-                diff::view(patch, self.tabs[self.active].split_diff).into_any_element()
+                diff::view(patch, self.tab().unwrap().split_diff).into_any_element()
             }
             Preview::Ready(Ok(_)) => notice("No textual changes").into_any_element(),
             Preview::Ready(Err(error)) => notice(error.to_string()).into_any_element(),

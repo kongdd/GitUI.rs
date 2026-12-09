@@ -5,7 +5,10 @@ use super::{Page, Workspace};
 
 impl Workspace {
     pub(super) fn generate_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let Some(tab) = self.tabs.get_mut(self.active).and_then(super::ProjectTab::loaded_mut)
+        else {
+            return;
+        };
         if self.busy
             || !tab.tree.repo.is_local()
             || tab.tree.page != Page::Working

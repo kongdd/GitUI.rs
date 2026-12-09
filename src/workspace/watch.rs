@@ -116,7 +116,7 @@ async fn reload(
                 if this.busy {
                     return false;
                 }
-                let Some(tab) = this.tabs.get_mut(this.active) else {
+                let Some(tab) = this.tab_mut() else {
                     return true;
                 };
                 if !tab.tree.repo.same_location(repo) {

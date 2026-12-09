@@ -144,7 +144,7 @@ impl Summary {
 
 impl Workspace {
     pub(super) fn summary(&self, compact: bool, window: &Window, cx: &Context<Self>) -> Div {
-        let tab = &self.tabs[self.active];
+        let tab = self.tab().unwrap();
         let summary = &tab.summary;
         let line_count_width = summary.line_count_width(window);
         let workspace = cx.weak_entity();
@@ -208,7 +208,7 @@ impl Workspace {
     }
 
     pub(super) fn toggle_group_diffs(&mut self, row: usize, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get_mut(self.active) else {
+        let Some(tab) = self.tab_mut() else {
             return;
         };
         if let Some(Row::Group(group)) = tab.summary.rows.get(row) {
@@ -219,7 +219,7 @@ impl Workspace {
     }
 
     fn summary_row(&self, index: usize, compact: bool, cx: &mut Context<Self>) -> AnyElement {
-        let tab = &self.tabs[self.active];
+        let tab = self.tab().unwrap();
         let tree = &tab.tree;
         match tab.summary.rows[index] {
             Row::Commit(index) => {

@@ -5,7 +5,7 @@ use gitui_rs::git::{
     CommitSummary, Repository,
     history::{
         BranchAction, BranchSearch, CommitAction, EditPlan, HistoryBranch, HistoryEdit,
-        HistoryFilter, ResetMode,
+        HistoryFilter, RefScope, ResetMode,
     },
 };
 use gpui::{
@@ -94,7 +94,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tab) = self.tabs.get_mut(self.active).filter(|_| !self.busy) else { return };
+        if self.busy {
+            return;
+        }
+        let Some(tab) = self.tab_mut() else { return };
         let current = match tab.tree.page {
             Page::Commit(index) => Some(index),
             Page::Working => None,
@@ -307,14 +310,14 @@ impl Workspace {
     pub(super) fn toggle_location(
         &mut self,
         title: &'static str,
-        name: Option<&str>,
+        scope: &RefScope,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
         let Some(tree) = self.tree() else { return };
         let locations = tree.catalog.locations.clone();
         if let Some(group) = locations.iter().find(|group| group.title == title) {
-            self.history_filter(window, cx, |filter| filter.toggle_visibility(group, name));
+            self.history_filter(window, cx, |filter| filter.toggle_visibility(group, scope));
         }
     }
 
@@ -339,7 +342,13 @@ impl Workspace {
             window,
             cx,
             move || catalog.with_visibility(&repo, filter),
-            |this, catalog, _, _| this.tabs[this.active].apply_visibility(catalog),
+            |this, catalog, _, cx| {
+                let tab = this.tabs[this.active].loaded_mut().unwrap();
+                this.settings.set_hidden_branches(&tab.tree.repo, &catalog.filter.hidden);
+                tab.apply_visibility(catalog);
+                this.settings_dirty = true;
+                this.save_settings(cx);
+            },
         );
     }
 }

@@ -53,10 +53,11 @@ impl Workspace {
     }
 
     fn load_preview(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get_mut(self.active) else {
+        if self.busy {
             return;
-        };
-        if self.busy || !tab.needs_preview(index) {
+        }
+        let Some(tab) = self.tab_mut() else { return };
+        if !tab.needs_preview(index) {
             return;
         }
         let load = tab.tree.patch_job(index);

@@ -4,7 +4,7 @@ use gitui_rs::git::{
     RefGroup, Repository,
     history::{
         BranchAction, BranchSearch, CommitAction, EditPlan, HistoryBranch, HistoryEdit,
-        HistoryFilter, HistoryOperation, ResetMode, history_edits,
+        HistoryFilter, HistoryOperation, RefScope, ResetMode, history_edits,
     },
 };
 use gitui_rs::history_graph::HistoryGraph;
@@ -472,19 +472,20 @@ fn location_visibility_toggles_one_branch_or_its_group() {
 
     assert!(local.supports_visibility() && remote.supports_visibility());
     assert!(!tags.supports_visibility());
-    filter.toggle_visibility(local, Some("topic"));
+    let topic = RefScope::Branch("topic".into());
+    filter.toggle_visibility(local, &topic);
     assert!(!has_tip(&filter));
     assert!(!filter.is_hidden(local, &local.refs[0]));
     assert!(filter.is_hidden(local, &local.refs[1]));
-    filter.toggle_visibility(local, Some("topic"));
+    filter.toggle_visibility(local, &topic);
     assert!(has_tip(&filter));
 
-    filter.toggle_visibility(local, Some("topic"));
-    filter.toggle_visibility(local, None);
+    filter.toggle_visibility(local, &topic);
+    filter.toggle_visibility(local, &RefScope::Group);
     assert!(local.refs.iter().all(|reference| filter.is_hidden(local, reference)));
     assert!(!filter.is_hidden(remote, &remote.refs[0]));
-    filter.toggle_visibility(local, None);
-    filter.toggle_visibility(tags, None);
+    filter.toggle_visibility(local, &RefScope::Group);
+    filter.toggle_visibility(tags, &RefScope::Group);
     assert!(!filter.has_hidden());
     assert!(has_tip(&filter));
 }
@@ -512,8 +513,9 @@ fn hiding_a_merged_remote_branch_removes_only_its_side_of_the_graph() {
 
     let locations = test.repo.locations().unwrap();
     let remote = locations.iter().find(|group| group.title == "Remotes").unwrap();
+    let scope = RefScope::Branch("origin/topic".into());
     let mut filter = HistoryFilter::default();
-    filter.toggle_visibility(remote, Some("origin/topic"));
+    filter.toggle_visibility(remote, &scope);
     let (full, head) = test.repo.branch_history().unwrap();
     let commits = test.repo.visible_history(&filter, head.as_deref(), &locations, &[]).unwrap();
     let partial =
@@ -528,11 +530,11 @@ fn hiding_a_merged_remote_branch_removes_only_its_side_of_the_graph() {
     assert_eq!(graph.rows[index + 1].outgoing.len(), 1);
     assert_eq!(graph.rows[1].outgoing.len(), 2);
 
-    filter.toggle_visibility(remote, Some("origin/topic"));
-    filter.toggle_visibility(remote, Some("origin/merged"));
+    filter.toggle_visibility(remote, &scope);
+    filter.toggle_visibility(remote, &RefScope::Branch("origin/merged".into()));
     let (commits, _) = test.repo.filtered_history(&filter).unwrap();
     assert!(commits.iter().any(|commit| commit.id() == tip));
-    filter.toggle_visibility(remote, None);
+    filter.toggle_visibility(remote, &RefScope::Group);
     let (commits, _) = test.repo.filtered_history(&filter).unwrap();
     assert!(!commits.iter().any(|commit| commit.id() == tip));
 
@@ -545,6 +547,32 @@ fn hiding_a_merged_remote_branch_removes_only_its_side_of_the_graph() {
     filter.show_all();
     let restored = test.repo.visible_history(&filter, head.as_deref(), &locations, &full).unwrap();
     assert!(restored == full);
+}
+
+#[test]
+fn remote_folders_keep_nested_branch_names_and_toggle_only_their_refs() {
+    let test = Repo::new();
+    let base = test.commit("a", "base", "base");
+    for name in ["origin/main", "origin/topic/a", "origin-mirror/main"] {
+        test.git(&["update-ref", &format!("refs/remotes/{name}"), &base]);
+    }
+    test.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    let locations = test.repo.locations().unwrap();
+    let [local, remote, tags] = locations.as_slice() else { panic!("expected three groups") };
+    assert!(local.remote_branches().is_none() && tags.remote_branches().is_none());
+    let folders = remote.remote_branches().unwrap();
+    assert_eq!(folders.keys().copied().collect::<Vec<_>>(), ["origin", "origin-mirror"]);
+    let origin = &folders["origin"];
+    assert_eq!(origin.iter().map(|(label, _)| *label).collect::<Vec<_>>(), ["main", "topic/a"]);
+
+    let mut filter = HistoryFilter::default();
+    let scope = RefScope::Remote("origin".into());
+    filter.toggle_visibility(remote, &RefScope::Branch("origin/main".into()));
+    filter.toggle_visibility(remote, &scope);
+    assert!(origin.iter().all(|(_, reference)| filter.is_hidden(remote, reference)));
+    assert!(!filter.is_hidden(remote, folders["origin-mirror"][0].1));
+    filter.toggle_visibility(remote, &scope);
+    assert!(!filter.has_hidden());
 }
 
 #[test]

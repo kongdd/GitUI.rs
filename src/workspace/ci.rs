@@ -201,7 +201,7 @@ impl Workspace {
     }
 
     pub(super) fn refresh_ci_commit(&self, id: &str) {
-        if let Some(tx) = self.tabs.get(self.active).and_then(|tab| tab.ci.refresh.as_ref()) {
+        if let Some(tx) = self.tab().and_then(|tab| tab.ci.refresh.as_ref()) {
             let _ = tx.try_send(id.to_owned());
         }
     }
@@ -214,7 +214,10 @@ impl Workspace {
     ) {
         self.ci_job.take();
         let scope = self.settings.ci_scope;
-        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let Some(tab) = self.tabs.get_mut(self.active).and_then(super::ProjectTab::loaded_mut)
+        else {
+            return;
+        };
         let catalog = &tab.tree.catalog;
         let context = catalog
             .status
@@ -479,7 +482,7 @@ fn update_badges<T>(
     update: impl FnOnce(&mut CiBadges) -> (T, bool),
 ) -> anyhow::Result<T> {
     this.update(cx, |this, cx| {
-        let tab = this.tabs.get_mut(this.active).context("No active repository")?;
+        let tab = this.tab_mut().context("No active repository")?;
         let (value, changed) = update(&mut tab.ci);
         if changed {
             cx.notify();

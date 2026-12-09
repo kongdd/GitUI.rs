@@ -1,12 +1,19 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     time::Duration,
 };
 
 use anyhow::Result;
+use percent_encoding::{CONTROLS, percent_encode};
 use serde::{Deserialize, Serialize};
 
-use crate::{ai::AiSettings, repository_app::RepositoryApps, storage};
+use crate::{
+    ai::AiSettings,
+    git::{Repository, history::HistoryFilter},
+    repository_app::RepositoryApps,
+    storage,
+};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
@@ -18,18 +25,21 @@ pub struct Settings {
     pub ai: AiSettings,
     pub ci_scope: CiScope,
     pub ssh_refresh_seconds: u32,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub hidden_branches: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            locations_width: 158.,
+            locations_width: 171.,
             commits_width: 324.,
             show_locations: true,
             repository_apps: RepositoryApps::default(),
             ai: AiSettings::default(),
             ci_scope: CiScope::default(),
             ssh_refresh_seconds: 60,
+            hidden_branches: BTreeMap::new(),
         }
     }
 }
@@ -60,6 +70,20 @@ impl CiScope {
 }
 
 impl Settings {
+    pub fn history_filter(&self, repo: &Repository) -> HistoryFilter {
+        let hidden = self.hidden_branches.get(&repository_key(repo)).cloned().unwrap_or_default();
+        HistoryFilter { hidden, search: None }
+    }
+
+    pub fn set_hidden_branches(&mut self, repo: &Repository, hidden: &BTreeSet<String>) {
+        let key = repository_key(repo);
+        if hidden.is_empty() {
+            self.hidden_branches.remove(&key);
+        } else {
+            self.hidden_branches.insert(key, hidden.clone());
+        }
+    }
+
     pub fn ssh_refresh_interval(&self) -> Option<Duration> {
         (self.ssh_refresh_seconds != 0)
             .then(|| Duration::from_secs(self.ssh_refresh_seconds.into()))
@@ -82,4 +106,11 @@ impl Settings {
     pub fn save(&self, path: &Path) -> Result<()> {
         storage::save(path, self)
     }
+}
+
+fn repository_key(repo: &Repository) -> String {
+    const PATH_ESCAPE: &percent_encoding::AsciiSet = &CONTROLS.add(b'%');
+    repo.ssh_label().unwrap_or_else(|| {
+        percent_encode(repo.root().as_os_str().as_encoded_bytes(), PATH_ESCAPE).to_string()
+    })
 }

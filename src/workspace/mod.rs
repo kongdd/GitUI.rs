@@ -41,12 +41,14 @@ use gpui_component::input::TextareaState;
 
 use gitui_rs::git::history::HistoryOperation;
 use history::CommitSelection;
+use projects::ProjectTab;
 pub use view::WorkspaceWindow;
 pub(crate) use view::init_push_menu;
 use view::{Summary, TabDrag, WorkspaceHeader};
 
 pub struct Workspace {
-    tabs: Vec<Tab>,
+    tabs: Vec<ProjectTab>,
+    next_tab_id: u64,
     active: usize,
     watch: Option<Task<()>>,
     ci_job: Option<Task<()>>,
@@ -83,6 +85,7 @@ struct Tab {
     ai_error: Option<String>,
     refresh_error: Option<String>,
     open_groups: HashSet<&'static str>,
+    closed_remotes: HashSet<String>,
     split_diff: bool,
     commit_selection: CommitSelection,
 }
@@ -302,6 +305,7 @@ impl Workspace {
         let owner = cx.entity();
         let mut workspace = Self {
             tabs: Vec::new(),
+            next_tab_id: 0,
             active: 0,
             watch: None,
             ci_job: None,
@@ -358,11 +362,18 @@ impl Workspace {
     }
 
     fn tab(&self) -> Option<&Tab> {
-        self.tabs.get(self.active)
+        self.tabs.get(self.active)?.loaded()
+    }
+
+    fn tab_mut(&mut self) -> Option<&mut Tab> {
+        self.tabs.get_mut(self.active)?.loaded_mut()
     }
 
     fn tab_by_id(&mut self, id: EntityId) -> Option<&mut Tab> {
-        self.tabs.iter_mut().find(|tab| tab.message.entity_id() == id)
+        self.tabs
+            .iter_mut()
+            .filter_map(ProjectTab::loaded_mut)
+            .find(|tab| tab.message.entity_id() == id)
     }
 
     fn tree(&self) -> Option<&Worktree> {
@@ -385,10 +396,16 @@ impl Workspace {
         cx.notify();
     }
 
+    fn toggle_remote(&mut self, remote: &str, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab_mut() else { return };
+        if !tab.closed_remotes.remove(remote) {
+            tab.closed_remotes.insert(remote.to_owned());
+        }
+        cx.notify();
+    }
+
     fn toggle_group(&mut self, group: &'static str, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get_mut(self.active) else {
-            return;
-        };
+        let Some(tab) = self.tab_mut() else { return };
         if !tab.open_groups.remove(group) {
             tab.open_groups.insert(group);
         }
@@ -396,9 +413,7 @@ impl Workspace {
     }
 
     fn select_file(&mut self, index: usize, pin: Option<gpui::Pixels>, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get_mut(self.active) else {
-            return;
-        };
+        let Some(tab) = self.tab_mut() else { return };
         if let Some(top) = pin {
             tab.summary.align_file(index, top);
         }
@@ -413,9 +428,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tab) = self.tabs.get_mut(self.active) else {
-            return;
-        };
+        let Some(tab) = self.tab_mut() else { return };
         if let Some(index) = file {
             if !tab.tree.previews.is_expanded(index) {
                 tab.tree.previews.expand(index);
@@ -444,16 +457,14 @@ impl Workspace {
     }
 
     fn toggle_diff_layout(&mut self, cx: &mut Context<Self>) {
-        let tab = &mut self.tabs[self.active];
+        let Some(tab) = self.tab_mut() else { return };
         tab.split_diff = !tab.split_diff;
         tab.summary.remeasure();
         cx.notify();
     }
 
     fn toggle_all_files(&mut self, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get_mut(self.active) else {
-            return;
-        };
+        let Some(tab) = self.tab_mut() else { return };
         let count = tab.tree.file_count();
         tab.tree.previews.toggle_all(count);
         tab.summary.remeasure();
@@ -511,15 +522,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tab) = self.tabs.get(self.active) else {
-            return;
-        };
+        let Some(tab) = self.tabs.get(self.active).and_then(ProjectTab::loaded) else { return };
         if self.busy || !tab.tree.repo.is_local() || tab.tree.page != Page::Working {
             return;
         }
-        if let Some((action, files)) =
-            self.removal.press(selection, &tab.tree.catalog.status.changes)
-        {
+        let catalog = tab.tree.catalog.clone();
+        if let Some((action, files)) = self.removal.press(selection, &catalog.status.changes) {
             self.update(Update::Remove(action, files), window, cx);
         } else {
             cx.notify();
@@ -635,7 +643,7 @@ impl Workspace {
     }
 
     fn replace_tree(&mut self, tree: Worktree) -> &mut Tab {
-        let tab = &mut self.tabs[self.active];
+        let tab = self.tab_mut().unwrap();
         if tab.tree.catalog.commits != tree.catalog.commits || tree.page == Page::Working {
             tab.commit_selection = CommitSelection::default();
         }

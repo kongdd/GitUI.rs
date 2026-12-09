@@ -1,7 +1,7 @@
-use gitui_rs::git::{RefGroup, Reference};
+use gitui_rs::git::{RefGroup, Reference, history::RefScope};
 use gpui::{
-    Axis, Context, Div, DragMoveEvent, ElementId, FontWeight, MouseButton, MouseUpEvent, Window,
-    div, prelude::*, px, rgb, svg,
+    App, Axis, ClickEvent, Context, Div, DragMoveEvent, ElementId, FontWeight, MouseButton,
+    MouseUpEvent, Stateful, Window, div, prelude::*, px, rgb, svg,
 };
 use gpui_component::{
     Disableable, Sizable,
@@ -10,17 +10,19 @@ use gpui_component::{
 };
 
 use super::{
-    HOVER, MUTED, PANE_HEADER_HEIGHT, Sidebar, Workspace, Worktree, band, column, disclosure, row,
-    scroll,
+    PANE_HEADER_HEIGHT, Sidebar, Workspace, Worktree, band, column, disclosure, row, scroll,
 };
 
 const PANEL: u32 = 0xeceff1;
-const SIDEBAR: u32 = 0xe2e6e8;
-const LOCATIONS_PANE: &str = "locations-pane";
+const SIDEBAR: u32 = 0xe1e2e3;
+const LOCATION_TEXT: u32 = 0x535d65;
+const LOCATION_ROW_HEIGHT: f32 = 19.;
+const LOCATION_INDENT: f32 = 18.;
+const REMOTE_BRANCH_INDENT: f32 = 30.;
 
 impl Workspace {
     pub(super) fn locations(&self, tree: &Worktree, window: &Window, cx: &Context<Self>) -> Div {
-        let content = scroll("refs").pt_1().children(
+        let content = scroll("refs").children(
             tree.catalog.locations.iter().map(|group| self.location_group(tree, group, cx)),
         );
         self.sidebar(Sidebar::Locations, content, window, cx)
@@ -31,52 +33,73 @@ impl Workspace {
         tree: &Worktree,
         group: &RefGroup,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Stateful<Div> {
         let title = group.title;
-        let expanded = self.tabs[self.active].open_groups.contains(title) && !group.refs.is_empty();
-        let label = format!("{} ({})", title.to_uppercase(), group.refs.len());
+        let remotes = group.remote_branches();
+        let count = remotes.as_ref().map_or(group.refs.len(), |remotes| remotes.len());
+        let expanded = count > 0 && self.tab().unwrap().open_groups.contains(title);
+        let label = format!("{} ({count})", title.to_uppercase());
+        let toggle = cx.listener(move |this, _, _, cx| this.toggle_group(title, cx));
         column()
             .id(title)
             .child(
                 location_row()
-                    .child(
-                        row()
-                            .id("disclosure")
-                            .h_full()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .text_size(px(11.))
-                            .text_color(rgb(MUTED))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(disclosure(expanded, 0x7d8082))
-                            .child(div().text_ellipsis().child(label.clone()))
-                            .when(!group.refs.is_empty(), |header| {
-                                header
-                                    .role(gpui::Role::Button)
-                                    .aria_label(label)
-                                    .aria_expanded(expanded)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.toggle_group(title, cx)
-                                    }))
-                            }),
-                    )
-                    .when(group.supports_visibility() && !group.refs.is_empty(), |header| {
+                    .font_weight(FontWeight::BOLD)
+                    .child(location_disclosure(label, expanded, (count > 0).then_some(toggle)))
+                    .when(group.supports_visibility() && count > 0, |header| {
                         let hidden = group
                             .refs
                             .iter()
                             .all(|reference| tree.catalog.filter.is_hidden(group, reference));
-                        header.child(visibility_button(title, None, hidden, self.busy, cx))
+                        header.child(visibility_button(
+                            title,
+                            RefScope::Group,
+                            hidden,
+                            self.busy,
+                            cx,
+                        ))
                     }),
             )
-            .when(expanded, |section| {
-                section.children(
-                    group
-                        .refs
-                        .iter()
-                        .map(|reference| self.location_ref(tree, group, reference, cx)),
-                )
+            .when(expanded, |section| match remotes {
+                Some(remotes) => section.children(remotes.into_iter().map(|(remote, branches)| {
+                    self.location_remote(tree, group, remote, &branches, cx)
+                })),
+                None => section.children(group.refs.iter().map(|reference| {
+                    self.location_ref(tree, group, reference, &reference.name, LOCATION_INDENT, cx)
+                })),
+            })
+    }
+
+    fn location_remote(
+        &self,
+        tree: &Worktree,
+        group: &RefGroup,
+        name: &str,
+        branches: &[(&str, &Reference)],
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let expanded = !self.tab().unwrap().closed_remotes.contains(name);
+        let hidden =
+            branches.iter().all(|(_, reference)| tree.catalog.filter.is_hidden(group, reference));
+        let remote = name.to_owned();
+        let toggle = cx.listener(move |this, _, _, cx| this.toggle_remote(&remote, cx));
+        column()
+            .id((ElementId::from("remote"), name.to_owned()))
+            .child(
+                location_row()
+                    .child(location_disclosure(name.to_owned(), expanded, Some(toggle)))
+                    .child(visibility_button(
+                        group.title,
+                        RefScope::Remote(name.to_owned()),
+                        hidden,
+                        self.busy,
+                        cx,
+                    )),
+            )
+            .when(expanded, |remote| {
+                remote.children(branches.iter().map(|(branch, reference)| {
+                    self.location_ref(tree, group, reference, branch, REMOTE_BRANCH_INDENT, cx)
+                }))
             })
     }
 
@@ -85,22 +108,29 @@ impl Workspace {
         tree: &Worktree,
         group: &RefGroup,
         reference: &Reference,
+        label: &str,
+        indent: f32,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Stateful<Div> {
         let title = group.title;
         let name = &reference.name;
         let hidden = tree.catalog.filter.is_hidden(group, reference);
         location_row()
             .id((ElementId::from("reference"), name.clone()))
-            .pl_6()
-            .text_size(px(12.))
-            .when(hidden, |row| row.text_color(rgb(MUTED)))
+            .pl(px(indent))
+            .when(hidden, |row| row.text_color(rgb(0x7f858a)))
             .when(title == "Branches" && *name == tree.catalog.status.branch, |row| {
-                row.font_weight(FontWeight::SEMIBOLD)
+                row.font_weight(FontWeight::BOLD)
             })
-            .child(div().flex_1().min_w_0().text_ellipsis().child(name.clone()))
+            .child(div().flex_1().min_w_0().text_ellipsis().child(label.to_owned()))
             .when(group.supports_visibility(), |row| {
-                row.child(visibility_button(title, Some(name.clone()), hidden, self.busy, cx))
+                row.child(visibility_button(
+                    title,
+                    RefScope::Branch(name.clone()),
+                    hidden,
+                    self.busy,
+                    cx,
+                ))
             })
     }
 
@@ -129,7 +159,6 @@ impl Workspace {
             .w(width)
             .flex_shrink_0()
             .bg(rgb(background))
-            .when(pane == Sidebar::Locations, |panel| panel.group(LOCATIONS_PANE))
             .child(pane_header(title, background))
             .child(content)
             .child(
@@ -172,28 +201,62 @@ impl Workspace {
 }
 
 fn location_row() -> Div {
-    row().h(px(24.)).px_2().gap_1().hover(|style| style.bg(rgb(HOVER)))
+    row()
+        .h(px(LOCATION_ROW_HEIGHT))
+        .pl_1()
+        .gap_1()
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .text_color(rgb(LOCATION_TEXT))
+        .hover(|style| style.bg(rgb(0xcdd2d5)))
+}
+
+fn location_disclosure(
+    label: String,
+    expanded: bool,
+    toggle: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+) -> Stateful<Div> {
+    row()
+        .id("disclosure")
+        .h_full()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .child(disclosure(expanded, 0xa3a7aa))
+        .child(div().text_ellipsis().child(label.clone()))
+        .when_some(toggle, |header, toggle| {
+            header
+                .role(gpui::Role::Button)
+                .aria_label(label)
+                .aria_expanded(expanded)
+                .cursor_pointer()
+                .on_click(toggle)
+        })
 }
 
 fn visibility_button(
     title: &'static str,
-    name: Option<String>,
+    scope: RefScope,
     hidden: bool,
     busy: bool,
     cx: &Context<Workspace>,
 ) -> Div {
     let (action, icon) = if hidden { ("Show", "eye-off") } else { ("Hide", "eye") };
-    let label = format!("{action} {}", name.as_deref().unwrap_or(title));
-    div().flex_shrink_0().invisible().group_hover(LOCATIONS_PANE, |style| style.visible()).child(
+    let name = match &scope {
+        RefScope::Group => title,
+        RefScope::Remote(name) | RefScope::Branch(name) => name,
+    };
+    let label = format!("{action} {name}");
+    div().flex_shrink_0().child(
         Button::new("visibility")
             .ghost()
-            .with_size(px(20.))
+            .with_size(px(LOCATION_ROW_HEIGHT))
             .accessibility_label(label.clone())
             .tooltip(label)
             .disabled(busy)
-            .child(svg().path(format!("icons/{icon}.svg")).size(px(14.)).text_color(rgb(MUTED)))
+            .child(svg().path(format!("icons/{icon}.svg")).size(px(14.)).text_color(rgb(0x737779)))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.toggle_location(title, name.as_deref(), window, cx);
+                this.toggle_location(title, &scope, window, cx);
             })),
     )
 }

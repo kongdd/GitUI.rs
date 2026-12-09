@@ -1,6 +1,6 @@
 use gpui::{
-    App, Bounds, Context, Entity, EntityId, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, StyleRefinement, WeakEntity, Window, canvas, fill, point, prelude::*, px, rgb, size,
+    App, Bounds, Context, Entity, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    StyleRefinement, WeakEntity, Window, canvas, fill, point, prelude::*, px, rgb, size,
 };
 
 use super::{INK, PAPER, Workspace, WorkspaceHeader, column};
@@ -44,7 +44,7 @@ fn track_drag(drag: Entity<TabDrag>) -> impl IntoElement {
 }
 
 struct Press {
-    source: EntityId,
+    source: u64,
     origin: Point<Pixels>,
     dragging: bool,
 }
@@ -60,11 +60,11 @@ impl TabDrag {
         Self { workspace, press: None, line: None }
     }
 
-    pub(super) fn press(&mut self, source: EntityId, origin: Point<Pixels>) {
+    pub(super) fn press(&mut self, source: u64, origin: Point<Pixels>) {
         self.press = Some(Press { source, origin, dragging: false });
     }
 
-    pub(super) fn take_click(&mut self, source: EntityId) -> bool {
+    pub(super) fn take_click(&mut self, source: u64) -> bool {
         self.press.take().is_some_and(|press| press.source == source && !press.dragging)
     }
 
@@ -172,11 +172,7 @@ impl Render for TabDrag {
 }
 
 impl Workspace {
-    fn tab_drop_at(
-        &self,
-        source: EntityId,
-        position: Point<Pixels>,
-    ) -> Option<(usize, Bounds<Pixels>)> {
+    fn tab_drop_at(&self, source: u64, position: Point<Pixels>) -> Option<(usize, Bounds<Pixels>)> {
         let viewport = self.tab_scroll.bounds();
         if self.busy || !viewport.contains(&position) {
             return None;

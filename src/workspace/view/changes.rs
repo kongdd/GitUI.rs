@@ -49,7 +49,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let area = group.area;
-        let tree = &self.tabs[self.active].tree;
+        let tree = self.tree().unwrap();
         let expanded = tree.previews.all_expanded_in(&group.indices);
         let stats = group_stats(group, line_count_width);
         let actions = self
@@ -150,7 +150,7 @@ impl Workspace {
             return self.rebase_actions(cx);
         }
         let stats = tree.catalog.pending_stats.total;
-        let tab = &self.tabs[self.active];
+        let tab = self.tab().unwrap();
         column()
             .flex_shrink_0()
             .px_1()
@@ -205,7 +205,7 @@ impl Workspace {
     }
 
     fn ai_button(&self, cx: &Context<Self>) -> Button {
-        let tab = &self.tabs[self.active];
+        let tab = self.tab().unwrap();
         let loading = tab.ai_job.is_some();
         let label = if loading {
             "Generating commit message…"
@@ -244,7 +244,7 @@ impl Workspace {
             CommitState::Ready(1) => "Commit 1 file".into(),
             CommitState::Ready(count) => format!("Commit {count} files").into(),
         };
-        let message = self.tabs[self.active].message.read(cx).value();
+        let message = self.tab().unwrap().message.read(cx).value();
         let allows = |mode: CommitMode| {
             !self.busy && mode.allows(state, tree.catalog.head.is_some(), &message)
         };

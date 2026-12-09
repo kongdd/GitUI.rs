@@ -81,7 +81,7 @@ impl Workspace {
             ),
             Page::Commit(index) => {
                 let commit = &tree.catalog.commits[index];
-                let badge = self.tabs[self.active].ci.get(key.as_ref(), now.timestamp());
+                let badge = self.tab().unwrap().ci.get(key.as_ref(), now.timestamp());
                 let ci = badge.map(|badge| ci_badge(key.clone(), badge, cx));
                 (
                     index + 1,
@@ -91,7 +91,7 @@ impl Workspace {
                 )
             }
         };
-        let selection = &self.tabs[self.active].commit_selection;
+        let selection = &self.tab().unwrap().commit_selection;
         let selected =
             tree.page == page || matches!(page, Page::Commit(index) if selection.contains(index));
         let is_head = tree.catalog.graph.head.map(Page::Commit) == Some(page);
