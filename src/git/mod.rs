@@ -150,7 +150,7 @@ impl Repository {
         Ok(self.head_id()?.is_some())
     }
 
-    fn head_id(&self) -> Result<Option<String>> {
+    pub fn head_id(&self) -> Result<Option<String>> {
         let output = self.output(["rev-parse", "--verify", "--quiet", "HEAD"])?;
         if output.status.code() == Some(1) {
             return Ok(None);

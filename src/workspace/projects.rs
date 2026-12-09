@@ -1,37 +1,88 @@
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use anyhow::{Context as _, Result};
+use futures_util::{FutureExt, future::Shared};
 use gitui_rs::{
     git::{Repository, ssh::SshClone},
     session::Session,
     settings::Settings,
     ui::{repo_name, tab_after_close},
 };
-use gpui::{AppContext, Context, PathPromptOptions, PromptLevel, ScrollHandle, Window};
+use gpui::{
+    AppContext, AsyncApp, BackgroundExecutor, Context, PathPromptOptions, PromptLevel,
+    ScrollHandle, Task, WeakEntity, Window,
+};
 use gpui_component::input::TextareaState;
 
-use super::{Summary, Tab, Workspace, Worktree};
+use super::{Catalog, Summary, Tab, Workspace, Worktree};
+
+#[cfg(test)]
+#[path = "../../tests/workspace/preload.rs"]
+mod tests;
+
+type Preload<T> = Shared<Task<Result<T, Arc<anyhow::Error>>>>;
+pub(super) type HistoryPreload = Preload<Catalog>;
 
 pub(super) struct ProjectTab {
     pub(super) id: u64,
+    pub(super) history_preload: Option<HistoryPreload>,
     project: Project,
 }
 
 enum Project {
-    Pending { path: PathBuf, dirty: bool },
+    Pending { path: PathBuf, page: PendingPage },
     Loaded(Box<Tab>),
+}
+
+#[derive(Default)]
+enum PendingPage {
+    #[default]
+    Empty,
+    Loading(Preload<(Repository, Catalog)>),
+    Ready(Box<Worktree>),
+}
+
+fn preload<T: Clone + Send + 'static>(
+    executor: &BackgroundExecutor,
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Preload<T> {
+    executor.spawn(async move { work().map_err(Arc::new) }).shared()
 }
 
 impl Project {
     fn load(tree: Worktree, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
-        Self::Loaded(Box::new(Tab::new(tree, window, cx)))
+        let mut tab = Tab::new(tree, window, cx);
+        if tab.tree.repo.is_local() {
+            tab.load_commit_stats(cx);
+        }
+        Self::Loaded(Box::new(tab))
     }
 }
 
 impl ProjectTab {
+    fn load_page(
+        &mut self,
+        settings: Settings,
+        executor: &BackgroundExecutor,
+    ) -> Option<Preload<(Repository, Catalog)>> {
+        let Project::Pending { path, page } = &mut self.project else { return None };
+        match page {
+            PendingPage::Ready(_) => None,
+            PendingPage::Loading(load) => Some(load.clone()),
+            PendingPage::Empty => {
+                let path = path.clone();
+                let load =
+                    preload(executor, move || load_local_catalog(open_local(&path)?, &settings));
+                *page = PendingPage::Loading(load.clone());
+                Some(load)
+            }
+        }
+    }
+
     pub(super) fn loaded(&self) -> Option<&Tab> {
         match &self.project {
             Project::Pending { .. } => None,
@@ -48,7 +99,10 @@ impl ProjectTab {
 
     pub(super) fn has_changes(&self) -> bool {
         match &self.project {
-            Project::Pending { dirty, .. } => *dirty,
+            Project::Pending { page: PendingPage::Ready(tree), .. } => {
+                tree.catalog.status.has_changes()
+            }
+            Project::Pending { .. } => false,
             Project::Loaded(tab) => tab.tree.catalog.status.has_changes(),
         }
     }
@@ -72,7 +126,7 @@ impl Workspace {
             |this, restored, window, cx| {
                 this.error = restored.warning;
                 for path in restored.paths {
-                    this.push_tab(Project::Pending { path, dirty: false });
+                    this.push_tab(Project::Pending { path, page: PendingPage::Empty });
                 }
                 let mut active = 0;
                 if let Some((index, tree)) = restored.loaded {
@@ -80,7 +134,7 @@ impl Workspace {
                     active = index;
                 }
                 this.activate_tab(active, window, cx);
-                this.check_pending_tabs(cx);
+                this.preload_tabs(cx);
                 if restored.save {
                     this.save_session(cx);
                 }
@@ -88,62 +142,120 @@ impl Workspace {
         );
     }
 
-    fn check_pending_tabs(&self, cx: &mut Context<Self>) {
-        let pending: Vec<_> = self
-            .tabs
-            .iter()
-            .filter_map(|tab| match &tab.project {
-                Project::Pending { path, .. } => Some((tab.id, path.clone())),
-                Project::Loaded(_) => None,
-            })
-            .collect();
+    fn preload_tabs(&self, cx: &mut Context<Self>) {
+        let pending: Vec<_> =
+            self.tabs.iter().filter(|tab| tab.loaded().is_none()).map(|tab| tab.id).collect();
         cx.spawn(async move |this, cx| {
-            for (id, path) in pending {
-                let has_changes = cx
-                    .background_spawn(async move {
-                        open_local(&path).and_then(|repo| repo.has_changes()).unwrap_or(false)
-                    })
-                    .await;
-                if this
-                    .update(cx, |this, cx| {
-                        if has_changes
-                            && let Some(index) = this.tab_position(id)
-                            && let Project::Pending { dirty, .. } = &mut this.tabs[index].project
-                        {
-                            *dirty = true;
-                            this.header.update(cx, |_, cx| cx.notify());
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
+            for &id in &pending {
+                Self::preload_page(&this, cx, id).await?;
+            }
+            // Prepare every first page before walking any inactive repository's history.
+            for id in pending {
+                Self::preload_history(&this, cx, id).await?;
+            }
+            Ok::<(), anyhow::Error>(())
+        })
+        .detach();
+    }
+
+    fn project_tab_mut(&mut self, id: u64) -> Option<&mut ProjectTab> {
+        let index = self.tab_position(id)?;
+        self.tabs.get_mut(index)
+    }
+
+    async fn preload_page(this: &WeakEntity<Self>, cx: &mut AsyncApp, id: u64) -> Result<()> {
+        let load = this.update(cx, |this, cx| {
+            let settings = this.settings.clone();
+            this.project_tab_mut(id)?.load_page(settings, cx.background_executor())
+        })?;
+        let Some(load) = load else { return Ok(()) };
+        let result = load.clone().await;
+        this.update(cx, |this, cx| {
+            if this.busy && this.tabs.get(this.active).is_some_and(|tab| tab.id == id) {
+                return; // The waiting click owns the result.
+            }
+            let Some(tab) = this.project_tab_mut(id) else { return };
+            if let Project::Pending { page, .. } = &mut tab.project
+                && let PendingPage::Loading(current) = page
+                && current.ptr_eq(&load)
+            {
+                *page = result.map_or(PendingPage::Empty, |(repo, catalog)| {
+                    PendingPage::Ready(Box::new(Worktree::from_catalog(repo, catalog)))
+                });
+                this.header.update(cx, |_, cx| cx.notify());
+            }
+        })
+    }
+
+    async fn preload_history(this: &WeakEntity<Self>, cx: &mut AsyncApp, id: u64) -> Result<()> {
+        let load = this.update(cx, |this, cx| {
+            let tab = this.project_tab_mut(id)?;
+            let Project::Pending { page: PendingPage::Ready(tree), .. } = &tab.project else {
+                return None;
+            };
+            let repo = tree.repo.clone();
+            let catalog = (*tree.catalog).clone();
+            let load = preload(cx.background_executor(), move || catalog.load_history(&repo));
+            tab.history_preload = Some(load.clone());
+            Some(load)
+        })?;
+        let Some(load) = load else { return Ok(()) };
+        let result = load.await;
+        this.update(cx, |this, _| {
+            let Some(tab) = this.project_tab_mut(id) else { return };
+            if let Project::Pending { page: PendingPage::Ready(tree), .. } = &mut tab.project {
+                tab.history_preload = None;
+                if let Ok(catalog) = result {
+                    **tree = Worktree::from_catalog(tree.repo.clone(), catalog);
                 }
             }
         })
-        .detach();
     }
 
     pub(super) fn switch_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy || (self.active == index && self.tab().is_some()) {
             return;
         }
-        match self.tabs.get(index).map(|tab| &tab.project) {
-            Some(Project::Loaded(_)) => self.show_opened(index, window, cx),
-            Some(Project::Pending { path, .. }) => {
-                let path = path.clone();
-                let settings = self.settings.clone();
-                self.run(
-                    window,
-                    cx,
-                    move || load_local_project(&path, &settings),
-                    move |this, tree, window, cx| {
-                        this.tabs[index].project = Project::load(tree, window, cx);
-                        this.show_opened(index, window, cx);
-                    },
-                );
+        let Some(tab) = self.tabs.get_mut(index) else { return };
+        if let Project::Pending { page, .. } = &mut tab.project {
+            if matches!(page, PendingPage::Ready(_)) {
+                let PendingPage::Ready(tree) = std::mem::take(page) else { unreachable!() };
+                tab.project = Project::load(*tree, window, cx);
+            } else if let Some(load) =
+                tab.load_page(self.settings.clone(), cx.background_executor())
+            {
+                self.load_tab(index, load, window, cx);
+                return;
             }
-            None => {}
         }
+        self.show_opened(index, window, cx);
+    }
+
+    fn load_tab(
+        &mut self,
+        index: usize,
+        load: Preload<(Repository, Catalog)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.active;
+        self.error = None;
+        self.begin_busy(cx);
+        self.activate_tab(index, window, cx);
+        Self::finish_busy(window, cx, load, move |this, result, window, cx| match result {
+            Ok((repo, catalog)) => {
+                let tree = Worktree::from_catalog(repo, catalog);
+                this.tabs[index].project = Project::load(tree, window, cx);
+                this.show_opened(index, window, cx);
+            }
+            Err(error) => {
+                if let Project::Pending { page, .. } = &mut this.tabs[index].project {
+                    *page = PendingPage::Empty;
+                }
+                this.activate_tab(previous, window, cx);
+                this.error = Some(format!("{error:#}"));
+            }
+        });
     }
 
     pub(super) fn move_tab(&mut self, source: u64, target: usize, cx: &mut Context<Self>) {
@@ -370,7 +482,7 @@ impl Workspace {
 
     fn push_tab(&mut self, project: Project) -> usize {
         let index = self.tabs.len();
-        self.tabs.push(ProjectTab { id: self.next_tab_id, project });
+        self.tabs.push(ProjectTab { id: self.next_tab_id, history_preload: None, project });
         self.next_tab_id += 1;
         index
     }
@@ -383,6 +495,7 @@ impl Tab {
         cx.observe(&message, |_, _, cx| cx.notify()).detach();
         let summary = Summary::new(&tree);
         Self {
+            provisional_page: tree.repo.is_local(),
             tree,
             ci: Default::default(),
             summary,
@@ -474,7 +587,17 @@ fn open_local(path: &Path) -> Result<Repository> {
     Repository::open(path).with_context(|| format!("Could not open {}", path.display()))
 }
 
+fn load_local_catalog(repo: Repository, settings: &Settings) -> Result<(Repository, Catalog)> {
+    let catalog = Catalog::load_initial(&repo, settings.history_filter(&repo))
+        .with_context(|| format!("Could not load {}", repo.root().display()))?;
+    Ok((repo, catalog))
+}
+
 fn load_project(repo: Repository, settings: &Settings) -> Result<Worktree> {
+    if repo.is_local() {
+        let (repo, catalog) = load_local_catalog(repo, settings)?;
+        return Ok(Worktree::from_catalog(repo, catalog));
+    }
     let filter = settings.history_filter(&repo);
     let root = repo.root().to_owned();
     Worktree::load(repo, filter).with_context(|| format!("Could not load {}", root.display()))

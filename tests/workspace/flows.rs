@@ -8,7 +8,7 @@ use std::{
 
 use gitui_rs::{
     git::{
-        Area, CommitMode, SyncAction,
+        Area, CommitMode, Repository, SyncAction,
         history::{
             CommitAction, HistoryEdit, HistoryOperation, RefScope, ResetMode, history_edits,
         },
@@ -26,7 +26,7 @@ use gpui_component::{Root, WindowExt};
 use tempfile::tempdir;
 
 use super::{
-    Page, Workspace, WorkspaceWindow,
+    Catalog, Page, Workspace, WorkspaceWindow, Worktree,
     history::{HistoryRequest, HistoryTarget},
 };
 use crate::{CloseRepository, NextFile, OpenSettings, PreviousFile, Refresh};
@@ -294,6 +294,7 @@ fn stages_and_commits_with_preview_navigation() {
         let changes = this.tree().unwrap().catalog.status.changes.clone();
         assert_eq!(changes[0].area, Area::Untracked);
         this.change_index(changes, window, cx);
+        assert!(this.toolbar_status().is_none());
         assert_eq!(this.tree().unwrap().catalog.status.changes[0].area, Area::Staged);
     });
     inspect(&window, |this, _| {
@@ -909,9 +910,11 @@ fn restores_tabs_and_only_closes_a_draft_after_confirmation() {
 }
 
 #[test]
-fn background_status_shows_a_dot_without_loading_the_tab_or_changing_its_width() {
+fn preloaded_tab_switches_immediately_and_keeps_its_width() {
     let dir = tempdir().unwrap();
     let [dirty, clean] = ["dirty", "clean"].map(|name| repository(&dir.path().join(name)));
+    commit_file(&dirty, "one\n", "first");
+    commit_file(&dirty, "two\n", "second");
     let untracked = dirty.join("new.txt");
     fs::write(&untracked, "new").unwrap();
     Session { projects: vec![dirty.clone(), clean.clone()], active: Some(clean) }
@@ -926,9 +929,15 @@ fn background_status_shows_a_dot_without_loading_the_tab_or_changing_its_width()
     let widths = [0, 1].map(|index| tab_bounds(&window, index).size.width);
 
     fs::remove_file(untracked).unwrap();
-    update(&mut window, |this, window, cx| this.switch_tab(0, window, cx));
+    update(&mut window, |this, window, cx| {
+        this.switch_tab(0, window, cx);
+        assert!(!this.busy);
+        let tree = this.tree().unwrap();
+        assert_eq!(tree.repo.root(), dirty);
+        assert!(tree.catalog.history_loaded);
+        assert_eq!(tree.catalog.commits.len(), 2);
+    });
     app.run_until_parked();
-    inspect(&window, |this, _| assert_eq!(this.tree().unwrap().repo.root(), dirty));
     assert!(fills(&mut window, dot_color).is_empty());
     assert_eq!([0, 1].map(|index| tab_bounds(&window, index).size.width), widths);
 }
@@ -952,7 +961,12 @@ fn restore_defers_missing_tabs_and_loads_the_neighbor_on_close() {
         assert!(this.tabs[1..].iter().all(|tab| tab.loaded().is_none()));
     });
 
-    update(&mut window, |this, window, cx| this.switch_tab(1, window, cx));
+    update(&mut window, |this, window, cx| {
+        this.switch_tab(1, window, cx);
+        assert_eq!(this.active, 1);
+        assert!(this.busy);
+        assert!(this.tree().is_none());
+    });
     app.run_until_parked();
     inspect(&window, |this, _| {
         assert_eq!(this.tree().unwrap().repo.root(), first);
@@ -968,6 +982,152 @@ fn restore_defers_missing_tabs_and_loads_the_neighbor_on_close() {
         Session::load(&session).unwrap(),
         Session { projects: vec![second.clone()], active: Some(second) },
     );
+}
+
+#[test]
+fn local_tab_loads_its_page_before_the_rest_of_history() {
+    let dir = tempdir().unwrap();
+    let path = repository(&dir.path().join("repo"));
+    commit_file(&path, "one\n", "first");
+    commit_file(&path, "two\n", "second");
+    let repo = Repository::open(&path).unwrap();
+
+    let initial = Catalog::load_initial(&repo, Default::default()).unwrap();
+    let clean = Worktree::from_catalog(repo.clone(), initial);
+    assert!(clean.page == Page::Commit(0));
+    assert!(!clean.catalog.history_loaded);
+    assert_eq!(clean.catalog.commits.len(), 1);
+    assert_eq!(clean.catalog.commits[0].subject, "second");
+    assert_eq!(clean.commit_files[0].path, Path::new("file.txt"));
+    assert!(clean.commit_files[0].stats.is_none());
+
+    fs::write(path.join("file.txt"), "working copy\n").unwrap();
+    let initial = Catalog::load_initial(&repo, Default::default()).unwrap();
+    let dirty = Worktree::from_catalog(repo, initial);
+    assert!(dirty.page == Page::Working);
+    assert_eq!(dirty.catalog.status.changes.len(), 1);
+    assert!(!dirty.catalog.history_loaded);
+    assert!(dirty.catalog.commits.is_empty());
+
+    let (app, window) = open_workspace(dir.path(), vec![path]);
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        let tree = this.tree().unwrap();
+        assert!(tree.page == Page::Working);
+        assert!(tree.catalog.history_loaded);
+        assert_eq!(tree.catalog.commits.len(), 2);
+    });
+}
+
+#[test]
+fn first_activation_reconciles_a_cached_page_but_preserves_the_users_choice() {
+    for selected in [false, true] {
+        let dir = tempdir().unwrap();
+        let [target, active] = ["target", "active"].map(|name| repository(&dir.path().join(name)));
+        commit_file(&target, "original\n", "initial");
+        let (app, mut window) = open_workspace(dir.path(), vec![target.clone(), active]);
+        app.run_until_parked();
+
+        fs::write(target.join("file.txt"), "edited while inactive\n").unwrap();
+        update(&mut window, |this, window, cx| {
+            this.switch_tab(0, window, cx);
+            assert!(this.tree().unwrap().page == Page::Commit(0));
+            if selected {
+                this.navigate(Page::Commit(0), window, cx);
+            }
+        });
+        app.run_until_parked();
+        inspect(&window, |this, _| {
+            let tree = this.tree().unwrap();
+            assert!(tree.catalog.status.has_changes());
+            assert!((tree.page == Page::Working) == !selected);
+        });
+    }
+}
+
+#[test]
+fn a_cached_tab_reports_an_unavailable_repository_and_recovers() {
+    let dir = tempdir().unwrap();
+    let [target, active] = ["target", "active"].map(|name| repository(&dir.path().join(name)));
+    commit_file(&target, "original\n", "initial");
+    let (app, mut window) = open_workspace(dir.path(), vec![target.clone(), active]);
+    app.run_until_parked();
+
+    let moved = dir.path().join("moved");
+    fs::rename(&target, &moved).unwrap();
+    update(&mut window, |this, window, cx| this.switch_tab(0, window, cx));
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        let tab = this.tab().unwrap();
+        assert!(tab.tree.catalog.history_loaded);
+        assert!(tab.refresh_error.as_ref().unwrap().contains("showing the last known state"));
+    });
+
+    fs::rename(moved, &target).unwrap();
+    update(&mut window, |this, window, cx| {
+        this.switch_tab(1, window, cx);
+        this.switch_tab(0, window, cx);
+    });
+    app.run_until_parked();
+    inspect(&window, |this, _| assert!(this.tab().unwrap().refresh_error.is_none()));
+}
+
+#[test]
+fn activation_reloads_history_after_unshallow_without_ref_changes() {
+    let dir = tempdir().unwrap();
+    let [source, active] = ["source", "active"].map(|name| repository(&dir.path().join(name)));
+    commit_file(&source, "one\n", "first");
+    commit_file(&source, "two\n", "second");
+    let url = url::Url::from_file_path(&source).unwrap();
+    git(dir.path(), &["clone", "--depth=1", url.as_str(), "shallow"]);
+    let shallow = dir.path().join("shallow");
+    let (app, mut window) = open_workspace(dir.path(), vec![shallow.clone(), active]);
+    app.run_until_parked();
+
+    update(&mut window, |this, window, cx| this.switch_tab(0, window, cx));
+    app.run_until_parked();
+    let before = inspect(&window, |this, _| this.tree().unwrap().catalog.clone());
+    assert_eq!(before.commits.len(), 1);
+    update(&mut window, |this, window, cx| this.switch_tab(1, window, cx));
+    git(&shallow, &["fetch", "--unshallow"]);
+    update(&mut window, |this, window, cx| this.switch_tab(0, window, cx));
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        let after = &this.tree().unwrap().catalog;
+        assert_eq!(after.head, before.head);
+        assert!(after.locations == before.locations);
+        assert_eq!(after.commits.len(), 2);
+    });
+}
+
+#[test]
+fn switching_back_reuses_history_and_catches_inactive_changes() {
+    let dir = tempdir().unwrap();
+    let [first, second] = ["first", "second"].map(|name| repository(&dir.path().join(name)));
+    commit_file(&first, "initial\n", "initial");
+    let (app, mut window) = open_workspace(dir.path(), vec![second, first.clone()]);
+    app.run_until_parked();
+    let history = inspect(&window, |this, _| this.tree().unwrap().catalog.commits.clone());
+
+    update(&mut window, |this, window, cx| this.switch_tab(0, window, cx));
+    fs::write(first.join("file.txt"), "edited while inactive\n").unwrap();
+    update(&mut window, |this, window, cx| this.switch_tab(1, window, cx));
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        let catalog = &this.tree().unwrap().catalog;
+        assert!(catalog.status.has_changes());
+        assert!(Arc::ptr_eq(&history, &catalog.commits));
+    });
+
+    update(&mut window, |this, window, cx| this.switch_tab(0, window, cx));
+    commit_file(&first, "committed while inactive\n", "new commit");
+    update(&mut window, |this, window, cx| this.switch_tab(1, window, cx));
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        let catalog = &this.tree().unwrap().catalog;
+        assert!(!catalog.status.has_changes());
+        assert_eq!(catalog.commits[0].subject, "new commit");
+    });
 }
 
 #[test]

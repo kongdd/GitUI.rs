@@ -45,18 +45,28 @@ impl Workspace {
                     list.child(super::notice("No matching commits"))
                 })
             })
-            .when(tree.catalog.commits.is_empty() && tree.catalog.filter.has_hidden(), |list| {
-                list.child(
-                    super::button("show-hidden", "Show Hidden Branches", !self.busy).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.history_filter(window, cx, |filter| filter.show_all())
-                        }),
-                    ),
-                )
-            })
+            .when(
+                tree.catalog.history_loaded
+                    && tree.catalog.commits.is_empty()
+                    && tree.catalog.filter.has_hidden(),
+                |list| {
+                    list.child(
+                        super::button("show-hidden", "Show Hidden Branches", !self.busy).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.history_filter(window, cx, |filter| filter.show_all())
+                            }),
+                        ),
+                    )
+                },
+            )
             .children(
                 (0..tree.catalog.commits.len())
                     .map(|index| self.history_row(tree, Page::Commit(index), &now, cx)),
+            )
+            .when(
+                !tree.catalog.history_loaded
+                    && self.tab().is_some_and(|tab| tab.refresh_error.is_none()),
+                |list| list.child(super::notice("Loading commit history…")),
             );
         self.sidebar(Sidebar::Commits, content, window, cx)
     }

@@ -78,6 +78,7 @@ pub struct Workspace {
 
 struct Tab {
     tree: Worktree,
+    provisional_page: bool,
     ci: ci::CiBadges,
     summary: Summary,
     detail_scroll: ScrollHandle,
@@ -99,10 +100,12 @@ struct Catalog {
     pending_stats: PendingStats,
     locations: Arc<[RefGroup]>,
     commits: Arc<[CommitSummary]>,
+    history_loaded: bool,
     history_cache: Option<Arc<[CommitSummary]>>,
     graph: Arc<HistoryGraph>,
     ancestors: Arc<HashSet<String>>,
     head: Option<String>,
+    shallow_boundary: Arc<[u8]>,
     operation: Option<HistoryOperation>,
     filter: HistoryFilter,
     has_remote_branches: bool,
@@ -111,23 +114,45 @@ struct Catalog {
 }
 
 impl Catalog {
-    fn load(repo: &Repository, filter: HistoryFilter) -> Result<Self> {
+    fn load(repo: &Repository, filter: HistoryFilter, previous: Option<&Self>) -> Result<Self> {
+        let mut catalog = Self::load_metadata(repo, filter)?;
+        // A tab switch must rescan the worktree, but usually the history has not moved.
+        if let Some(cached) = previous.filter(|cached| {
+            cached.history_loaded
+                && cached.filter == catalog.filter
+                && cached.locations == catalog.locations
+        }) && cached.head == repo.head_id()?
+            && *cached.shallow_boundary == repo.shallow_boundary()?
+        {
+            catalog.head = cached.head.clone();
+            catalog.shallow_boundary = cached.shallow_boundary.clone();
+            catalog.commits = cached.commits.clone();
+            catalog.graph = cached.graph.clone();
+            catalog.ancestors = cached.ancestors.clone();
+            catalog.history_cache = cached.history_cache.clone();
+            catalog.history_loaded = true;
+            Ok(catalog)
+        } else {
+            catalog.load_history(repo)
+        }
+    }
+
+    fn load_metadata(repo: &Repository, filter: HistoryFilter) -> Result<Self> {
         let status = Arc::new(repo.status()?);
-        let (commits, head) = repo.filtered_history(&filter)?;
-        let ancestors =
-            repo.history_ancestors(&commits, head.as_deref(), filter.search.as_ref())?;
         let locations = repo.locations()?;
         let has_remote_branches =
             locations.iter().any(|group| group.title == "Remotes" && !group.refs.is_empty());
         Ok(Self {
-            graph: Self::history_graph(&commits, head.as_deref(), &filter),
+            graph: Arc::new(HistoryGraph::new(&[], None)),
             pending_stats: status.pending_stats(),
             status,
             locations: locations.into(),
-            commits: commits.into(),
+            commits: Arc::default(),
+            history_loaded: false,
             history_cache: None,
-            ancestors: Arc::new(ancestors),
-            head,
+            ancestors: Arc::default(),
+            head: None,
+            shallow_boundary: Arc::default(),
             operation: repo.history_operation()?,
             filter,
             has_remote_branches,
@@ -136,11 +161,58 @@ impl Catalog {
         })
     }
 
+    fn load_initial(repo: &Repository, filter: HistoryFilter) -> Result<Self> {
+        let mut catalog = Self::load_metadata(repo, filter)?;
+        catalog.head = repo.head_id()?;
+        if !catalog.shows_working_changes()
+            && let Some(head) = catalog.head.as_deref()
+        {
+            let commit = repo.commit_summary(head)?;
+            catalog.set_commits(repo, vec![commit])?;
+        }
+        Ok(catalog)
+    }
+
+    fn load_history(mut self, repo: &Repository) -> Result<Self> {
+        self.shallow_boundary = repo.shallow_boundary()?.into();
+        let (commits, head) = repo.filtered_history(&self.filter)?;
+        self.head = head;
+        self.set_commits(repo, commits)?;
+        self.history_loaded = true;
+        Ok(self)
+    }
+
+    fn set_commits(&mut self, repo: &Repository, commits: Vec<CommitSummary>) -> Result<()> {
+        let head = self.head.as_deref();
+        self.ancestors =
+            Arc::new(repo.history_ancestors(&commits, head, self.filter.search.as_ref())?);
+        self.graph = Self::history_graph(&commits, head, &self.filter);
+        self.commits = commits.into();
+        Ok(())
+    }
+
+    fn shows_working_changes(&self) -> bool {
+        self.status.has_changes() || self.operation == Some(HistoryOperation::Rebase)
+    }
+
+    fn initial_page(&self) -> Page {
+        if self.shows_working_changes() {
+            Page::Working
+        } else if self.filter.search.is_some() && !self.commits.is_empty() {
+            Page::Commit(0)
+        } else {
+            self.graph.head.map_or(Page::Working, Page::Commit)
+        }
+    }
+
     fn with_status(&self, status: Status) -> Self {
         Self { pending_stats: status.pending_stats(), status: Arc::new(status), ..self.clone() }
     }
 
     fn with_visibility(&self, repo: &Repository, filter: HistoryFilter) -> Result<Self> {
+        if !self.history_loaded {
+            return Self { filter, ..self.clone() }.load_history(repo);
+        }
         if filter.search.is_some() {
             return Ok(Self { filter, ..self.clone() });
         }
@@ -216,21 +288,21 @@ enum Update {
 
 impl Worktree {
     fn load(repo: Repository, filter: HistoryFilter) -> Result<Self> {
-        let catalog = Arc::new(Catalog::load(&repo, filter)?);
-        let page = if catalog.status.has_changes()
-            || catalog.operation == Some(HistoryOperation::Rebase)
-        {
-            Page::Working
-        } else if catalog.filter.search.is_some() && !catalog.commits.is_empty() {
-            Page::Commit(0)
-        } else {
-            catalog.graph.head.map_or(Page::Working, Page::Commit)
-        };
-        let commit_files = match page {
+        let catalog = Catalog::load(&repo, filter, None)?;
+        let mut tree = Self::from_catalog(repo, catalog);
+        if let Page::Commit(index) = tree.page {
+            tree.commit_files = tree.repo.commit_files(&tree.catalog.commits[index])?.into();
+        }
+        Ok(tree)
+    }
+
+    fn from_catalog(repo: Repository, catalog: Catalog) -> Self {
+        let page = catalog.initial_page();
+        let files = match page {
             Page::Working => Vec::new(),
-            Page::Commit(index) => repo.commit_files(&catalog.commits[index])?,
+            Page::Commit(index) => catalog.commits[index].files.clone(),
         };
-        Ok(Self::new(repo, catalog, page, commit_files))
+        Self::new(repo, Arc::new(catalog), page, files)
     }
 
     fn new(repo: Repository, catalog: Arc<Catalog>, page: Page, files: Vec<ChangedFile>) -> Self {
@@ -384,8 +456,13 @@ impl Workspace {
     }
 
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tree) = self.tree() else { return };
-        if self.busy || tree.page == page {
+        if self.busy {
+            return;
+        }
+        let Some(tab) = self.tab_mut() else { return };
+        tab.provisional_page = false;
+        let tree = &tab.tree;
+        if tree.page == page {
             return;
         }
         let files = match page {
@@ -417,6 +494,7 @@ impl Workspace {
 
     fn select_file(&mut self, index: usize, pin: Option<gpui::Pixels>, cx: &mut Context<Self>) {
         let Some(tab) = self.tab_mut() else { return };
+        tab.provisional_page = false;
         if let Some(top) = pin {
             tab.summary.align_file(index, top);
         }
@@ -432,6 +510,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(tab) = self.tab_mut() else { return };
+        tab.provisional_page = false;
         if let Some(index) = file {
             if !tab.tree.previews.is_expanded(index) {
                 tab.tree.previews.expand(index);
@@ -468,6 +547,7 @@ impl Workspace {
 
     fn toggle_all_files(&mut self, cx: &mut Context<Self>) {
         let Some(tab) = self.tab_mut() else { return };
+        tab.provisional_page = false;
         let count = tab.tree.file_count();
         tab.tree.previews.toggle_all(count);
         tab.summary.remeasure();
@@ -633,14 +713,7 @@ impl Workspace {
 
     fn replace_tree(&mut self, tree: Worktree) -> &mut Tab {
         let tab = self.tab_mut().unwrap();
-        if tab.tree.catalog.commits != tree.catalog.commits || tree.page == Page::Working {
-            tab.commit_selection = CommitSelection::default();
-        }
-        tab.preview_jobs.clear();
-        tab.commit_stats_job.take();
-        tab.summary = Summary::new(&tree);
-        tab.detail_scroll = ScrollHandle::new();
-        tab.tree = tree;
+        tab.replace_tree(tree);
         tab
     }
 

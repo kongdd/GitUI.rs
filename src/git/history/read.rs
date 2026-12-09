@@ -1,10 +1,14 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    fs,
+    io::ErrorKind,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, FixedOffset};
 
 use super::HistoryFilter;
-use crate::git::{ChangedFile, Repository, diff::FIND_RENAMES, git_path, text};
+use crate::git::{ChangedFile, Repository, diff::FIND_RENAMES, git_output_path, git_path, text};
 
 pub(in crate::git) const HISTORY_LIMIT: usize = 80;
 
@@ -108,6 +112,28 @@ impl Repository {
             return Ok(Vec::new());
         }
         self.log_commits(["HEAD"])
+    }
+
+    pub fn commit_summary(&self, id: &str) -> Result<CommitSummary> {
+        self.log_commits(["--no-walk", id])?
+            .pop()
+            .with_context(|| format!("Missing Git commit {id}"))
+    }
+
+    pub fn shallow_boundary(&self) -> Result<Vec<u8>> {
+        if !self.is_local() {
+            return Ok(Vec::new());
+        }
+        let path = git_output_path(&self.run([
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "shallow",
+        ])?)?;
+        match fs::read(path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+            result => result.context("Could not read Git shallow boundary"),
+        }
     }
 
     pub fn branch_history(&self) -> Result<(Vec<CommitSummary>, Option<String>)> {

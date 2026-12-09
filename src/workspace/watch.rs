@@ -5,14 +5,15 @@ use gitui_rs::{
     git::{Change, RefreshScope, Repository, Status, Watch},
     patch::Patch,
 };
-use gpui::{AsyncApp, BackgroundExecutor, Context, WeakEntity};
+use gpui::{AsyncApp, BackgroundExecutor, Context, ScrollHandle, WeakEntity};
 
-use super::{Catalog, Page, Summary, Tab, Workspace};
+use super::{Catalog, Page, Summary, Tab, Workspace, Worktree, projects::HistoryPreload};
 
 const BATCH: Duration = Duration::from_millis(180);
 const POLL: Duration = Duration::from_secs(5);
 
 enum Refresh {
+    Activate(Option<Arc<Catalog>>),
     Watch(RefreshScope),
     SshPoll,
 }
@@ -21,18 +22,19 @@ impl Refresh {
     fn affects(&self, change: &Change) -> bool {
         match self {
             Self::Watch(scope) => scope.affects(change),
-            Self::SshPoll => true,
+            Self::Activate(_) | Self::SshPoll => true,
         }
     }
 }
 
 impl Workspace {
     pub(super) fn watch_active(&mut self, cx: &Context<Self>) {
-        self.watch = self.tree().and_then(|tree| {
-            let repo = tree.repo.clone();
+        self.watch = self.tabs.get(self.active).and_then(|tab| {
+            let repo = tab.loaded()?.tree.repo.clone();
             if repo.is_local() {
+                let history = tab.history_preload.clone();
                 return Some(cx.spawn(async move |this, cx| {
-                    let _ = watch(this, cx, repo).await;
+                    let _ = watch(this, cx, repo, history).await;
                 }));
             }
             let interval = self.settings.ssh_refresh_interval()?;
@@ -43,7 +45,12 @@ impl Workspace {
     }
 }
 
-async fn watch(this: WeakEntity<Workspace>, cx: &mut AsyncApp, repo: Repository) -> Result<()> {
+async fn watch(
+    this: WeakEntity<Workspace>,
+    cx: &mut AsyncApp,
+    repo: Repository,
+    history: Option<HistoryPreload>,
+) -> Result<()> {
     let executor = cx.background_executor().clone();
     let watch = executor
         .spawn({
@@ -52,8 +59,21 @@ async fn watch(this: WeakEntity<Workspace>, cx: &mut AsyncApp, repo: Repository)
         })
         .await;
 
+    let cached = match &history {
+        Some(load) => load.clone().await.ok().map(Arc::new),
+        None => None,
+    };
     // Also catch changes made while this tab was inactive or the watch was starting.
-    reload(&this, cx, &repo, Refresh::Watch(RefreshScope::Repository)).await?;
+    reload(&this, cx, &repo, Refresh::Activate(cached)).await?;
+    if let Some(load) = history {
+        this.update(cx, |this, _| {
+            if let Some(tab) = this.tabs.get_mut(this.active)
+                && tab.history_preload.as_ref().is_some_and(|task| task.ptr_eq(&load))
+            {
+                tab.history_preload = None;
+            }
+        })?;
+    }
     while let Some(scope) = next_refresh(watch.as_ref(), &executor).await {
         reload(&this, cx, &repo, Refresh::Watch(scope)).await?;
     }
@@ -97,7 +117,7 @@ async fn reload(
     refresh: Refresh,
 ) -> Result<()> {
     let executor = cx.background_executor().clone();
-    let load_history = matches!(refresh, Refresh::Watch(RefreshScope::Repository));
+    let refresh = Arc::new(refresh);
     loop {
         let (busy, before) = this.read_with(cx, |this, _| {
             let before = this
@@ -112,7 +132,8 @@ async fn reload(
                 .spawn({
                     let repo = repo.clone();
                     let before = before.clone();
-                    async move { before.refresh(&repo, load_history) }
+                    let refresh = refresh.clone();
+                    async move { before.refresh(&repo, &refresh) }
                 })
                 .await;
             let applied = this.update(cx, |this, cx| {
@@ -131,18 +152,22 @@ async fn reload(
                 let catalog = match catalog {
                     Ok(catalog) => catalog,
                     Err(error) => {
-                        if matches!(refresh, Refresh::SshPoll) && tab.mark_stale(error) {
+                        let source = if repo.is_local() { "Repository" } else { "SSH" };
+                        let message = format!(
+                            "{source} refresh failed; showing the last known state. {error:#}"
+                        );
+                        if tab.set_refresh_error(message) {
                             cx.notify();
                         }
                         return true;
                     }
                 };
-                let recovered = tab.refresh_error.take().is_some();
+                let recovered = catalog.history_loaded && tab.refresh_error.take().is_some();
                 let changes = &catalog.status.changes;
                 let selection_changed = changes != &before.status.changes
                     || changes.iter().any(|change| refresh.affects(change));
                 let refresh_ci = before.ci_branch_changed(&catalog);
-                let refreshed = tab.apply_refresh(catalog, &refresh);
+                let refreshed = tab.apply_refresh(catalog, &refresh, cx);
                 if refresh_ci {
                     this.refresh_ci(cx);
                 }
@@ -161,22 +186,29 @@ async fn reload(
 }
 
 impl Catalog {
-    fn refresh(&self, repo: &Repository, load_history: bool) -> Result<Self> {
-        if load_history {
-            let mut catalog = Self::load(repo, self.filter.clone())?;
-            if catalog.head == self.head && catalog.locations == self.locations {
-                catalog.history_cache = self.history_cache.clone();
+    fn refresh(&self, repo: &Repository, refresh: &Refresh) -> Result<Self> {
+        match refresh {
+            Refresh::Activate(preloaded) => {
+                let cached = if self.history_loaded { Some(self) } else { preloaded.as_deref() };
+                Self::load(repo, self.filter.clone(), cached)
             }
-            Ok(catalog)
-        } else {
-            Ok(self.with_status(repo.status()?))
+            Refresh::Watch(RefreshScope::Repository) => {
+                let mut catalog = Self::load(repo, self.filter.clone(), None)?;
+                if catalog.head == self.head
+                    && catalog.locations == self.locations
+                    && catalog.shallow_boundary == self.shallow_boundary
+                {
+                    catalog.history_cache = self.history_cache.clone();
+                }
+                Ok(catalog)
+            }
+            _ => Ok(self.with_status(repo.status()?)),
         }
     }
 }
 
 impl Tab {
-    fn mark_stale(&mut self, error: anyhow::Error) -> bool {
-        let message = format!("SSH refresh failed; showing the last known state. {error:#}");
+    fn set_refresh_error(&mut self, message: String) -> bool {
         if self.refresh_error.as_ref() == Some(&message) {
             return false;
         }
@@ -184,8 +216,28 @@ impl Tab {
         true
     }
 
-    fn apply_refresh(&mut self, catalog: Catalog, refresh: &Refresh) -> bool {
+    fn apply_refresh(
+        &mut self,
+        catalog: Catalog,
+        refresh: &Refresh,
+        cx: &mut Context<Workspace>,
+    ) -> bool {
         let before = self.tree.catalog.clone();
+        if catalog.history_loaded && std::mem::take(&mut self.provisional_page) {
+            let old = self.tree.page;
+            let new = catalog.initial_page();
+            let same_page = match (old, new) {
+                (Page::Commit(i), Page::Commit(j)) => {
+                    before.commits[i].id() == catalog.commits[j].id()
+                }
+                _ => old == new,
+            };
+            if !same_page {
+                self.replace_tree(Worktree::from_catalog(self.tree.repo.clone(), catalog));
+                self.load_commit_stats(cx);
+                return true;
+            }
+        }
         let changed = *before != catalog;
         if changed {
             self.set_catalog(catalog);
@@ -212,6 +264,18 @@ impl Tab {
         if let Page::Commit(index) = self.tree.page {
             self.refresh_commit(&before, index);
         }
+    }
+
+    pub(super) fn replace_tree(&mut self, tree: Worktree) {
+        if self.tree.catalog.commits != tree.catalog.commits || tree.page == Page::Working {
+            self.commit_selection = Default::default();
+        }
+        self.provisional_page = false;
+        self.preview_jobs.clear();
+        self.commit_stats_job.take();
+        self.summary = Summary::new(&tree);
+        self.detail_scroll = ScrollHandle::new();
+        self.tree = tree;
     }
 
     fn set_catalog(&mut self, catalog: Catalog) {

@@ -1,0 +1,89 @@
+use std::sync::Arc;
+
+use gpui::{AppContext, Context};
+use tempfile::tempdir;
+
+use super::{Catalog, PendingPage, Preload, Project, Repository, Workspace, Worktree};
+use crate::workspace::tests::{commit_file, inspect, open_workspace, repository, update};
+
+fn deferred<T: Clone + Send + 'static>(
+    cx: &Context<Workspace>,
+) -> (async_channel::Sender<T>, Preload<T>) {
+    use futures_util::FutureExt;
+
+    let (send, receive) = async_channel::bounded(1);
+    let load = cx.background_spawn(async move { Ok(receive.recv().await.unwrap()) }).shared();
+    (send, load)
+}
+
+#[test]
+fn switching_waits_for_the_in_flight_first_page() {
+    let dir = tempdir().unwrap();
+    let [target, active] = ["target", "active"].map(|name| repository(&dir.path().join(name)));
+    let repo = Repository::open(&target).unwrap();
+    let catalog = Catalog::load_initial(&repo, Default::default()).unwrap();
+    let (app, mut window) = open_workspace(dir.path(), vec![target.clone(), active]);
+    app.run_until_parked();
+
+    let mut send = None;
+    update(&mut window, |this, window, cx| {
+        let (sender, load) = deferred(cx);
+        send = Some(sender);
+        let Project::Pending { page, .. } = &mut this.tabs[0].project else { panic!() };
+        *page = PendingPage::Loading(load);
+        this.switch_tab(0, window, cx);
+    });
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        assert!(this.busy);
+        assert_eq!(this.active, 0);
+        assert!(this.tree().is_none());
+    });
+
+    send.unwrap().send_blocking((repo, catalog)).unwrap();
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        assert!(!this.busy);
+        assert_eq!(this.tree().unwrap().repo.root(), target);
+    });
+}
+
+#[test]
+fn activation_reuses_preloaded_history_only_for_matching_refs() {
+    for changed in [false, true] {
+        let dir = tempdir().unwrap();
+        let [target, active] = ["target", "active"].map(|name| repository(&dir.path().join(name)));
+        commit_file(&target, "one\n", "first");
+        let repo = Repository::open(&target).unwrap();
+        let first_page = Catalog::load_initial(&repo, Default::default()).unwrap();
+        let history = first_page.clone().load_history(&repo).unwrap();
+        let commits = history.commits.clone();
+        let (app, mut window) = open_workspace(dir.path(), vec![target.clone(), active]);
+        app.run_until_parked();
+
+        let mut send = None;
+        update(&mut window, |this, window, cx| {
+            let (sender, load) = deferred(cx);
+            send = Some(sender);
+            let tab = &mut this.tabs[0];
+            let Project::Pending { page, .. } = &mut tab.project else { panic!() };
+            *page = PendingPage::Ready(Box::new(Worktree::from_catalog(repo, first_page)));
+            tab.history_preload = Some(load);
+            this.switch_tab(0, window, cx);
+        });
+        app.run_until_parked();
+        inspect(&window, |this, _| assert!(!this.tree().unwrap().catalog.history_loaded));
+
+        if changed {
+            commit_file(&target, "two\n", "second");
+        }
+        send.unwrap().send_blocking(history).unwrap();
+        app.run_until_parked();
+        inspect(&window, |this, _| {
+            let catalog = &this.tree().unwrap().catalog;
+            assert!(catalog.history_loaded);
+            assert_eq!(catalog.commits.len(), if changed { 2 } else { 1 });
+            assert_eq!(Arc::ptr_eq(&commits, &catalog.commits), !changed);
+        });
+    }
+}
