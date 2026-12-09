@@ -4,6 +4,7 @@ use std::{
     io::{Read, Seek, Write},
     path::{Path, PathBuf},
     process::Stdio,
+    thread,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -101,13 +102,30 @@ impl Repository {
             let bytes = finish(ssh.git_each_path(self.root(), args, paths)?, false)?;
             return Ok(parse_numstat(&bytes));
         }
-        Ok(paths
-            .iter()
-            .filter_map(|&path| {
-                let bytes = self.file_diff(Area::Untracked, [path], &NUMSTAT_OPTIONS).ok()?;
-                Some((path.to_owned(), parse_numstat(&bytes).remove(path)?))
-            })
-            .collect())
+        let collect = |paths: &[&Path]| -> HashMap<_, _> {
+            paths
+                .iter()
+                .filter_map(|&path| {
+                    let bytes = self.file_diff(Area::Untracked, [path], &NUMSTAT_OPTIONS).ok()?;
+                    Some((path.to_owned(), parse_numstat(&bytes).remove(path)?))
+                })
+                .collect()
+        };
+        const WORKERS: usize = 4;
+        if paths.len() < WORKERS {
+            return Ok(collect(paths));
+        }
+        // Git's no-index diff accepts one file at a time; overlap those reads without flooding the mount.
+        Ok(thread::scope(|scope| {
+            let workers: Vec<_> = paths
+                .chunks(paths.len().div_ceil(WORKERS))
+                .map(|chunk| scope.spawn(|| collect(chunk)))
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().expect("untracked stats worker panicked"))
+                .collect()
+        }))
     }
 
     pub fn commit_diff(&self, commit: &CommitSummary, path: &Path) -> Result<String> {

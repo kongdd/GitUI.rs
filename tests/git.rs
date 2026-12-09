@@ -304,10 +304,14 @@ fn counts_untracked_text_and_empty_files_but_not_binary_files() {
     fs::write(root.join(name), "first\nsecond").unwrap();
     fs::write(root.join("empty"), []).unwrap();
     fs::write(root.join("binary"), b"\0not text\n").unwrap();
+    fs::write(root.join("other"), "one line").unwrap();
 
     let repo = Repository::open(root).unwrap();
-    let status = repo.status().unwrap();
-    assert_eq!(status.changes.len(), 3);
+    let paths = repo.status_paths().unwrap();
+    assert_eq!(paths.changes.len(), 4);
+    assert!(paths.changes.iter().all(|change| change.file.stats.is_none()));
+    let status = repo.status_stats(paths);
+    assert_eq!(status.changes.len(), 4);
     assert_eq!(status.commit_state(), CommitState::Empty);
     let text_stats = Some(LineStats { additions: 2, deletions: 0 });
     for change in &status.changes {
@@ -317,12 +321,16 @@ fn counts_untracked_text_and_empty_files_but_not_binary_files() {
             match change.file.path.to_str().unwrap() {
                 path if path == name => text_stats,
                 "empty" => Some(LineStats::default()),
+                "other" => Some(LineStats { additions: 1, deletions: 0 }),
                 "binary" => None,
                 path => panic!("unexpected path: {path}"),
             }
         );
     }
-    assert_eq!(status.pending_stats().unstaged, ChangeStats { files: 3, lines: text_stats });
+    assert_eq!(
+        status.pending_stats().unstaged,
+        ChangeStats { files: 4, lines: Some(LineStats { additions: 3, deletions: 0 }) }
+    );
 }
 
 #[test]

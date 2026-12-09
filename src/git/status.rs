@@ -7,7 +7,7 @@ use anyhow::Result;
 
 use super::{ChangedFile, CommitState, LineStats, Repository, diff::FIND_RENAMES, git_path};
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Status {
     pub branch: String,
     pub changes: Vec<Change>,
@@ -230,9 +230,24 @@ impl Repository {
         Ok(!output.is_empty())
     }
 
-    pub fn status(&self) -> Result<Status> {
+    /// Read the branch without scanning the worktree.
+    pub fn status_header(&self) -> Result<Status> {
         let branch = self.current_branch()?.unwrap_or_else(|| "Detached HEAD".into());
-        let mut changes = self.changes()?;
+        Ok(Status { branch, changes: Vec::new() })
+    }
+
+    pub fn status_paths(&self) -> Result<Status> {
+        let mut status = self.status_header()?;
+        status.changes = self.changes()?;
+        Ok(status)
+    }
+
+    pub fn status(&self) -> Result<Status> {
+        Ok(self.status_stats(self.status_paths()?))
+    }
+
+    pub fn status_stats(&self, status: Status) -> Status {
+        let Status { branch, mut changes } = status;
         for (area, mode) in [(Area::Working, None), (Area::Staged, Some("--cached"))] {
             if changes.iter().any(|change| change.area == area)
                 && let Ok(stats) = self.numstat(["diff"].into_iter().chain(mode))
@@ -252,7 +267,7 @@ impl Repository {
                 change.file.stats = stats.get(&change.file.path).copied();
             }
         }
-        Ok(Status { branch, changes })
+        Status { branch, changes }
     }
 
     pub(super) fn changes(&self) -> Result<Vec<Change>> {
