@@ -1,11 +1,15 @@
 use std::{
     collections::{HashMap, HashSet},
+    future::poll_fn,
     path::{Path, PathBuf},
+    pin::pin,
     sync::Arc,
+    task::Poll,
     time::Duration,
 };
 
 use anyhow::Context as _;
+use async_channel::{Receiver, RecvError, Sender};
 use chrono::Utc;
 use gitui_rs::{
     git::{
@@ -19,7 +23,8 @@ use gpui::{AsyncApp, BackgroundExecutor, Context, Task, WeakEntity};
 use super::{Catalog, Workspace};
 
 const PARALLEL_QUERIES: usize = 4;
-const CI_POLL_INTERVAL: Duration = Duration::from_secs(30);
+const CI_POLL_SECONDS: i64 = 30;
+const CI_RECHECK_DELAYS: &[i64] = &[30, 60, 120, 120];
 
 #[derive(Default)]
 pub(super) struct CiBadges {
@@ -27,6 +32,7 @@ pub(super) struct CiBadges {
     target: Option<CiTarget>,
     by_commit: HashMap<String, CiBadge>,
     pushed: Option<String>,
+    refresh: Option<Sender<String>>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -34,6 +40,34 @@ pub(super) struct CiBadge {
     pub(super) summary: CiSummary,
     pub(super) url: String,
     expires_at: Option<i64>,
+    poll: Option<CiPoll>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CiPoll {
+    at: i64,
+    remaining: Option<&'static [i64]>,
+}
+
+impl CiPoll {
+    fn pending(now: i64) -> Self {
+        Self { at: now + CI_POLL_SECONDS, remaining: None }
+    }
+
+    fn recheck(now: i64, delays: &'static [i64]) -> Option<Self> {
+        let (&delay, remaining) = delays.split_first()?;
+        Some(Self { at: now + delay, remaining: Some(remaining) })
+    }
+
+    fn advance(self, now: i64) -> Option<Self> {
+        if now < self.at {
+            return Some(self);
+        }
+        match self.remaining {
+            Some(delays) => Self::recheck(now, delays),
+            None => Some(Self::pending(now)),
+        }
+    }
 }
 
 impl CiBadges {
@@ -41,8 +75,23 @@ impl CiBadges {
         self.by_commit.get(id).filter(|badge| badge.expires_at.is_none_or(|time| now < time))
     }
 
-    fn pending(&self, id: &str, now: i64) -> bool {
-        self.get(id, now).is_some_and(|badge| badge.summary.pending)
+    fn poll_at(&self, id: &str, now: i64) -> Option<i64> {
+        self.get(id, now)?.poll.map(|poll| poll.at)
+    }
+
+    fn poll_plan<'a>(&self, commits: &'a [CiCommit], now: i64) -> (Vec<&'a CiCommit>, Option<i64>) {
+        let mut due = Vec::new();
+        let mut next = None;
+        for commit in commits {
+            if let Some(at) = self.poll_at(&commit.id, now) {
+                if at <= now {
+                    due.push(commit);
+                } else {
+                    next = Some(next.map_or(at, |current: i64| current.min(at)));
+                }
+            }
+        }
+        (due, next)
     }
 
     fn select(&mut self, target: &CiTarget, commits: &[CiCommit]) {
@@ -68,26 +117,43 @@ impl CiBadges {
         if self.pushed.as_ref() == Some(&commit.id) {
             return false;
         }
-        if self.pending(&commit.id, now) {
-            return true;
+        if let Some(at) = self.poll_at(&commit.id, now) {
+            return force || now >= at;
         }
         let Some(cached) = cache.get(&commit.id, now) else { return true };
         let fresh = cached.is_fresh(now);
         if fresh || !self.by_commit.contains_key(&commit.id) {
-            self.record(&commit.id, badge(query, commit, Ok(Some(cached.summary))));
+            self.record(&commit.id, badge(query, commit, Ok(Some(cached.summary))), now);
         }
         force || !fresh
     }
 
-    fn record(&mut self, id: &str, result: anyhow::Result<Option<CiBadge>>) -> bool {
-        match result {
-            Ok(Some(badge)) if self.by_commit.get(id) != Some(&badge) => {
-                self.by_commit.insert(id.to_owned(), badge);
-                true
-            }
-            Ok(None) => self.by_commit.remove(id).is_some(),
-            _ => false,
+    fn record(&mut self, id: &str, result: anyhow::Result<Option<CiBadge>>, now: i64) -> bool {
+        let mut previous = self.by_commit.get_mut(id);
+        let poll = previous.as_mut().and_then(|badge| {
+            badge.poll = badge.poll.and_then(|poll| poll.advance(now));
+            badge.poll
+        });
+        let mut badge = match result {
+            Ok(Some(badge)) => badge,
+            Ok(None) => return self.by_commit.remove(id).is_some(),
+            Err(_) => return false,
+        };
+        badge.poll = if badge.summary.pending {
+            Some(CiPoll::pending(now))
+        } else if self.pushed.as_deref() == Some(id)
+            || previous.as_ref().is_some_and(|badge| badge.summary.pending)
+        {
+            // Providers such as Codecov can publish checks after the workflow has finished.
+            CiPoll::recheck(now, CI_RECHECK_DELAYS)
+        } else {
+            poll
+        };
+        if previous.as_deref() == Some(&badge) {
+            return false;
         }
+        self.by_commit.insert(id.to_owned(), badge);
+        true
     }
 
     fn expire(&mut self, now: i64) -> Option<i64> {
@@ -111,6 +177,12 @@ impl Workspace {
 
     pub(super) fn refresh_ci(&mut self, cx: &mut Context<Self>) {
         self.start_ci_refresh(None, false, cx);
+    }
+
+    pub(super) fn refresh_ci_commit(&self, id: &str) {
+        if let Some(tx) = self.tabs.get(self.active).and_then(|tab| tab.ci.refresh.as_ref()) {
+            let _ = tx.try_send(id.to_owned());
+        }
     }
 
     pub(super) fn start_ci_refresh(
@@ -140,8 +212,10 @@ impl Workspace {
         }
         let repo = tab.tree.repo.clone();
         let cache_path =
-            self.session_path.as_ref().map(|path| path.with_file_name("ci-cache.json"));
+            self.session_path.as_ref().map(|path| path.with_file_name("ci-checks-cache.json"));
         let executor = cx.background_executor().clone();
+        let (tx, refresh) = async_channel::unbounded();
+        tab.ci.refresh = Some(tx);
         self.ci_job = Some(cx.spawn(async move |this, cx| {
             let prepared = executor
                 .spawn(async move { CiQuery::prepare(&repo, scope, Utc::now().timestamp()) })
@@ -152,7 +226,7 @@ impl Workspace {
                     load_badges(&this, cx, &query, cache_path.as_deref(), force).await;
                     let this = this.clone();
                     Some(cx.spawn(async move |cx| {
-                        poll_pending(&this, cx, &query, cache_path.as_deref()).await
+                        poll_checks(&this, cx, &query, cache_path.as_deref(), refresh).await
                     }))
                 }
                 Ok(None) => {
@@ -244,26 +318,47 @@ async fn load_commits(
     Ok(())
 }
 
-async fn poll_pending(
+async fn poll_checks(
     this: &WeakEntity<Workspace>,
     cx: &mut AsyncApp,
     query: &Arc<CiQuery>,
     cache_path: Option<&Path>,
+    refresh: Receiver<String>,
 ) {
-    let pending = |ci: &mut CiBadges| {
-        let now = Utc::now().timestamp();
-        let commits: Vec<_> = query.commits().iter().filter(|c| ci.pending(&c.id, now)).collect();
-        (commits, false)
-    };
-    while let Ok(commits) = update_badges(this, cx, pending) {
-        if commits.is_empty() {
-            return;
+    let plan = |ci: &mut CiBadges| (ci.poll_plan(query.commits(), Utc::now().timestamp()), false);
+    let mut requested = None;
+    while let Ok((mut due, next)) = update_badges(this, cx, plan) {
+        if let Some(id) = requested.take().or_else(|| refresh.try_recv().ok())
+            && let Some(commit) = query.commits().iter().find(|commit| commit.id == id)
+            && !due.iter().any(|due| due.id == id)
+        {
+            due.insert(0, commit);
         }
-        cx.background_executor().timer(CI_POLL_INTERVAL).await;
-        if load_commits(this, cx, query, &commits, PARALLEL_QUERIES, cache_path).await.is_err() {
+        if due.is_empty() {
+            let timer = next.map(|at| {
+                let delay = at.saturating_sub(Utc::now().timestamp()).max(0) as u64;
+                cx.background_executor().timer(Duration::from_secs(delay))
+            });
+            let Ok(id) = wait_for_refresh(&refresh, timer).await else { return };
+            requested = id;
+        } else if load_commits(this, cx, query, &due, PARALLEL_QUERIES, cache_path).await.is_err() {
             return;
         }
     }
+}
+
+async fn wait_for_refresh(
+    refresh: &Receiver<String>,
+    timer: Option<Task<()>>,
+) -> Result<Option<String>, RecvError> {
+    let Some(timer) = timer else { return refresh.recv().await.map(Some) };
+    let mut timer = pin!(timer);
+    let mut refresh = pin!(refresh.recv());
+    poll_fn(|cx| match refresh.as_mut().poll(cx) {
+        Poll::Ready(result) => Poll::Ready(result.map(Some)),
+        Poll::Pending => timer.as_mut().poll(cx).map(|()| Ok(None)),
+    })
+    .await
 }
 
 fn request(
@@ -292,8 +387,9 @@ async fn retry_badge(
     .await;
     let summary = result.as_ref().ok().copied();
     let _ = update_badges(this, cx, |ci| {
+        let changed = ci.record(id, badge(&query, commit, result), Utc::now().timestamp());
         ci.pushed = None;
-        ((), ci.record(id, badge(&query, commit, result)))
+        ((), changed)
     });
     if let Some(summary) = summary {
         save_cache(&executor, cache_path, query.target(), vec![(id.to_owned(), summary)]).await;
@@ -339,6 +435,7 @@ fn badge(
             summary,
             url: query.checks_url(&commit.id),
             expires_at: commit.expires_at,
+            poll: None,
         })
     })
 }
@@ -350,7 +447,9 @@ fn record(
     commit: &CiCommit,
     result: anyhow::Result<Option<CiSummary>>,
 ) -> anyhow::Result<()> {
-    update_badges(this, cx, |ci| ((), ci.record(&commit.id, badge(query, commit, result))))
+    update_badges(this, cx, |ci| {
+        ((), ci.record(&commit.id, badge(query, commit, result), Utc::now().timestamp()))
+    })
 }
 
 fn update_badges<T>(

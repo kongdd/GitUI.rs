@@ -472,6 +472,43 @@ fn commit_menu_highlights_the_parent_and_submenu_in_blue() {
 }
 
 #[test]
+fn only_the_ci_badge_opens_the_compact_refresh_menu() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "first\n", "First commit");
+    let id = git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+    commit_file(&repo, "second\n", "Second commit");
+    let (_app, mut window) = open_workspace(dir.path(), vec![repo]);
+    let mut refresh = None;
+    update(&mut window, |this, window, cx| {
+        this.navigate(Page::Commit(1), window, cx);
+        refresh = Some(this.tabs[this.active].ci.seed_refresh_menu(&id));
+        cx.notify();
+    });
+    let refresh = refresh.unwrap();
+    let surface = rgb(0xfcfcfd).into();
+    let [row] = fills(&mut window, rgb(0xc8dff1).into()).try_into().unwrap();
+    window.simulate_click(row.center(), MouseButton::Right);
+    let [row_menu] = fills(&mut window, surface).try_into().unwrap();
+    window.simulate_keystroke("escape");
+    assert!(refresh.is_empty());
+
+    let badge = (1..32)
+        .find_map(|step| {
+            let position = point(row.right() - px(step as f32 * 4.), row.bottom() - px(10.));
+            window.simulate_mouse_move(position);
+            fills(&mut window, rgb(0xe6eaee).into()).into_iter().next()
+        })
+        .unwrap();
+    window.simulate_click(badge.center(), MouseButton::Right);
+    let [menu] = fills(&mut window, surface).try_into().unwrap();
+    assert!(menu.size.width < row_menu.size.width);
+    window.simulate_keystrokes("down enter");
+    assert_eq!(refresh.try_recv().unwrap(), id);
+    assert!(refresh.is_empty());
+}
+
+#[test]
 fn dirty_worktree_allows_selecting_only_reword_in_the_edit_submenu() {
     let dir = tempdir().unwrap();
     let repo = repository(&dir.path().join("repo"));

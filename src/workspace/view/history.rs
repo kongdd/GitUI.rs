@@ -8,7 +8,7 @@ use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, prel
 use gpui_component::{
     Icon, IconName, Sizable,
     button::{Button, ButtonCustomVariant, ButtonVariants},
-    menu::ContextMenuExt,
+    menu::{ContextMenuExt, PopupMenuItem},
 };
 
 use super::{
@@ -221,7 +221,7 @@ fn commit_metadata(
     tree: &Worktree,
     index: usize,
     now: &DateTime<Local>,
-    ci: Option<Button>,
+    ci: Option<AnyElement>,
 ) -> Div {
     let commit = &tree.catalog.commits[index];
     let mut refs = tree.catalog.commit_refs(index).peekable();
@@ -241,7 +241,7 @@ fn commit_metadata(
     }
 }
 
-fn ci_badge(id: SharedString, badge: &CiBadge, cx: &Context<Workspace>) -> Button {
+fn ci_badge(id: SharedString, badge: &CiBadge, cx: &Context<Workspace>) -> AnyElement {
     let summary = badge.summary;
     let (icon, color, label) = match summary.status {
         CiStatus::Passed => (IconName::Check, 0x1a7f37, "CI passed"),
@@ -272,12 +272,23 @@ fn ci_badge(id: SharedString, badge: &CiBadge, cx: &Context<Workspace>) -> Butto
                 )
                 .child(Icon::new(icon).with_size(px(14.))),
         )
-        .accessibility_label(format!("{label}: {passed} of {total} workflows passed"))
+        .accessibility_label(format!("{label}: {passed} of {total} checks passed"))
         .when(summary.status != CiStatus::Passed, |button| button.tooltip(label))
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             cx.open_url(&url);
         })
+        .context_menu({
+            let workspace = cx.weak_entity();
+            move |menu, _, _| {
+                let id = id.clone();
+                let workspace = workspace.clone();
+                menu.min_w(px(0.)).item(PopupMenuItem::new("Refresh").on_click(move |_, _, cx| {
+                    let _ = workspace.update(cx, |this, _| this.refresh_ci_commit(id.as_ref()));
+                }))
+            }
+        })
+        .into_any_element()
 }
 
 fn metadata(label: &str) -> Div {

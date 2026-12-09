@@ -3,6 +3,15 @@ use gpui::TestApp;
 
 use super::*;
 
+impl CiBadges {
+    pub(in crate::workspace) fn seed_refresh_menu(&mut self, id: &str) -> Receiver<String> {
+        let (sender, receiver) = async_channel::unbounded();
+        self.refresh = Some(sender);
+        self.record(id, Ok(Some(fixture_badge(CiStatus::Passed, false))), 0);
+        receiver
+    }
+}
+
 #[test]
 fn discovers_the_pushed_run_with_short_delays() {
     let mut app = TestApp::new();
@@ -40,35 +49,71 @@ fn stops_retrying_when_the_pushed_commit_has_no_workflows() {
 fn a_failed_request_keeps_its_cached_badge_and_does_not_affect_other_commits() {
     let mut ci = CiBadges::default();
     let known = fixture_badge(CiStatus::Passed, false);
-    assert!(ci.record("old", Ok(Some(known))));
-    assert!(!ci.record("old", Err(anyhow::anyhow!("network error"))));
+    assert!(ci.record("old", Ok(Some(known)), 0));
+    assert!(!ci.record("old", Err(anyhow::anyhow!("network error")), 0));
     assert_eq!(ci.get("old", 0).unwrap().summary.status, CiStatus::Passed);
 
     let new = fixture_badge(CiStatus::Failed, false);
-    assert!(ci.record("new", Ok(Some(new))));
+    assert!(ci.record("new", Ok(Some(new)), 0));
     assert_eq!(ci.get("new", 0).unwrap().summary.status, CiStatus::Failed);
-    assert!(ci.record("old", Ok(None)));
+    assert!(ci.record("old", Ok(None), 0));
     assert!(ci.get("old", 0).is_none());
 }
 
 #[test]
-fn only_unexpired_commits_with_unfinished_workflows_keep_polling() {
+fn expired_badges_stop_polling_even_when_checks_are_pending() {
     let mut ci = CiBadges::default();
     let mut failed_and_pending = fixture_badge(CiStatus::Failed, true);
-    failed_and_pending.expires_at = Some(10);
-    assert!(!ci.pending("commit", 0));
-    assert!(ci.record("commit", Ok(Some(failed_and_pending))));
-    assert!(ci.pending("commit", 9));
-    assert!(!ci.pending("commit", 10));
+    failed_and_pending.expires_at = Some(40);
+    assert_eq!(ci.poll_at("commit", 0), None);
+    assert!(ci.record("commit", Ok(Some(failed_and_pending)), 0));
+    assert_eq!(ci.poll_at("commit", 0), Some(30));
+    assert!(!ci.record("commit", Err(anyhow::anyhow!("network error")), 30));
+    assert_eq!(ci.poll_at("commit", 39), Some(60));
+    assert_eq!(ci.poll_at("commit", 40), None);
+}
 
-    assert!(!ci.record("commit", Err(anyhow::anyhow!("network error"))));
-    assert!(ci.pending("commit", 9));
-    assert!(ci.record("commit", Ok(Some(fixture_badge(CiStatus::Failed, false)))));
-    assert!(!ci.pending("commit", 9));
+#[test]
+fn finished_checks_keep_polling_briefly_for_late_results() {
+    let mut ci = CiBadges::default();
+    let commits = [CiCommit { id: "commit".into(), expires_at: None }];
+    ci.record("commit", Ok(Some(fixture_badge(CiStatus::Pending, true))), 0);
+    assert!(ci.record("commit", Ok(Some(fixture_badge(CiStatus::Passed, false))), 30));
+
+    for at in [60, 120, 240, 360] {
+        let (due, next) = ci.poll_plan(&commits, at - 1);
+        assert!(due.is_empty());
+        assert_eq!(next, Some(at));
+        assert_eq!(ci.poll_plan(&commits, at).0.len(), 1);
+
+        if at == 120 {
+            assert!(!ci.record("commit", Err(anyhow::anyhow!("network error")), at));
+            continue;
+        }
+        let mut completed = fixture_badge(CiStatus::Passed, false);
+        completed.summary.passed = 3;
+        completed.summary.total = 3;
+        assert_eq!(ci.record("commit", Ok(Some(completed)), at), at == 60);
+        let summary = ci.get("commit", at).unwrap().summary;
+        assert_eq!((summary.passed, summary.total), (3, 3));
+    }
+    let (due, next) = ci.poll_plan(&commits, 360);
+    assert!(due.is_empty());
+    assert_eq!(next, None);
+}
+
+#[test]
+fn already_finished_checks_are_polled_only_for_a_new_push() {
+    let mut ci = CiBadges { pushed: Some("pushed".into()), ..Default::default() };
+    ci.record("old", Ok(Some(fixture_badge(CiStatus::Passed, false))), 0);
+    ci.record("pushed", Ok(Some(fixture_badge(CiStatus::Passed, false))), 0);
+    ci.pushed = None;
+    assert_eq!(ci.poll_at("old", 0), None);
+    assert_eq!(ci.poll_at("pushed", 0), Some(30));
 }
 
 fn fixture_badge(status: CiStatus, pending: bool) -> CiBadge {
     let summary =
         CiSummary { status, pending, passed: usize::from(status == CiStatus::Passed), total: 1 };
-    CiBadge { summary, url: String::new(), expires_at: None }
+    CiBadge { summary, url: String::new(), expires_at: None, poll: None }
 }
