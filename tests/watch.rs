@@ -71,8 +71,7 @@ fn native_detects_atomic_save_external_stage_and_commit() {
     let path = dir.path();
     init(path);
     let repo = Repository::open(path).unwrap();
-    // Longer than TIMEOUT: this test cannot pass through the polling fallback.
-    let watch = Watch::open(&repo, Duration::from_secs(60)).unwrap();
+    let watch = Watch::native(&repo).unwrap().expect("native watcher");
 
     fs::write(path.join(".tmp"), "new\n").unwrap();
     fs::rename(path.join(".tmp"), path.join("tracked.txt")).unwrap();
@@ -98,7 +97,7 @@ fn native_detects_shared_refs_for_linked_worktrees() {
     let linked = dir.path().join(name);
     git(&path, &["worktree", "add", "--detach", linked.to_str().unwrap()]);
     let repo = Repository::open(&linked).unwrap();
-    let watch = Watch::open(&repo, Duration::from_secs(60)).unwrap();
+    let watch = Watch::native(&repo).unwrap().expect("native watcher");
 
     fs::write(linked.join("tracked.txt"), "worktree edit\n").unwrap();
     expect_file(&watch, "tracked.txt");

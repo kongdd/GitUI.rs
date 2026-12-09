@@ -3,7 +3,9 @@ use std::sync::Arc;
 use gpui::{AppContext, Context};
 use tempfile::tempdir;
 
-use super::{Catalog, PendingPage, Preload, Project, Repository, Workspace, Worktree};
+use super::{
+    Catalog, PendingPage, Preload, Project, Repository, Session, Startup, Workspace, Worktree,
+};
 use crate::workspace::tests::{commit_file, inspect, open_workspace, repository, update};
 
 fn deferred<T: Clone + Send + 'static>(
@@ -14,6 +16,56 @@ fn deferred<T: Clone + Send + 'static>(
     let (send, receive) = async_channel::bounded(1);
     let load = cx.background_spawn(async move { Ok(receive.recv().await.unwrap()) }).shared();
     (send, load)
+}
+
+#[test]
+fn startup_restores_the_active_first_page_without_a_window() {
+    let dir = tempdir().unwrap();
+    let [inactive, active] = ["inactive", "active"].map(|name| repository(&dir.path().join(name)));
+    commit_file(&active, "one\n", "first");
+    let session = dir.path().join("session.json");
+    Session { projects: vec![inactive, active.clone()], active: Some(active.clone()) }
+        .save(&session)
+        .unwrap();
+
+    let (startup, work) = Startup::prepare(Vec::new(), None, Some(session));
+    std::thread::spawn(work).join().unwrap();
+    let restored = startup.restored.try_recv().unwrap();
+    let (index, tree) = restored.loaded.unwrap();
+    assert_eq!(index, 1);
+    assert_eq!(tree.repo.root(), active);
+    assert_eq!(tree.catalog.commits[0].subject, "first");
+    assert!(!tree.catalog.history_loaded);
+}
+
+#[test]
+fn batch_open_updates_inactive_badges_without_switching_tabs() {
+    let dir = tempdir().unwrap();
+    let [active, dirty, clean] =
+        ["active", "dirty", "clean"].map(|name| repository(&dir.path().join(name)));
+    std::fs::write(dirty.join("untracked"), "change").unwrap();
+    let (app, mut window) = open_workspace(dir.path(), vec![active.clone()]);
+    app.run_until_parked();
+
+    let paths = vec![
+        dirty.clone(),
+        clean.clone(),
+        dirty.clone(),
+        active.clone(),
+        dir.path().join("missing"),
+    ];
+    update(&mut window, |this, window, cx| this.open(paths, window, cx));
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        assert_eq!(this.tree().unwrap().repo.root(), active);
+        assert_eq!(this.tabs.len(), 3);
+        for (tab, path, changed) in [(&this.tabs[1], dirty, true), (&this.tabs[2], clean, false)] {
+            assert_eq!(tab.local_path(), Some(path.as_path()));
+            assert!(tab.loaded().is_none());
+            assert_eq!(tab.has_changes(), changed);
+        }
+        assert!(this.error.as_ref().unwrap().contains("missing"));
+    });
 }
 
 #[test]
@@ -57,7 +109,9 @@ fn activation_reuses_preloaded_history_only_for_matching_refs() {
         let repo = Repository::open(&target).unwrap();
         let first_page = Catalog::load_initial(&repo, Default::default()).unwrap();
         assert_eq!(first_page.commit_count, None);
-        let history = first_page.clone().load_history(&repo).unwrap();
+        let history =
+            Catalog::load_with_status(&repo, Default::default(), None, Repository::status_paths)
+                .unwrap();
         let commits = history.commits.clone();
         let (app, mut window) = open_workspace(dir.path(), vec![target.clone(), active]);
         app.run_until_parked();

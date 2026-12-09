@@ -8,20 +8,36 @@ use super::{
     Catalog, FilePreview, Page, Summary, Tab, Workspace, Worktree, projects::HistoryPreload,
 };
 
+#[cfg(test)]
+#[path = "../../tests/workspace/refresh.rs"]
+mod tests;
+
 const BATCH: Duration = Duration::from_millis(180);
 const POLL: Duration = Duration::from_secs(5);
 
 enum Refresh {
-    Activate(Option<Arc<Catalog>>),
+    Activate { preloaded: Option<Arc<Catalog>>, defer_stats: bool },
+    LineStats,
     Watch(RefreshScope),
+    LocalPoll,
     SshPoll,
 }
 
 impl Refresh {
+    fn invalidates_removal(&self, before: &[Change], after: &[Change]) -> bool {
+        before != after
+            || match self {
+                Self::Watch(scope) => after.iter().any(|change| scope.affects(change)),
+                Self::Activate { .. } => true,
+                Self::LocalPoll | Self::SshPoll | Self::LineStats => false,
+            }
+    }
+
     fn affects(&self, change: &Change) -> bool {
         match self {
             Self::Watch(scope) => scope.affects(change),
-            Self::Activate(_) | Self::SshPoll => true,
+            Self::Activate { .. } | Self::LocalPoll | Self::SshPoll => true,
+            Self::LineStats => false,
         }
     }
 }
@@ -54,7 +70,7 @@ async fn watch(
     let watch = executor
         .spawn({
             let repo = repo.clone();
-            async move { Watch::open(&repo, POLL).ok() }
+            async move { Watch::native(&repo).ok().flatten() }
         })
         .await;
 
@@ -62,8 +78,17 @@ async fn watch(
         Some(load) => load.clone().await.ok().map(Arc::new),
         None => None,
     };
+    let defer_stats = this.read_with(cx, |this, _| {
+        this.tree().is_some_and(|tree| !tree.catalog.history_loaded || tree.catalog.status_pending)
+    })?;
     // Also catch changes made while this tab was inactive or the watch was starting.
-    reload(&this, cx, &repo, Refresh::Activate(cached)).await?;
+    reload(&this, cx, &repo, Refresh::Activate { preloaded: cached, defer_stats }).await?;
+    if defer_stats
+        && this
+            .read_with(cx, |this, _| this.tab().is_some_and(|tab| tab.refresh_error.is_none()))?
+    {
+        reload(&this, cx, &repo, Refresh::LineStats).await?;
+    }
     if let Some(load) = history {
         this.update(cx, |this, _| {
             if let Some(tab) = this.tabs.get_mut(this.active)
@@ -73,8 +98,8 @@ async fn watch(
             }
         })?;
     }
-    while let Some(scope) = next_refresh(watch.as_ref(), &executor).await {
-        reload(&this, cx, &repo, Refresh::Watch(scope)).await?;
+    while let Some(refresh) = next_refresh(watch.as_ref(), &executor).await {
+        reload(&this, cx, &repo, refresh).await?;
     }
     Ok(())
 }
@@ -92,18 +117,16 @@ pub(super) async fn poll_worktree(
     }
 }
 
-async fn next_refresh(
-    watch: Option<&Watch>,
-    executor: &BackgroundExecutor,
-) -> Option<RefreshScope> {
+async fn next_refresh(watch: Option<&Watch>, executor: &BackgroundExecutor) -> Option<Refresh> {
     let Some(watch) = watch else {
+        // A Git refresh is cheaper than recursively scanning a mounted worktree.
         executor.timer(POLL).await;
-        return Some(RefreshScope::Repository);
+        return Some(Refresh::LocalPoll);
     };
     while watch.ready().await {
         executor.timer(BATCH).await;
         if let Some(scope) = watch.take_pending() {
-            return Some(scope);
+            return Some(Refresh::Watch(scope));
         }
     }
     None
@@ -162,9 +185,8 @@ async fn reload(
                     }
                 };
                 let recovered = catalog.history_loaded && tab.refresh_error.take().is_some();
-                let changes = &catalog.status.changes;
-                let selection_changed = changes != &before.status.changes
-                    || changes.iter().any(|change| refresh.affects(change));
+                let selection_changed =
+                    refresh.invalidates_removal(&before.status.changes, &catalog.status.changes);
                 let refresh_ci = before.ci_branch_changed(&catalog);
                 let refreshed = tab.apply_refresh(catalog, &refresh, cx);
                 if refresh_ci {
@@ -187,10 +209,14 @@ async fn reload(
 impl Catalog {
     fn refresh(&self, repo: &Repository, refresh: &Refresh) -> Result<Self> {
         match refresh {
-            Refresh::Activate(preloaded) => {
+            Refresh::Activate { preloaded, defer_stats } => {
                 let cached = if self.history_loaded { Some(self) } else { preloaded.as_deref() };
-                Self::load(repo, self.filter.clone(), cached)
+                let read_status =
+                    if *defer_stats { Repository::status_paths } else { Repository::status };
+                Self::load_with_status(repo, self.filter.clone(), cached, read_status)
             }
+            Refresh::LineStats => Ok(self.with_status(repo.status_stats((*self.status).clone()))),
+            Refresh::LocalPoll => Self::load(repo, self.filter.clone(), Some(self)),
             Refresh::Watch(RefreshScope::Repository) => {
                 let mut catalog = Self::load(repo, self.filter.clone(), None)?;
                 if catalog.head == self.head
@@ -246,7 +272,7 @@ impl Tab {
                 self.refresh_working(
                     &before.status,
                     |change| refresh.affects(change),
-                    matches!(refresh, Refresh::SshPoll),
+                    matches!(refresh, Refresh::LocalPoll | Refresh::SshPoll),
                 ) || changed
             }
             Page::Commit(index) if changed => {

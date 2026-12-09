@@ -1101,29 +1101,105 @@ fn restore_defers_missing_tabs_and_loads_the_neighbor_on_close() {
 }
 
 #[test]
+fn first_page_honors_global_gitignore() {
+    const TEST_REPO: &str = "GITUI_TEST_GLOBAL_IGNORE_REPO";
+    if let Some(path) = std::env::var_os(TEST_REPO) {
+        let repo = Repository::open(Path::new(&path)).unwrap();
+        let initial = Catalog::load_initial(&repo, Default::default()).unwrap();
+        assert!(initial.status_pending);
+        assert!(initial.status.changes.is_empty());
+
+        let config = tempdir().unwrap();
+        let (app, window) = open_workspace(config.path(), vec![repo.root().to_owned()]);
+        app.run_until_parked();
+        inspect(&window, |this, _| {
+            let catalog = &this.tree().unwrap().catalog;
+            assert!(!catalog.status_pending);
+            assert_eq!(catalog.status.changes.len(), 1);
+            assert_eq!(catalog.status.changes[0].file.path, Path::new("visible.txt"));
+        });
+        return;
+    }
+
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    let config = dir.path().join(".config");
+    fs::create_dir_all(config.join("git")).unwrap();
+    fs::write(config.join("git/ignore"), ".pi-subagents/\n").unwrap();
+    fs::create_dir(repo.join(".pi-subagents")).unwrap();
+    fs::write(repo.join(".pi-subagents/result.txt"), "ignored\n").unwrap();
+    fs::write(repo.join("visible.txt"), "visible\n").unwrap();
+
+    // Use a child process so the test never changes HOME for other tests.
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "workspace::tests::first_page_honors_global_gitignore"])
+        .env(TEST_REPO, repo)
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", config)
+        .env("GIT_CONFIG_GLOBAL", dir.path().join(".gitconfig"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}
+
+#[test]
+fn amend_waits_until_staged_files_are_visible() {
+    let dir = tempdir().unwrap();
+    let path = repository(&dir.path().join("repo"));
+    commit_file(&path, "one\n", "first");
+    fs::write(path.join("file.txt"), "two\n").unwrap();
+    git(&path, &["add", "file.txt"]);
+    let (app, mut window) = open_workspace(dir.path(), vec![path.clone()]);
+    app.run_until_parked();
+
+    update(&mut window, |this, window, cx| {
+        let tab = this.tab_mut().unwrap();
+        assert!(tab.tree.catalog.allows_commit(CommitMode::Amend, "updated"));
+        let initial = Catalog::load_initial(&tab.tree.repo, Default::default()).unwrap();
+        assert!(!initial.allows_commit(CommitMode::Amend, "updated"));
+        assert!(!initial.allows_commit(CommitMode::AmendNoVerify, "updated"));
+        tab.replace_tree(Worktree::from_catalog(tab.tree.repo.clone(), initial));
+        tab.message.update(cx, |input, cx| input.set_value("updated", window, cx));
+        this.commit(CommitMode::Amend, window, cx);
+        assert!(!this.busy);
+    });
+    app.run_until_parked();
+    assert_eq!(git(&path, &["show", "HEAD:file.txt"]), "one\n");
+}
+
+#[test]
 fn local_tab_loads_its_page_before_the_rest_of_history() {
     let dir = tempdir().unwrap();
     let path = repository(&dir.path().join("repo"));
     commit_file(&path, "one\n", "first");
     commit_file(&path, "two\n", "second");
+    git(&path, &["tag", "v1"]);
+    git(&path, &["remote", "add", "origin", "../remote"]);
     let repo = Repository::open(&path).unwrap();
 
     let initial = Catalog::load_initial(&repo, Default::default()).unwrap();
     let clean = Worktree::from_catalog(repo.clone(), initial);
     assert!(clean.page == Page::Commit(0));
     assert!(!clean.catalog.history_loaded);
+    assert!(clean.catalog.locations.is_empty());
+    assert!(clean.catalog.sync.remotes().is_empty());
+    assert!(clean.catalog.author.is_none());
     assert_eq!(clean.catalog.commits.len(), 1);
     assert_eq!(clean.catalog.commits[0].subject, "second");
     assert_eq!(clean.commit_files[0].path, Path::new("file.txt"));
     assert!(clean.commit_files[0].stats.is_none());
 
     fs::write(path.join("file.txt"), "working copy\n").unwrap();
+    fs::write(path.join("new.txt"), "untracked\n").unwrap();
     let initial = Catalog::load_initial(&repo, Default::default()).unwrap();
-    let dirty = Worktree::from_catalog(repo, initial);
-    assert!(dirty.page == Page::Working);
-    assert_eq!(dirty.catalog.status.changes.len(), 1);
-    assert!(!dirty.catalog.history_loaded);
-    assert!(dirty.catalog.commits.is_empty());
+    let provisional = Worktree::from_catalog(repo, initial);
+    assert!(provisional.page == Page::Commit(0));
+    assert!(provisional.catalog.status_pending);
+    assert!(provisional.catalog.status.changes.is_empty());
+    assert!(!provisional.catalog.history_loaded);
+    assert_eq!(provisional.catalog.commits[0].subject, "second");
 
     let (app, window) = open_workspace(dir.path(), vec![path]);
     app.run_until_parked();
@@ -1132,6 +1208,14 @@ fn local_tab_loads_its_page_before_the_rest_of_history() {
         assert!(tree.page == Page::Working);
         assert!(tree.catalog.history_loaded);
         assert_eq!(tree.catalog.commits.len(), 2);
+        assert!(!tree.catalog.status_pending);
+        assert!(!tree.catalog.locations.is_empty());
+        assert_eq!(tree.catalog.sync.remotes(), ["origin"]);
+        assert!(tree.catalog.author.is_some());
+        assert_eq!(tree.catalog.status.changes.len(), 2);
+        assert_eq!(tree.catalog.status.changes[0].area, Area::Working);
+        assert_eq!(tree.catalog.status.changes[0].file.stats.unwrap().additions, 1);
+        assert_eq!(tree.catalog.status.changes[1].file.path, Path::new("new.txt"));
     });
 }
 
@@ -1381,6 +1465,18 @@ fn dragging_repository_tabs_preserves_selection_and_saves_order() {
     update(&mut window, |this, window, cx| this.switch_tab(0, window, cx));
     inspect(&window, |this, cx| assert_eq!(this.tab().unwrap().message.read(cx).value(), "Draft"));
     assert_eq!(Session::load(&session).unwrap().active, Some(third));
+}
+
+#[test]
+fn consecutive_settings_requests_open_one_window() {
+    let dir = tempdir().unwrap();
+    let (app, mut window) = open_workspace(dir.path(), Vec::new());
+    update(&mut window, |this, _, cx| {
+        this.open_settings(cx);
+        this.open_preferences(true, cx);
+    });
+    app.run_until_parked();
+    assert_eq!(app.windows().len(), 2);
 }
 
 #[test]

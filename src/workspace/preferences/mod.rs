@@ -27,13 +27,14 @@ impl Workspace {
     }
 
     pub(super) fn open_preferences(&mut self, show_ai: bool, cx: &mut Context<Self>) {
-        let workspace = cx.weak_entity();
-        // Opening a window draws it immediately. Let Settings read Workspace after this action.
-        App::defer(cx, move |cx| {
-            let Some(entity) = workspace.upgrade() else {
-                return;
-            };
-            if let Some(handle) = entity.read(cx).preferences
+        // Serialize requests so a second shortcut reuses the window still being opened.
+        let previous = self.opening_preferences.take();
+        self.opening_preferences = Some(cx.spawn(async move |workspace, cx| {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let Ok(handle) = workspace.read_with(cx, |this, _| this.preferences) else { return };
+            if let Some(handle) = handle
                 && handle
                     .update(cx, |root, window, cx| {
                         if show_ai && let Ok(view) = root.view().clone().downcast::<Preferences>() {
@@ -45,7 +46,6 @@ impl Workspace {
             {
                 return;
             }
-            let settings = entity.read(cx).settings.clone();
             let tab = if show_ai {
                 PreferencesTab::Ai
             } else if cfg!(windows) {
@@ -53,15 +53,20 @@ impl Workspace {
             } else {
                 PreferencesTab::Apps
             };
-            let result = settings_window(workspace, settings, tab, cx);
-            entity.update(cx, |this, cx| match result {
+            let Ok(opening) = workspace.update(cx, |this, cx| {
+                settings_window(workspace.clone(), this.settings.clone(), tab, cx)
+            }) else {
+                return;
+            };
+            let result = opening.await;
+            let _ = workspace.update(cx, |this, cx| match result {
                 Ok(handle) => this.preferences = Some(handle),
                 Err(error) => {
                     this.error = Some(format!("Could not open Settings: {error:#}"));
                     cx.notify();
                 }
             });
-        });
+        }));
     }
 
     fn edit_apps(
@@ -95,7 +100,7 @@ fn settings_window(
     settings: Settings,
     tab: PreferencesTab,
     cx: &mut App,
-) -> Result<WindowHandle<Root>> {
+) -> gpui::Task<Result<WindowHandle<Root>>> {
     let bounds = Bounds::centered(None, size(px(560.), px(480.)), cx);
     cx.open_window(
         WindowOptions {
@@ -103,7 +108,7 @@ fn settings_window(
             window_min_size: Some(size(px(420.), px(320.))),
             ..TitleBar::window_options()
         },
-        |window, cx| {
+        move |window, cx| {
             window.set_window_title("Settings");
             let view = cx.new(|cx: &mut Context<Preferences>| {
                 let focus = cx.focus_handle();

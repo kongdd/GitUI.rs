@@ -164,7 +164,8 @@ impl CiBadges {
 
 impl Catalog {
     pub(super) fn ci_branch_changed(&self, next: &Self) -> bool {
-        self.head != next.head
+        self.status_pending != next.status_pending
+            || self.head != next.head
             || self.status.local_branch() != next.status.local_branch()
             || self.sync != next.sync
     }
@@ -222,7 +223,7 @@ impl Workspace {
         let context = catalog
             .status
             .local_branch()
-            .filter(|_| scope != CiScope::Off)
+            .filter(|_| !catalog.status_pending && scope != CiScope::Off)
             .map(|branch| (scope, branch.to_owned(), catalog.sync.clone()));
         if tab.ci.context != context {
             tab.ci = CiBadges { context, ..Default::default() };

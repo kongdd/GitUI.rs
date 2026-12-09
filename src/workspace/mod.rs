@@ -11,6 +11,8 @@ mod trash;
 mod view;
 mod watch;
 
+pub(crate) use projects::Startup;
+
 #[cfg(test)]
 #[path = "../../tests/workspace/flows.rs"]
 mod tests;
@@ -31,7 +33,6 @@ use gitui_rs::git::{
 use gitui_rs::history_graph::HistoryGraph;
 use gitui_rs::patch::{Patch, Previews};
 use gitui_rs::repository_app::RepositoryApp;
-use gitui_rs::session::Session;
 use gitui_rs::settings::Settings;
 use gitui_rs::ui::{ChangeSelection, FileDirection, RemovalConfirmation, step_detail_file};
 use gpui::{
@@ -75,6 +76,7 @@ pub struct Workspace {
     session_save: Option<Task<()>>,
     settings_dirty: bool,
     preferences: Option<WindowHandle<gpui_component::Root>>,
+    opening_preferences: Option<Task<()>>,
     app_icons: RefCell<HashMap<String, Option<Arc<Image>>>>,
 }
 
@@ -101,6 +103,7 @@ struct Tab {
 struct Catalog {
     status: Arc<Status>,
     pending_stats: PendingStats,
+    status_pending: bool,
     locations: Arc<[RefGroup]>,
     commits: Arc<[CommitSummary]>,
     commit_count: Option<usize>,
@@ -119,7 +122,16 @@ struct Catalog {
 
 impl Catalog {
     fn load(repo: &Repository, filter: HistoryFilter, previous: Option<&Self>) -> Result<Self> {
-        let mut catalog = Self::load_metadata(repo, filter)?;
+        Self::load_with_status(repo, filter, previous, Repository::status)
+    }
+
+    fn load_with_status(
+        repo: &Repository,
+        filter: HistoryFilter,
+        previous: Option<&Self>,
+        read_status: fn(&Repository) -> Result<Status>,
+    ) -> Result<Self> {
+        let mut catalog = Self::load_metadata(repo, filter, read_status)?;
         // A tab switch must rescan the worktree, but usually the history has not moved.
         if let Some(cached) = previous.filter(|cached| {
             cached.history_loaded
@@ -142,9 +154,23 @@ impl Catalog {
         }
     }
 
-    fn load_metadata(repo: &Repository, mut filter: HistoryFilter) -> Result<Self> {
-        let status = Arc::new(repo.status()?);
-        let locations = repo.locations()?;
+    fn load_metadata(
+        repo: &Repository,
+        mut filter: HistoryFilter,
+        read_status: fn(&Repository) -> Result<Status>,
+    ) -> Result<Self> {
+        let (status, locations, operation, author, sync) = std::thread::scope(|scope| {
+            let worker = repo.is_local().then(|| scope.spawn(|| read_status(repo)));
+            let locations = repo.locations()?;
+            let operation = repo.history_operation()?;
+            let author = repo.author_identity().ok();
+            let sync = repo.sync_targets()?;
+            let status = match worker {
+                Some(worker) => worker.join().expect("status worker panicked")?,
+                None => read_status(repo)?,
+            };
+            Ok::<_, anyhow::Error>((status, locations, operation, author, sync))
+        })?;
         if filter
             .through_tag
             .as_deref()
@@ -155,10 +181,23 @@ impl Catalog {
         let has_remote_branches =
             locations.iter().any(|group| group.title == "Remotes" && !group.refs.is_empty());
         Ok(Self {
+            status_pending: false,
+            locations: locations.into(),
+            operation,
+            has_remote_branches,
+            author,
+            sync: Arc::new(sync),
+            ..Self::new(status, filter)
+        })
+    }
+
+    fn new(status: Status, filter: HistoryFilter) -> Self {
+        Self {
             graph: Arc::new(HistoryGraph::new(&[], None)),
             pending_stats: status.pending_stats(),
-            status,
-            locations: locations.into(),
+            status_pending: true,
+            status: Arc::new(status),
+            locations: Arc::default(),
             commits: Arc::default(),
             commit_count: None,
             history_loaded: false,
@@ -166,21 +205,18 @@ impl Catalog {
             ancestors: Arc::default(),
             head: None,
             shallow_boundary: Arc::default(),
-            operation: repo.history_operation()?,
+            operation: None,
             filter,
-            has_remote_branches,
-            author: repo.author_identity().ok(),
-            sync: Arc::new(repo.sync_targets()?),
-        })
+            has_remote_branches: false,
+            author: None,
+            sync: Arc::default(),
+        }
     }
 
     fn load_initial(repo: &Repository, filter: HistoryFilter) -> Result<Self> {
-        let mut catalog = Self::load_metadata(repo, filter)?;
-        catalog.head = repo.head_id()?;
-        if !catalog.shows_working_changes()
-            && let Some(head) = catalog.head.as_deref()
-        {
-            let commit = repo.commit_summary(head)?;
+        let mut catalog = Self::new(repo.status_header()?, filter);
+        if let Some(commit) = repo.head_summary()? {
+            catalog.head = Some(commit.id().to_owned());
             catalog.set_commits(repo, vec![commit])?;
         }
         Ok(catalog)
@@ -203,6 +239,11 @@ impl Catalog {
         self.graph = Self::history_graph(&commits, head, &self.filter);
         self.commits = commits.into();
         Ok(())
+    }
+
+    fn allows_commit(&self, mode: CommitMode, message: &str) -> bool {
+        !self.status_pending
+            && mode.allows(self.status.commit_state(), self.head.is_some(), message)
     }
 
     fn shows_working_changes(&self) -> bool {
@@ -360,26 +401,11 @@ impl Worktree {
 }
 
 impl Workspace {
-    pub fn new(paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_paths(paths, Settings::path(), Session::path(), window, cx)
-    }
-
-    fn with_paths(
-        paths: Vec<PathBuf>,
-        settings_path: Option<PathBuf>,
-        session_path: Option<PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(startup: Startup, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let Startup { settings_path, session_path, settings, error, restored } = startup;
         window.set_window_title("GitUI");
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let (settings, error) = match settings_path.as_deref().map(Settings::load).transpose() {
-            Ok(settings) => (settings.unwrap_or_default(), None),
-            Err(error) => {
-                (Settings::default(), Some(format!("Could not load settings: {error:#}")))
-            }
-        };
         let owner = cx.entity();
         let mut workspace = Self {
             tabs: Vec::new(),
@@ -407,6 +433,7 @@ impl Workspace {
             session_save: None,
             settings_dirty: false,
             preferences: None,
+            opening_preferences: None,
             app_icons: RefCell::default(),
         };
         cx.on_app_quit(|this, _| {
@@ -418,8 +445,21 @@ impl Workspace {
             }
         })
         .detach();
-        workspace.restore(paths, window, cx);
+        workspace.restore(restored, window, cx);
         workspace
+    }
+
+    #[cfg(test)]
+    fn with_paths(
+        paths: Vec<PathBuf>,
+        settings_path: Option<PathBuf>,
+        session_path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (startup, work) = Startup::prepare(paths, settings_path, session_path);
+        cx.background_executor().spawn(async move { work() }).detach();
+        Self::new(startup, window, cx)
     }
 
     fn toggle_locations(&mut self, cx: &mut Context<Self>) {
@@ -563,7 +603,7 @@ impl Workspace {
         let Some(tab) = self.tab() else { return };
         let catalog = &tab.tree.catalog;
         let message = tab.message.read(cx).value();
-        if mode.allows(catalog.status.commit_state(), catalog.head.is_some(), &message) {
+        if catalog.allows_commit(mode, &message) {
             self.update(Update::Commit(mode, message), window, cx);
         }
     }

@@ -115,6 +115,14 @@ impl Repository {
         self.log_commits(["HEAD"])
     }
 
+    pub fn head_summary(&self) -> Result<Option<CommitSummary>> {
+        match self.commit_summary("HEAD") {
+            Ok(commit) => Ok(Some(commit)),
+            Err(_) if !self.has_head()? => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn commit_summary(&self, id: &str) -> Result<CommitSummary> {
         self.log_commits(["--no-walk", id])?
             .pop()

@@ -22,9 +22,15 @@ const REMOTE_BRANCH_INDENT: f32 = 30.;
 
 impl Workspace {
     pub(super) fn locations(&self, tree: &Worktree, window: &Window, cx: &Context<Self>) -> Div {
-        let content = scroll("refs").children(
-            tree.catalog.locations.iter().map(|group| self.location_group(tree, group, cx)),
-        );
+        let content = scroll("refs")
+            .when(
+                tree.catalog.status_pending
+                    && self.tab().is_some_and(|tab| tab.refresh_error.is_none()),
+                |panel| panel.child(super::notice("Loading branches and tags…")),
+            )
+            .children(
+                tree.catalog.locations.iter().map(|group| self.location_group(tree, group, cx)),
+            );
         self.sidebar(Sidebar::Locations, content, window, cx)
     }
 

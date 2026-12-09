@@ -83,14 +83,16 @@ pub struct Watch {
 }
 
 impl Watch {
-    pub fn open(repo: &Repository, interval: Duration) -> Result<Self> {
-        let paths = Paths::resolve(repo)?;
-        if paths.all().into_iter().all(is_local)
-            && let Ok(watch) = Self::start::<RecommendedWatcher>(&paths, config())
-        {
-            return Ok(watch);
+    pub fn native(repo: &Repository) -> Result<Option<Self>> {
+        if !is_local(repo.local_root()?) {
+            return Ok(None);
         }
-        Self::start::<PollWatcher>(&paths, config().with_poll_interval(interval))
+        let paths = Paths::resolve(repo)?;
+        if [&paths.git, &paths.common].into_iter().all(|path| is_local(path)) {
+            Self::start::<RecommendedWatcher>(&paths, config()).map(Some)
+        } else {
+            Ok(None)
+        }
     }
 
     pub fn poll(repo: &Repository, interval: Duration) -> Result<Self> {

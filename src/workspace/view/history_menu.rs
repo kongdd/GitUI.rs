@@ -207,7 +207,7 @@ impl HistoryMenu {
             return menu;
         }
         let this = self.clone();
-        let dirty = catalog.status.has_changes();
+        let dirty = catalog.status_pending || catalog.status.has_changes();
         menu.submenu("Edit", window, cx, move |menu, _, _| {
             let blocker = actions.iter().find_map(|plan| plan.worktree_blocker(dirty));
             let menu = match blocker {

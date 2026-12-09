@@ -237,17 +237,15 @@ impl Workspace {
     }
 
     fn commit_actions(&self, tree: &Worktree, cx: &Context<Self>) -> Div {
-        let state = tree.catalog.status.commit_state();
-        let label: SharedString = match state {
+        let label: SharedString = match tree.catalog.status.commit_state() {
+            _ if tree.catalog.status_pending => "Checking working tree…".into(),
             CommitState::Empty => "Nothing to commit".into(),
             CommitState::Conflicted => "Resolve conflicts".into(),
             CommitState::Ready(1) => "Commit 1 file".into(),
             CommitState::Ready(count) => format!("Commit {count} files").into(),
         };
         let message = self.tab().unwrap().message.read(cx).value();
-        let allows = |mode: CommitMode| {
-            !self.busy && mode.allows(state, tree.catalog.head.is_some(), &message)
-        };
+        let allows = |mode| !self.busy && tree.catalog.allows_commit(mode, &message);
         action_lane()
             .gap_0()
             .child(

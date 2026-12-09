@@ -24,6 +24,45 @@ use super::{Catalog, Summary, Tab, Workspace, Worktree};
 #[path = "../../tests/workspace/preload.rs"]
 mod tests;
 
+pub(crate) struct Startup {
+    pub(super) settings_path: Option<PathBuf>,
+    pub(super) session_path: Option<PathBuf>,
+    pub(super) settings: Settings,
+    pub(super) error: Option<String>,
+    pub(super) restored: async_channel::Receiver<RestoredProjects>,
+}
+
+impl Startup {
+    pub(crate) fn start(paths: Vec<PathBuf>) -> Self {
+        let (mut startup, work) = Self::prepare(paths, Settings::path(), Session::path());
+        if let Err(error) = std::thread::Builder::new().name("gitui-restore".into()).spawn(work) {
+            startup.error = Some(format!("Could not start session restore: {error}"));
+        }
+        startup
+    }
+
+    pub(super) fn prepare(
+        paths: Vec<PathBuf>,
+        settings_path: Option<PathBuf>,
+        session_path: Option<PathBuf>,
+    ) -> (Self, impl FnOnce() + Send + 'static) {
+        let (settings, error) = match settings_path.as_deref().map(Settings::load).transpose() {
+            Ok(settings) => (settings.unwrap_or_default(), None),
+            Err(error) => {
+                (Settings::default(), Some(format!("Could not load settings: {error:#}")))
+            }
+        };
+        let (send, restored) = async_channel::bounded(1);
+        let load_settings = settings.clone();
+        let load_session = session_path.clone();
+        let work = move || {
+            let result = restore_projects(load_session.as_deref(), paths, &load_settings);
+            let _ = send.try_send(result);
+        };
+        (Self { settings_path, session_path, settings, error, restored }, work)
+    }
+}
+
 type Preload<T> = Shared<Task<Result<T, Arc<anyhow::Error>>>>;
 pub(super) type HistoryPreload = Preload<Catalog>;
 
@@ -116,15 +155,25 @@ impl ProjectTab {
 }
 
 impl Workspace {
-    pub(super) fn restore(&mut self, paths: Vec<PathBuf>, window: &Window, cx: &mut Context<Self>) {
-        let session_path = self.session_path.clone();
-        let settings = self.settings.clone();
-        self.run(
+    pub(super) fn restore(
+        &mut self,
+        restored: async_channel::Receiver<RestoredProjects>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.begin_busy(cx);
+        Self::finish_busy(
             window,
             cx,
-            move || Ok(restore_projects(session_path.as_deref(), paths, &settings)),
-            |this, restored, window, cx| {
-                this.error = restored.warning;
+            async move { restored.recv().await },
+            |this, result, window, cx| {
+                let Ok(restored) = result else {
+                    this.error.get_or_insert_with(|| "Could not restore session.".into());
+                    return;
+                };
+                if let Some(warning) = restored.warning {
+                    this.error = Some(warning);
+                }
                 for path in restored.paths {
                     this.push_tab(Project::Pending { path, page: PendingPage::Empty });
                 }
@@ -134,7 +183,7 @@ impl Workspace {
                     active = index;
                 }
                 this.activate_tab(active, window, cx);
-                this.preload_tabs(cx);
+                this.preload_tabs(0, cx);
                 if restored.save {
                     this.save_session(cx);
                 }
@@ -142,9 +191,15 @@ impl Workspace {
         );
     }
 
-    fn preload_tabs(&self, cx: &mut Context<Self>) {
-        let pending: Vec<_> =
-            self.tabs.iter().filter(|tab| tab.loaded().is_none()).map(|tab| tab.id).collect();
+    fn preload_tabs(&self, start: usize, cx: &mut Context<Self>) {
+        let pending: Vec<_> = self.tabs[start..]
+            .iter()
+            .filter(|tab| tab.loaded().is_none())
+            .map(|tab| tab.id)
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             for &id in &pending {
                 Self::preload_page(&this, cx, id).await?;
@@ -194,19 +249,25 @@ impl Workspace {
                 return None;
             };
             let repo = tree.repo.clone();
-            let catalog = (*tree.catalog).clone();
-            let load = preload(cx.background_executor(), move || catalog.load_history(&repo));
+            let filter = tree.catalog.filter.clone();
+            let load = preload(cx.background_executor(), move || {
+                Catalog::load_with_status(&repo, filter, None, Repository::status_paths)
+            });
             tab.history_preload = Some(load.clone());
             Some(load)
         })?;
         let Some(load) = load else { return Ok(()) };
         let result = load.await;
-        this.update(cx, |this, _| {
+        this.update(cx, |this, cx| {
             let Some(tab) = this.project_tab_mut(id) else { return };
             if let Project::Pending { page: PendingPage::Ready(tree), .. } = &mut tab.project {
                 tab.history_preload = None;
                 if let Ok(catalog) = result {
+                    let changed = tree.catalog.status.has_changes() != catalog.status.has_changes();
                     **tree = Worktree::from_catalog(tree.repo.clone(), catalog);
+                    if changed {
+                        this.header.update(cx, |_, cx| cx.notify());
+                    }
                 }
             }
         })
@@ -216,6 +277,10 @@ impl Workspace {
         if self.busy || (self.active == index && self.tab().is_some()) {
             return;
         }
+        self.open_tab(index, window, cx);
+    }
+
+    fn open_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get_mut(index) else { return };
         if let Project::Pending { page, .. } = &mut tab.project {
             if matches!(page, PendingPage::Ready(_)) {
@@ -408,15 +473,30 @@ impl Workspace {
             return;
         }
         let paths = std::mem::take(&mut self.pending_paths);
+        let known =
+            self.tabs.iter().filter_map(ProjectTab::local_path).map(Path::to_owned).collect();
         let settings = self.settings.clone();
         self.run(
             window,
             cx,
-            move || Ok(load_projects(paths, &settings)),
-            |this, results, window, cx| {
-                if let Some(index) = this.insert_tabs(results, window, cx) {
-                    this.show_opened(index, window, cx);
+            move || Ok(load_projects(paths, known, &settings)),
+            |this, opened, window, cx| {
+                let start = this.tabs.len();
+                for tree in opened.added {
+                    let path = tree.repo.root().to_owned();
+                    let page = PendingPage::Ready(Box::new(tree));
+                    this.push_tab(Project::Pending { path, page });
                 }
+                if let Some(path) = opened.selected
+                    && let Some(index) =
+                        this.tabs.iter().position(|tab| tab.local_path() == Some(&path))
+                {
+                    this.open_tab(index, window, cx);
+                }
+                if let Some(warning) = opened.warning {
+                    this.error = Some(warning);
+                }
+                this.preload_tabs(start, cx);
             },
         );
     }
@@ -448,22 +528,6 @@ impl Workspace {
                 });
             }
         }));
-    }
-
-    fn insert_tabs(
-        &mut self,
-        results: Vec<Result<Worktree>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        let mut last = None;
-        for result in results {
-            match result {
-                Ok(tree) => last = Some(self.insert_tab(tree, window, cx)),
-                Err(error) => self.error = Some(format!("{error:#}")),
-            }
-        }
-        last
     }
 
     fn insert_tab(&mut self, tree: Worktree, window: &mut Window, cx: &mut Context<Self>) -> usize {
@@ -523,7 +587,7 @@ impl Drop for Workspace {
     }
 }
 
-struct RestoredProjects {
+pub(super) struct RestoredProjects {
     paths: Vec<PathBuf>,
     loaded: Option<(usize, Worktree)>,
     warning: Option<String>,
@@ -604,10 +668,32 @@ fn load_project(repo: Repository, settings: &Settings) -> Result<Worktree> {
     Worktree::load(repo, filter).with_context(|| format!("Could not load {}", root.display()))
 }
 
-fn load_local_project(path: &Path, settings: &Settings) -> Result<Worktree> {
-    load_project(open_local(path)?, settings)
+#[derive(Default)]
+struct OpenedProjects {
+    added: Vec<Worktree>,
+    selected: Option<PathBuf>,
+    warning: Option<String>,
 }
 
-fn load_projects(paths: Vec<PathBuf>, settings: &Settings) -> Vec<Result<Worktree>> {
-    paths.into_iter().map(|path| load_local_project(&path, settings)).collect()
+fn load_projects(
+    paths: Vec<PathBuf>,
+    mut known: HashSet<PathBuf>,
+    settings: &Settings,
+) -> OpenedProjects {
+    let mut opened = OpenedProjects::default();
+    for path in paths {
+        let result = open_local(&path).and_then(|repo| {
+            let root = repo.root().to_owned();
+            if !known.contains(&root) {
+                opened.added.push(load_project(repo, settings)?);
+                known.insert(root.clone());
+            }
+            Ok(root)
+        });
+        match result {
+            Ok(root) => opened.selected = Some(root),
+            Err(error) => opened.warning = Some(format!("{error:#}")),
+        }
+    }
+    opened
 }

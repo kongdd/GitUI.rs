@@ -37,6 +37,22 @@ fn find(repo: &Repository, path: &str, area: Area) -> Change {
 }
 
 #[test]
+fn head_summary_distinguishes_unborn_detached_and_missing_commits() {
+    let dir = init();
+    let root = dir.path();
+    let repo = Repository::open(root).unwrap();
+    assert!(repo.head_summary().unwrap().is_none());
+
+    git(root, &["commit", "--allow-empty", "-m", "first"]);
+    git(root, &["checkout", "--detach"]);
+    let id = repo.head_id().unwrap().unwrap();
+    assert_eq!(repo.head_summary().unwrap().unwrap().id(), id);
+
+    fs::remove_file(root.join(".git/objects").join(&id[..2]).join(&id[2..])).unwrap();
+    assert!(repo.head_summary().is_err());
+}
+
+#[test]
 fn change_contents_reads_both_git_versions_within_the_byte_limit() {
     use ChangeSide::{After, Before};
 

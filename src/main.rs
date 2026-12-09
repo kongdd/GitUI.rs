@@ -11,7 +11,7 @@ use gpui::{
     rgb, size,
 };
 use gpui_component::{Root, Theme, TitleBar};
-use workspace::{Workspace, WorkspaceWindow};
+use workspace::{Startup, Workspace, WorkspaceWindow};
 
 actions!(
     gitui,
@@ -26,8 +26,10 @@ fn main() {
     }
 
     let paths = std::env::args_os().skip(1).map(Into::into).collect();
+    let startup = Startup::start(paths);
     let (incoming, requests) = async_channel::unbounded();
     let app = gpui_platform::application().with_assets(gpui_kit_assets::Assets);
+    let reopen = incoming.clone();
     app.on_open_urls(move |urls| {
         let paths: Vec<_> = urls
             .into_iter()
@@ -37,7 +39,9 @@ fn main() {
             let _ = incoming.try_send(paths);
         }
     });
-    app.on_reopen(|cx| open_workspace(Vec::new(), cx));
+    app.on_reopen(move |_| {
+        let _ = reopen.try_send(Vec::new());
+    });
     app.run(move |cx| {
         init_ui(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -61,14 +65,17 @@ fn main() {
                 ],
             },
         ]);
-        open_workspace(paths, cx);
+        let first_window = create_workspace(startup, cx);
         cx.spawn(async move |cx| {
+            first_window.await.expect("Open GitUI window");
+            cx.update(|cx| cx.activate(true));
             while let Ok(paths) = requests.recv().await {
-                cx.update(|cx| open_workspace(paths, cx));
+                if let Some(opening) = cx.update(|cx| open_workspace(paths, cx)) {
+                    opening.await.expect("Reopen GitUI window");
+                }
             }
         })
         .detach();
-        cx.activate(true);
     });
 }
 
@@ -126,7 +133,9 @@ fn init_ui(cx: &mut App) {
     theme.primary_foreground = gpui::white();
 }
 
-fn open_workspace(paths: Vec<PathBuf>, cx: &mut App) {
+type OpeningWindow = gpui::Task<anyhow::Result<gpui::WindowHandle<Root>>>;
+
+fn open_workspace(paths: Vec<PathBuf>, cx: &mut App) -> Option<OpeningWindow> {
     if let Some(window) =
         cx.windows().into_iter().filter_map(|window| window.downcast::<Root>()).find(|window| {
             window
@@ -141,8 +150,12 @@ fn open_workspace(paths: Vec<PathBuf>, cx: &mut App) {
                 workspace.update(cx, |this, cx| this.open(paths, window, cx));
             }
         });
-        return;
+        return None;
     }
+    Some(create_workspace(Startup::start(paths), cx))
+}
+
+fn create_workspace(startup: Startup, cx: &mut App) -> OpeningWindow {
     let bounds = Bounds::centered(None, size(px(1280.), px(780.)), cx);
     cx.open_window(
         WindowOptions {
@@ -153,10 +166,9 @@ fn open_workspace(paths: Vec<PathBuf>, cx: &mut App) {
             ..TitleBar::window_options()
         },
         |window, cx| {
-            let view = cx.new(|cx| Workspace::new(paths, window, cx));
+            let view = cx.new(|cx| Workspace::new(startup, window, cx));
             let view = cx.new(|_| WorkspaceWindow(view));
             cx.new(|cx| Root::new(view, window, cx))
         },
     )
-    .expect("Open GitUI window");
 }

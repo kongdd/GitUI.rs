@@ -15,11 +15,11 @@ async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 craft-license = { path = "crates/craft-license", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-gpui = { package = "gpui-pre", version = "=0.3.15" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false, features = ["font-kit", "runtime_shaders"] }
-gpui-base = "0.12"
-gpui_component = { package = "gpui-component", version = "0.12" }
-gpui-kit-assets = "0.12"
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "runtime_shaders"] }
+gpui-base = "0.13"
+gpui_component = { package = "gpui-component", version = "0.13" }
+gpui-kit-assets = "0.13"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 libc = "0.2"
 notify = "9"
@@ -57,7 +57,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.16", features = ["test-support"] }
 
 [profile.dev]
 debug = 0
