@@ -1,5 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(all(feature = "trial", not(debug_assertions)))]
+mod startup_error;
 mod workspace;
 
 use std::{path::PathBuf, time::Duration};
@@ -17,6 +19,12 @@ actions!(
 );
 
 fn main() {
+    #[cfg(all(feature = "trial", not(debug_assertions)))]
+    if let Err(error) = check_trial() {
+        startup_error::show("GitUI Trial", &format!("{error:#}"));
+        std::process::exit(1);
+    }
+
     let paths = std::env::args_os().skip(1).map(Into::into).collect();
     let (incoming, requests) = async_channel::unbounded();
     let app = gpui_platform::application().with_assets(gpui_kit_assets::Assets);
@@ -62,6 +70,27 @@ fn main() {
         .detach();
         cx.activate(true);
     });
+}
+
+#[cfg(all(feature = "trial", not(debug_assertions)))]
+fn check_trial() -> anyhow::Result<()> {
+    use craft_license::{TrialRecord, check_startup};
+
+    #[cfg(target_os = "macos")]
+    let record = TrialRecord::Keychain("io.github.kongdd.gitui.license");
+    #[cfg(not(target_os = "macos"))]
+    use anyhow::Context;
+    #[cfg(windows)]
+    let path =
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is unavailable")?)
+            .join("GitUI")
+            .join("trial");
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let path =
+        std::env::home_dir().context("Home directory is unavailable")?.join(".config/gitui/trial");
+    #[cfg(not(target_os = "macos"))]
+    let record = TrialRecord::File(&path);
+    check_startup(record)
 }
 
 fn bind_shortcuts(cx: &mut App) {

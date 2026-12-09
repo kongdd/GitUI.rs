@@ -22,6 +22,12 @@ Diff 自动高亮源码。统一视图自动折行，Markdown 保留标记与完
 
 在 **Settings → AI** 填写 OpenAI 兼容的 `/v1/chat/completions` 完整 URL、模型名、可选 API Key 和提交提示词。提示词留空使用默认规则。暂存后，点击提交框内的 ✨，发送提示词及暂存 diff（最多 64 KiB），生成草稿，不自动提交。API Key 按服务地址保存在 macOS 钥匙串；无需安装 Pi 或 Node.js。
 
+### 发布版试用
+
+发布版离线试用 28 天，到期拒绝启动。macOS 安装脚本会立即启动应用并登记日期；手动复制 `.app` 或解压 Windows 版则在首次启动时登记。记录按系统用户保存（macOS 钥匙串、Windows `%LOCALAPPDATA%\GitUI\trial`），升级或重装应用不重置。离线记录不是防篡改授权。
+
+本地开发构建不受限，`cargo run --release` 也不启用试用；打包时通过 `--features trial` 启用。试用逻辑位于可独立复用的 [`craft-license`](crates/craft-license) crate。
+
 ### Windows x64
 
 安装 [Git for Windows](https://gitforwindows.org/) 并将 `git.exe` 加入 PATH。下载 CI 产物 `GitUI-Windows-x64`，解压后运行 `gitui-rs.exe`，也可用 `cargo run -- 'C:\path\to\repo'` 启动。用 **Ctrl** 代替 **⌘**。设置和会话保存在 `%LOCALAPPDATA%\GitUI`；移除未跟踪文件时送入回收站。
@@ -32,8 +38,10 @@ Windows 暂不提供「在其他应用中打开」或钥匙串集成；AI 密钥
 用 `security find-identity -v -p codesigning` 选择长期签名证书，再运行：
 
 ```sh
-SIGN_IDENTITY=<证书指纹> ./scripts/deploy-app.sh
+SIGN_IDENTITY=<证书指纹> ./scripts/deploy-app.sh --no-trial
 ```
+
+本地开发使用 `--no-trial`，不检查试用期，也不修改已有记录。CI 发布启用 `--features trial`；手动打包发布版使用 `./scripts/build-app.sh --trial`。
 
 安装后，在终端运行 `gitui` 默认打开当前目录所属的仓库。也可指定 `gitui /path/to/repository`，支持相对路径和多个仓库标签。命令安装在 `~/.local/bin`。
 

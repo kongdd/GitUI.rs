@@ -39,9 +39,9 @@ jobs:
       - name: Keep Git fixture line endings unchanged
         run: git config --global core.autocrlf false
       - name: Run tests
-        run: cargo test --all-targets --no-fail-fast
+        run: cargo test --workspace --all-targets --no-fail-fast
       - name: Build release
-        run: cargo build --locked --release
+        run: cargo build --locked --release --features trial
       - uses: actions/upload-artifact@v4
         with:
           name: GitUI-Windows-x64

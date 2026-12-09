@@ -6,6 +6,7 @@
 - 检查代码修改影响时，使用 `codebase-memory-mcp` 分析调用关系和影响范围
 - 右键菜单按当前位置和选中项显示。每个命令都应有明确用途；测试同时覆盖应显示和应隐藏的场景。
 - 测试放到tests文件夹
-- 功能改完并通过测试后，运行 `SIGN_IDENTITY=C55E3DD5B11F4C85BC2EB19BE408E19E69F2E90C ./scripts/deploy-app.sh` 签名安装并重启应用。
-- 优先使用上述 `Mac Helper Local Signing`。若该证书不在 `security find-identity -v -p codesigning` 的有效签名列表中，改用 `K380 Local Code Signing`：`SIGN_IDENTITY=A3DA5DE3DB15253DCDC39B7359B79E1498E8EC6F ./scripts/deploy-app.sh`。
+- 功能改完并通过测试后，运行 `SIGN_IDENTITY=C55E3DD5B11F4C85BC2EB19BE408E19E69F2E90C ./scripts/deploy-app.sh --no-trial`，签名安装不限期开发版并重启。
+- 优先使用上述 `Mac Helper Local Signing`。若该证书不在 `security find-identity -v -p codesigning` 的有效签名列表中，改用 `K380 Local Code Signing`：`SIGN_IDENTITY=A3DA5DE3DB15253DCDC39B7359B79E1498E8EC6F ./scripts/deploy-app.sh --no-trial`。
+- CI 发布构建启用 `--features trial`，不得使用不限期开发版作为发布产物。
 - 签名安装使用 `./scripts/build-app.sh`；后台签名遇到钥匙串交互错误时，在 macOS Terminal 执行并授权，不要改用临时签名覆盖正式版。

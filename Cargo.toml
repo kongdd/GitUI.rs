@@ -3,10 +3,17 @@ name = "gitui-rs"
 version = "0.1.0"
 edition = "2024"
 
+[workspace]
+members = ["crates/craft-license"]
+
+[features]
+trial = ["dep:craft-license", "objc2-app-kit/NSAlert", "objc2-app-kit/NSApplication", "windows-sys/Win32_UI_WindowsAndMessaging"]
+
 [dependencies]
 anyhow = "1"
 async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+craft-license = { path = "crates/craft-license", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 gpui = { package = "gpui-pre", version = "=0.3.15" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false, features = ["font-kit", "runtime_shaders"] }

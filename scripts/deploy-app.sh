@@ -31,7 +31,7 @@ JXA
     done
 }
 
-./scripts/build-app.sh
+./scripts/build-app.sh "$@"
 quit_installed_app
 ditto target/GitUI.app "$app"
 codesign --verify --strict "$app"
