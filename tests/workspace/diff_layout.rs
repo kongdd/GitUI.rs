@@ -2,10 +2,10 @@ use std::{cell::Cell, path::Path, rc::Rc};
 
 use gitui_rs::patch::{Patch, lines};
 use gpui::{
-    Context, IntoElement, KeyBinding, MouseButton, MouseMoveEvent, Pixels, Render, TestApp, Window,
-    canvas, div, point, prelude::*, px,
+    Context, IntoElement, KeyBinding, MouseButton, MouseMoveEvent, Pixels, Point, Render, TestApp,
+    TestAppWindow, Window, canvas, div, point, prelude::*, px,
 };
-use gpui_base::{TextSelection, TextSelectionLayer, input::Copy};
+use gpui_base::{TextSelectionLayer, Theme, input::Copy};
 
 struct MeasuredDiff {
     patch: Patch,
@@ -43,16 +43,48 @@ impl Render for MeasuredDiff {
 
 fn diff_app() -> TestApp {
     let mut app = TestApp::new();
-    app.update(gpui_component::init);
+    app.update(|cx| {
+        gpui_component::init(cx);
+        cx.bind_keys([KeyBinding::new("ctrl-c", Copy, Some("DiffTest"))]);
+    });
     app
+}
+
+fn drag_selection(
+    window: &mut TestAppWindow<MeasuredDiff>,
+    start: Point<Pixels>,
+    end: Point<Pixels>,
+) {
+    window.simulate_mouse_down(start, MouseButton::Left);
+    window.simulate_event(MouseMoveEvent {
+        position: end,
+        pressed_button: Some(MouseButton::Left),
+        modifiers: Default::default(),
+    });
+    window.simulate_mouse_up(end, MouseButton::Left);
+    window.draw();
 }
 
 #[test]
 fn gutter_width_follows_visible_line_numbers() {
-    let rows: Vec<_> = lines("@@ -9999,2 +99,2 @@\n context\n context\n").collect();
-    assert_eq!(super::gutter_width(&rows[..2], false), px(30.));
-    assert_eq!(super::gutter_width(&rows, false), px(37.));
-    assert_eq!(super::gutter_width(&rows, true), px(51.));
+    assert_eq!(super::gutter_width(9), px(15.));
+    assert_eq!(super::gutter_width(10), px(22.));
+    assert_eq!(super::gutter_width(99), px(22.));
+    assert_eq!(super::gutter_width(100), px(29.));
+}
+
+#[test]
+fn unified_diff_shows_gutters_for_existing_file_sides() {
+    let narrow = Some(px(15.));
+    let wide = Some(px(29.));
+    for (patch, expected) in [
+        ("@@ -100 +5 @@\n-\n+added\n", [wide, narrow]),
+        ("@@ -1,0 +1 @@\n+added\n", [narrow, narrow]),
+        ("new file mode 100644\n@@ -0,0 +1 @@\n+added\n", [None, narrow]),
+        ("deleted file mode 100644\n@@ -1 +0,0 @@\n-removed\n", [narrow, None]),
+    ] {
+        assert_eq!(super::unified_gutters(&lines(patch).collect::<Vec<_>>()), expected);
+    }
 }
 
 #[test]
@@ -127,36 +159,64 @@ fn hunk_rows_are_taller_only_when_they_have_controls() {
 }
 
 #[test]
-fn copies_selected_lines_without_gutter_numbers() {
+fn highlights_and_copies_blank_diff_rows_without_gutter_numbers() {
     for split in [false, true] {
         let mut app = diff_app();
-        app.update(|cx| cx.bind_keys([KeyBinding::new("ctrl-c", Copy, Some("DiffTest"))]));
         let mut window = app.open_window(|_, _| MeasuredDiff {
-            patch: Patch::new(Path::new("file.txt"), "@@ -1,2 +1,3 @@\n   ab\n cd\n+new\n".into()),
+            patch: Patch::new(
+                Path::new("file.txt"),
+                "@@ -10000,3 +1,4 @@\n   a\u{2063}\u{2060}b\n   \n+\n cd\n".into(),
+            ),
             split,
             editable: false,
             pending: None,
             height: Rc::default(),
         });
         window.draw();
-        let x = if split { 101. } else { 30. };
+        let x = if split { 86. } else { 58. };
         let y = super::NOTE_HEIGHT + super::LINE_HEIGHT / 2.;
         let start = point(px(x + 1.), px(y));
-        let end = point(px(x + 16.), px(y + super::LINE_HEIGHT));
-        window.simulate_mouse_down(start, MouseButton::Left);
-        window.simulate_event(MouseMoveEvent {
-            position: end,
-            pressed_button: Some(MouseButton::Left),
-            modifiers: Default::default(),
-        });
-        window.simulate_mouse_up(end, MouseButton::Left);
-        window.draw();
-        window.update(|_, window, cx| {
-            assert_eq!(TextSelection::selected_text(window, cx), "  ab\ncd", "split={split}");
-        });
+        let end = point(px(x + 16.), px(y + 3. * super::LINE_HEIGHT));
+        let blank = point(px(x + 2.), px(y + 2. * super::LINE_HEIGHT));
+        let highlighted = |_: &mut MeasuredDiff, window: &mut Window, cx: &mut Context<_>| {
+            let color = Theme::global(cx).tokens.colors.selection;
+            let blank = blank.scale(window.scale_factor());
+            window.painted_quads().iter().any(|quad| {
+                quad.background.as_solid() == Some(color)
+                    && quad.bounds.intersect(&quad.content_mask.bounds).contains(&blank)
+            })
+        };
+        assert!(!window.update(highlighted), "split={split}");
+        drag_selection(&mut window, start, end);
+        assert!(window.update(highlighted), "split={split}");
         window.simulate_keystroke("ctrl-c");
         let copied = app.read_from_clipboard().and_then(|item| item.text());
-        assert_eq!(copied.as_deref(), Some("  ab\ncd"), "split={split}");
+        assert_eq!(copied.as_deref(), Some("  a\u{2063}\u{2060}b\n  \n\ncd"), "split={split}");
+    }
+}
+
+#[test]
+fn copies_partial_whitespace_rows_at_either_end_of_a_cross_line_selection() {
+    let mut app = diff_app();
+    let mut window = app.open_window(|_, _| MeasuredDiff {
+        patch: Patch::new(
+            Path::new("file.txt"),
+            "@@ -1,3 +1,3 @@\n ab\n \u{a0}     \n cd\n".into(),
+        ),
+        split: false,
+        editable: false,
+        pending: None,
+        height: Rc::default(),
+    });
+    window.draw();
+    let y = super::NOTE_HEIGHT + super::LINE_HEIGHT / 2.;
+    let at = |x: f32, row: f32| point(px(30. + x), px(y + row * super::LINE_HEIGHT));
+    let selections = [(at(1., 0.), at(12., 1.), "ab\n\u{a0}"), (at(38., 1.), at(16., 2.), " \ncd")];
+    for (start, end, expected) in selections {
+        drag_selection(&mut window, start, end);
+        window.simulate_keystroke("ctrl-c");
+        let copied = app.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some(expected));
     }
 }
 

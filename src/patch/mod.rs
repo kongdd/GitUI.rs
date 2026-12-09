@@ -35,7 +35,8 @@ pub fn lines(patch: &str) -> impl Iterator<Item = Line<'_>> {
             counters = Some(starts);
         } else if let Some((old, new)) = &mut counters {
             match text.as_bytes().first() {
-                Some(b' ') => {
+                // Git can omit the context prefix with diff.suppressBlankEmpty.
+                Some(b' ') | None => {
                     line.kind = Kind::Context;
                     line.old = Some(advance(old));
                     line.new = Some(advance(new));
@@ -56,7 +57,7 @@ pub fn lines(patch: &str) -> impl Iterator<Item = Line<'_>> {
         {
             return None;
         }
-        if line.kind != Kind::Note {
+        if line.kind != Kind::Note && !text.is_empty() {
             line.text = &text[1..];
         }
         Some(line)

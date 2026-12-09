@@ -16,9 +16,14 @@ use super::{BORDER, PAPER, column, notice, row};
 const LINE_HEIGHT: f32 = 15.;
 const NOTE_HEIGHT: f32 = 14.;
 const HUNK_HEIGHT: f32 = 21.;
-const GUTTER_PADDING: f32 = 8.;
+const GUTTER_PADDING: f32 = 4.;
 const DIGIT_WIDTH: f32 = 7.; // Rounded up for 11 px Menlo.
 const GUTTER: u32 = 0xf1f3f4;
+// gpui-base drops whitespace-only selection items before joining rows.
+const BLANK_MARK: char = '\u{2063}';
+const SPACE_GUARD: char = '\u{2060}';
+const COPY_MARKS: [char; 2] = [BLANK_MARK, SPACE_GUARD];
+const BLANK_CELL: char = '\u{a0}';
 
 type Controls<'a> = &'a dyn Fn(usize, &str) -> Stateful<Div>;
 
@@ -34,12 +39,31 @@ impl<'a> HunkControls<'a> {
 }
 
 pub(super) fn copy_selection(_: &Copy, window: &mut Window, cx: &mut App) {
-    let text = TextSelection::selected_text(window, cx);
+    let mut text = TextSelection::selected_text(window, cx);
     if text.is_empty() {
         cx.propagate();
-    } else {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        return;
     }
+    if text.contains(COPY_MARKS) {
+        text = restore_blank_rows(&text);
+        if text.is_empty() {
+            text.push('\n');
+        }
+    }
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
+}
+
+fn restore_blank_rows(text: &str) -> String {
+    let mut restored = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if !COPY_MARKS.contains(&ch) || chars.next_if_eq(&ch).is_some() {
+            restored.push(ch);
+        } else if ch == BLANK_MARK {
+            chars.next_if_eq(&BLANK_CELL);
+        }
+    }
+    restored
 }
 
 #[derive(Clone, Copy)]
@@ -49,8 +73,26 @@ struct PatchView<'a> {
 }
 
 impl PatchView<'_> {
-    fn selectable(self, index: usize, text: String) -> SelectableText {
+    fn selectable(self, index: usize, mut text: String) -> SelectableText {
         let order = self.first_line + index as u64;
+        if text.is_empty() {
+            // Give the selection painter one cell without adding a copied space.
+            text.extend([BLANK_MARK, BLANK_CELL]);
+        } else if text.trim().is_empty() {
+            // A cross-line drag may include just one edge of this row.
+            text.insert(0, SPACE_GUARD);
+            text.push(SPACE_GUARD);
+        } else if text.contains(COPY_MARKS) {
+            // Escape real separators so copying does not delete source characters.
+            let mut escaped = String::with_capacity(text.len());
+            for ch in text.chars() {
+                escaped.push(ch);
+                if COPY_MARKS.contains(&ch) {
+                    escaped.push(ch);
+                }
+            }
+            text = escaped;
+        }
         SelectableText::new(("diff-line", order), text).document_order(order)
     }
 }
@@ -75,26 +117,10 @@ pub(super) fn view(
     };
     let controls = HunkControls { render, cutoff };
     let hidden = pending.and_then(|header| hidden_hunk(&visible, header)).unwrap_or_default();
-    let gutter_width = gutter_width(&visible, split);
     let body = if split {
-        split_view(source, &visible, gutter_width, controls, &hidden)
+        split_view(source, &visible, controls, &hidden)
     } else {
-        let rows = visible.iter().enumerate().filter(|(index, _)| !hidden.contains(index));
-        column().min_w_0().whitespace_normal().children(rows.map(|(index, line)| {
-            if let Some(render) = controls.at(index, line) {
-                return note(gutter_width, HUNK_HEIGHT)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_ellipsis()
-                            .cursor_text()
-                            .child(source.selectable(index, line.text.to_owned())),
-                    )
-                    .child(render(index, line.text));
-            }
-            code_row(line, source, index, line.kind == Kind::Removed, line.new, true, gutter_width)
-        }))
+        unified_view(source, &visible, controls, &hidden)
     };
     column()
         .id(("patch", file_row))
@@ -117,23 +143,59 @@ fn hidden_hunk(lines: &[Line<'_>], header: &str) -> Option<Range<usize>> {
     Some(start..end)
 }
 
-fn gutter_width(lines: &[Line<'_>], split: bool) -> Pixels {
-    let max = lines
-        .iter()
-        .filter_map(|line| if split { line.old.max(line.new) } else { line.new })
-        .max()
-        .unwrap_or(0);
-    let digits = (max.checked_ilog10().unwrap_or(0) + 1).max(2);
+fn gutter_width(max: usize) -> Pixels {
+    let digits = max.checked_ilog10().unwrap_or(0) + 1;
     px(2. * GUTTER_PADDING + digits as f32 * DIGIT_WIDTH)
+}
+
+fn line_number_maxima(lines: &[Line<'_>]) -> [Option<usize>; 2] {
+    lines.iter().fold([None, None], |[old, new], line| [old.max(line.old), new.max(line.new)])
+}
+
+fn unified_gutters(lines: &[Line<'_>]) -> [Option<Pixels>; 2] {
+    let [old, new] = line_number_maxima(lines);
+    let preamble = lines.iter().take_while(|line| !is_hunk_header(line));
+    let has_mode = |prefix| preamble.clone().any(|line| line.text.starts_with(prefix));
+    [
+        (!has_mode("new file mode ") && (old.is_some() || new.is_some()))
+            .then(|| gutter_width(old.unwrap_or(0))),
+        (!has_mode("deleted file mode ")).then(|| gutter_width(new.unwrap_or(0))),
+    ]
+}
+
+fn unified_view(
+    source: PatchView<'_>,
+    lines: &[Line<'_>],
+    controls: HunkControls<'_>,
+    hidden: &Range<usize>,
+) -> Div {
+    let gutters = unified_gutters(lines);
+    let width = gutters.into_iter().flatten().sum();
+    let rows = lines.iter().enumerate().filter(|(index, _)| !hidden.contains(index));
+    column().min_w_0().whitespace_normal().children(rows.map(|(index, line)| {
+        if let Some(render) = controls.at(index, line) {
+            return note(width, HUNK_HEIGHT)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .cursor_text()
+                        .child(source.selectable(index, line.text.to_owned())),
+                )
+                .child(render(index, line.text));
+        }
+        code_row(line, source, index, line.kind == Kind::Removed, gutters, true)
+    }))
 }
 
 fn split_view(
     source: PatchView<'_>,
     lines: &[Line<'_>],
-    gutter_width: Pixels,
     controls: HunkControls<'_>,
     hidden: &Range<usize>,
 ) -> Div {
+    let [old_max, new_max] = line_number_maxima(lines);
     let mut actions = Vec::new();
     let mut top = 0.;
     let rows: Vec<_> = patch::split_rows(lines)
@@ -162,15 +224,18 @@ fn split_view(
             (row, height)
         })
         .collect();
+    let panes = [("patch-old", true, old_max), ("patch-new", false, new_max)];
     row()
         .relative()
         .items_start()
         .gap_x(px(1.))
         .bg(rgb(BORDER))
         .whitespace_nowrap()
-        .children([("patch-old", true), ("patch-new", false)].map(|(id, old)| {
+        .children(panes.map(|(id, old, max)| {
+            let gutter_width = gutter_width(max.unwrap_or(0));
             let first_line = source.first_line + if old { 0 } else { VISIBLE_LINES as u64 };
             let source = PatchView { first_line, ..source };
+            let gutters = [old.then_some(gutter_width), (!old).then_some(gutter_width)];
             let cells = rows.iter().map(|(row, height)| match *row {
                 SplitRow::Note(index) => note(gutter_width, *height).when(old, |note| {
                     note.cursor_text().child(source.selectable(index, lines[index].text.to_owned()))
@@ -179,9 +244,7 @@ fn split_view(
                     let Some(index) = (if old { left } else { right }) else {
                         return div().h(px(LINE_HEIGHT)).bg(rgb(GUTTER));
                     };
-                    let line = &lines[index];
-                    let number = if old { line.old } else { line.new };
-                    code_row(line, source, index, old, number, false, gutter_width)
+                    code_row(&lines[index], source, index, old, gutters, false)
                 }
             });
             column()
@@ -203,9 +266,8 @@ fn code_row(
     source: PatchView<'_>,
     index: usize,
     old: bool,
-    number: Option<usize>,
+    gutters: [Option<Pixels>; 2],
     wrap: bool,
-    gutter_width: Pixels,
 ) -> Div {
     let changed = source.patch.changed(index);
     let (background, highlight) = match line.kind {
@@ -214,18 +276,19 @@ fn code_row(
         Kind::Removed => (0xfce1e0, 0xf4c1bf),
         Kind::Context => (PAPER, PAPER),
         Kind::Note => {
-            return note(gutter_width, NOTE_HEIGHT)
+            return note(gutters.into_iter().flatten().sum(), NOTE_HEIGHT)
                 .cursor_text()
                 .child(source.selectable(index, line.text.to_owned()));
         }
     };
     let tokens = source.patch.tokens(index, old);
+    let numbers = [line.old, line.new].into_iter().zip(gutters);
     row()
         .items_start()
         .min_h(px(LINE_HEIGHT))
         .flex_shrink_0()
         .bg(rgb(background))
-        .child(gutter(number, gutter_width))
+        .children(numbers.filter_map(|(number, width)| width.map(|width| gutter(number, width))))
         .child(
             // Keep the selection hitbox in this pane past the last character.
             column().flex_grow(1.).when(wrap, |text| text.flex_1().min_w_0()).cursor_text().child(
@@ -277,21 +340,30 @@ fn code(
     });
     let styled = source.selectable(index, text.replace('\t', "    "));
     if spans.is_empty() {
-        return styled.highlights(expand_tabs(text, colors));
+        return styled.highlights(display_highlights(text, colors));
     }
     let changed =
         HighlightStyle { background_color: Some(rgb(highlight).into()), ..Default::default() };
     let spans = spans.iter().cloned().map(|span| (span, changed));
-    styled.highlights(expand_tabs(text, combine_highlights(colors, spans)))
+    styled.highlights(display_highlights(text, combine_highlights(colors, spans)))
 }
 
-fn expand_tabs<'a>(
+fn display_highlights<'a>(
     text: &'a str,
     highlights: impl Iterator<Item = (Range<usize>, HighlightStyle)> + 'a,
 ) -> impl Iterator<Item = (Range<usize>, HighlightStyle)> + 'a {
-    let (mut last, mut extra) = (0, 0);
+    let mut last = 0;
+    let mut extra =
+        if !text.is_empty() && text.trim().is_empty() { SPACE_GUARD.len_utf8() } else { 0 };
     let mut offset = move |end| {
-        extra += 3 * text[last..end].bytes().filter(|byte| *byte == b'\t').count();
+        extra += text[last..end]
+            .chars()
+            .map(|ch| match ch {
+                '\t' => 3,
+                BLANK_MARK | SPACE_GUARD => ch.len_utf8(),
+                _ => 0,
+            })
+            .sum::<usize>();
         last = end;
         end + extra
     };

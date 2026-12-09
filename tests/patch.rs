@@ -37,6 +37,21 @@ fn numbers_unified_diff_lines_on_each_side() {
 }
 
 #[test]
+fn numbers_blank_context_and_removed_lines_on_the_correct_sides() {
+    for blank in ["\n", " \n"] {
+        let patch = format!("@@ -1,5 +1,3 @@\n title\n{blank}-removed\n-\n body\n");
+        let rows: Vec<_> = lines(&patch).collect();
+        let context = &rows[2];
+        assert!(context.kind == Kind::Context);
+        assert_eq!((context.old, context.new, context.text), (Some(2), Some(2), ""));
+        let removed = &rows[4];
+        assert!(removed.kind == Kind::Removed);
+        assert_eq!((removed.old, removed.new, removed.text), (Some(4), None, ""));
+        assert_eq!((rows[5].old, rows[5].new), (Some(5), Some(3)));
+    }
+}
+
+#[test]
 fn image_patch_hides_only_the_binary_notice_and_keeps_the_snapshot() {
     let binary = "Binary files a/icon.png and b/icon.png differ";
     let raw = format!("old mode 100644\nnew mode 100755\n{binary}\n@@ -0,0 +1 @@\n+{binary}\n");
