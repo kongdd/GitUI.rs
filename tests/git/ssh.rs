@@ -165,7 +165,7 @@ fn opens_existing_github_remotes_but_does_not_offer_to_publish_ssh_worktrees() {
 
 #[test]
 #[cfg(unix)]
-fn reads_actions_for_the_ssh_worktrees_tracked_branch_using_local_gh() {
+fn reads_commit_checks_for_the_ssh_worktree_using_local_gh() {
     use crate::{
         git::github::actions::{CiQuery, CiStatus, CiSummary},
         settings::CiScope,
@@ -210,9 +210,10 @@ fn reads_actions_for_the_ssh_worktrees_tracked_branch_using_local_gh() {
         &gh,
         r#"#!/bin/sh
 set -eu
-[ "$6" = repos/fork/app/actions/runs ]
-[ "${10}" = branch=release ]
-printf '%s' '[{"workflow_runs":[{"workflow_id":1,"event":"push","run_number":1,"run_attempt":1,"status":"completed","conclusion":"success"}]}]'
+[ "$2" = graphql ]
+[ "${8}" = owner=fork ]
+[ "${10}" = name=app ]
+printf '%s' '[{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{"nodes":[{"__typename":"StatusContext","state":"SUCCESS"}]}}}}}}]'
 "#,
     )
     .unwrap();

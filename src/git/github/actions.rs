@@ -1,9 +1,10 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::path::PathBuf;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 mod cache;
+mod checks;
 pub use cache::CiCache;
 
 use super::{GitHubTarget, gh_output, gh_path};
@@ -80,25 +81,7 @@ impl CiQuery {
     }
 
     pub fn summary(&self, id: &str) -> Result<Option<CiSummary>> {
-        let slug = self.target.url.trim_start_matches("https://github.com/");
-        let json = gh_output(
-            &self.gh,
-            [
-                "api",
-                "--method",
-                "GET",
-                "--paginate",
-                "--slurp",
-                &format!("repos/{slug}/actions/runs"),
-                "-f",
-                &format!("head_sha={id}"),
-                "-f",
-                &format!("branch={}", self.target.branch),
-                "-f",
-                "per_page=100",
-            ],
-        )?;
-        summarize(&json)
+        checks::summary(&self.gh, &self.target.url, id)
     }
 
     pub fn checks_url(&self, id: &str) -> String {
@@ -156,55 +139,6 @@ fn branch_commits(repo: &Repository, scope: CiScope, now: i64) -> Result<Vec<CiC
                 .then(|| CiCommit { id: id.to_owned(), expires_at })
         })
         .collect())
-}
-
-#[derive(Deserialize)]
-struct RunPage {
-    workflow_runs: Vec<Run>,
-}
-
-#[derive(Deserialize)]
-struct Run {
-    workflow_id: u64,
-    event: String,
-    run_number: u64,
-    run_attempt: u64,
-    status: String,
-    conclusion: Option<String>,
-}
-
-impl Run {
-    fn result(&self) -> CiStatus {
-        if self.status != "completed" {
-            return CiStatus::Pending;
-        }
-        match self.conclusion.as_deref() {
-            Some("success") => CiStatus::Passed,
-            Some("failure" | "timed_out" | "startup_failure" | "action_required") => {
-                CiStatus::Failed
-            }
-            _ => CiStatus::Skipped,
-        }
-    }
-}
-
-fn summarize(json: &str) -> Result<Option<CiSummary>> {
-    let pages: Vec<RunPage> = serde_json::from_str(json)?;
-    let mut latest = HashMap::new();
-    for run in pages.iter().flat_map(|page| &page.workflow_runs) {
-        let current = latest.entry((run.workflow_id, run.event.as_str())).or_insert(run);
-        if (run.run_number, run.run_attempt) > (current.run_number, current.run_attempt) {
-            *current = run;
-        }
-    }
-    let mut summary =
-        CiSummary { status: CiStatus::Skipped, pending: false, passed: 0, total: latest.len() };
-    for status in latest.into_values().map(Run::result) {
-        summary.status = summary.status.max(status);
-        summary.pending |= status == CiStatus::Pending;
-        summary.passed += usize::from(status == CiStatus::Passed);
-    }
-    Ok((summary.total > 0).then_some(summary))
 }
 
 #[cfg(test)]
