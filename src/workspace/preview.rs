@@ -36,18 +36,15 @@ impl FilePreview {
     pub(super) fn working(repo: &Repository, change: &Change) -> Result<Self> {
         let [before, after] =
             [ChangeSide::Before, ChangeSide::After].map(|side| change_image(repo, change, side));
-        let path = &change.file.path;
-        let bytes = repo.diff_bytes(change)?;
         if before.is_none() && after.is_none() {
-            return Ok(Self::Text(Patch::from_bytes(path, bytes)));
+            return Ok(Self::Text(repo.change_patch(change, false)?));
         }
         let complete = match (change.area, change.file.code) {
             (Area::Untracked, _) | (_, 'A') => after.is_some(),
             (_, 'D') => before.is_some(),
             _ => before.is_some() && after.is_some(),
         };
-        let patch =
-            if complete { Patch::for_image(path, bytes) } else { Patch::from_bytes(path, bytes) };
+        let patch = repo.change_patch(change, complete)?;
         let visible = patch.lines().next().is_some();
         Ok(Self::Image {
             before,

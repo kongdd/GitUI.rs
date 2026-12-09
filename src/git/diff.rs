@@ -9,9 +9,15 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 
+use crate::patch::Patch;
+
 use super::{
     Area, Change, CommitSummary, Repository, file_pathspec, finish, git_command, git_path, text,
 };
+
+#[cfg(test)]
+#[path = "../../tests/git/diff.rs"]
+mod tests;
 
 const COMMIT_SHOW: [&str; 5] =
     ["show", "--diff-merges=first-parent", "--format=", "--no-notes", "--no-show-signature"];
@@ -129,6 +135,19 @@ impl Repository {
     }
 
     pub fn commit_diff(&self, commit: &CommitSummary, path: &Path) -> Result<String> {
+        Ok(text(&self.commit_file_diff(commit, path, &DIFF_OPTIONS)?))
+    }
+
+    pub fn commit_patch(&self, commit: &CommitSummary, path: &Path) -> Result<Patch> {
+        preview_patch(path, false, |options| self.commit_file_diff(commit, path, options))
+    }
+
+    fn commit_file_diff(
+        &self,
+        commit: &CommitSummary,
+        path: &Path,
+        options: &[&str],
+    ) -> Result<Vec<u8>> {
         let old_path = commit
             .files
             .iter()
@@ -139,11 +158,11 @@ impl Repository {
         let args = ["--no-literal-pathspecs"]
             .into_iter()
             .chain(COMMIT_SHOW)
-            .chain(DIFF_OPTIONS)
+            .chain(options.iter().copied())
             .chain([commit.id(), "--"])
             .map(OsString::from)
             .chain(paths);
-        Ok(text(&self.run(args)?))
+        self.run(args)
     }
 
     pub(crate) fn staged_diff(&self, limit: u64) -> Result<Vec<u8>> {
@@ -174,6 +193,12 @@ impl Repository {
 
     pub fn diff_bytes(&self, change: &Change) -> Result<Vec<u8>> {
         self.file_diff(change.area, change.file.paths(), &DIFF_OPTIONS)
+    }
+
+    pub fn change_patch(&self, change: &Change, image: bool) -> Result<Patch> {
+        preview_patch(&change.file.path, image, |options| {
+            self.file_diff(change.area, change.file.paths(), options)
+        })
     }
 
     pub fn can_edit_hunks(&self, change: &Change, diff: &str) -> bool {
@@ -244,6 +269,24 @@ impl Repository {
         let args = file_diff_args(area, options)?.chain(paths);
         finish(self.output(args)?, untracked)
     }
+}
+
+fn preview_patch(
+    path: &Path,
+    image: bool,
+    diff: impl Fn(&[&str]) -> Result<Vec<u8>>,
+) -> Result<Patch> {
+    let bytes = diff(&DIFF_OPTIONS)?;
+    if image {
+        return Ok(Patch::for_image(path, bytes));
+    }
+    let patch = Patch::from_bytes(path, bytes);
+    if !patch.has_binary_notice() {
+        return Ok(patch);
+    }
+    // Read the sizes and patch together: the working file may have changed since the first diff.
+    let options = [&DIFF_OPTIONS[..], &["--patch-with-stat"]].concat();
+    Ok(Patch::from_diffstat(path, diff(&options)?))
 }
 
 fn hunk_preamble<'a>(change: &Change, diff: &'a str) -> Option<&'a str> {

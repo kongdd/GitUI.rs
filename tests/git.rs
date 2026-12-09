@@ -105,6 +105,65 @@ fn hunk_headers(patch: &str) -> impl Iterator<Item = &str> {
 }
 
 #[test]
+fn binary_previews_show_size_and_delta_for_the_selected_versions() {
+    let dir = init();
+    let root = dir.path();
+    let name = "data.jld2";
+    let path = root.join(name);
+    let repo = Repository::open(root).unwrap();
+    let preview = |area| repo.change_patch(&find(&repo, name, area), false).unwrap();
+    let summary = |patch: Patch| patch.lines().last().unwrap().text.to_owned();
+
+    fs::write(&path, vec![0; 480_000]).unwrap();
+    assert_eq!(
+        summary(preview(Area::Untracked)),
+        "<binary file changed: 468.75 KiB (+468.75 KiB)>"
+    );
+    git(root, &["add", name]);
+    git(root, &["commit", "-m", "base"]);
+    fs::write(&path, vec![0; 2_380_000]).unwrap();
+    git(root, &["add", name]);
+    fs::write(&path, [0; 32]).unwrap();
+
+    let expected = "<binary file changed: 2.27 MiB (+1.81 MiB)>";
+    assert_eq!(summary(preview(Area::Staged)), expected);
+    assert_eq!(summary(preview(Area::Working)), "<binary file changed: 32 B (-2.27 MiB)>");
+    assert!(
+        repo.change_patch(&find(&repo, name, Area::Working), true)
+            .unwrap()
+            .lines()
+            .next()
+            .is_none()
+    );
+    git(root, &["commit", "-m", "larger blob"]);
+    let commit = repo.head_summary().unwrap().unwrap();
+    assert_eq!(summary(repo.commit_patch(&commit, Path::new(name)).unwrap()), expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn binary_type_changes_use_only_the_binary_side_of_the_diff() {
+    let dir = init();
+    let root = dir.path();
+    let path = root.join("blob");
+    fs::write(&path, [0; 3]).unwrap();
+    git(root, &["add", "blob"]);
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink("hello", &path).unwrap();
+
+    let repo = Repository::open(root).unwrap();
+    let summary = || {
+        let patch = repo.change_patch(&find(&repo, "blob", Area::Working), false).unwrap();
+        patch.lines().find(|line| patch.is_binary_summary(line)).unwrap().text.to_owned()
+    };
+    assert_eq!(summary(), "<binary file changed: 0 B (-3 B)>");
+    git(root, &["add", "blob"]);
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, [0; 3]).unwrap();
+    assert_eq!(summary(), "<binary file changed: 3 B (+3 B)>");
+}
+
+#[test]
 fn lossy_diff_preview_cannot_be_used_for_hunk_edits() {
     let dir = init();
     let root = dir.path();

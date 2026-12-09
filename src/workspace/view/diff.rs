@@ -124,6 +124,9 @@ pub(super) fn view(
     };
     column()
         .id(("patch", file_row))
+        .when(visible.last().is_some_and(|line| patch.is_binary_summary(line)), |view| {
+            view.pb(px(5.))
+        })
         .min_w_0()
         .font_family("Menlo")
         .text_size(px(11.))

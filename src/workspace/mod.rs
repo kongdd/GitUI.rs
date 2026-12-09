@@ -32,7 +32,7 @@ use gitui_rs::git::{
     RemovalAction, Repository, Status, SyncAction, SyncTargets,
 };
 use gitui_rs::history_graph::HistoryGraph;
-use gitui_rs::patch::{Patch, Previews};
+use gitui_rs::patch::Previews;
 use gitui_rs::repository_app::RepositoryApp;
 use gitui_rs::settings::Settings;
 use gitui_rs::ui::{ChangeSelection, FileDirection, RemovalConfirmation, step_detail_file};
@@ -398,8 +398,7 @@ impl Worktree {
         move || match page {
             Page::Working => FilePreview::working(&repo, &catalog.status.changes[index]),
             Page::Commit(commit) => {
-                let text = repo.commit_diff(&catalog.commits[commit], &path)?;
-                Ok(FilePreview::Text(Patch::new(&path, text)))
+                repo.commit_patch(&catalog.commits[commit], &path).map(FilePreview::Text)
             }
         }
     }
