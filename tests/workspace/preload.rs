@@ -56,6 +56,7 @@ fn activation_reuses_preloaded_history_only_for_matching_refs() {
         commit_file(&target, "one\n", "first");
         let repo = Repository::open(&target).unwrap();
         let first_page = Catalog::load_initial(&repo, Default::default()).unwrap();
+        assert_eq!(first_page.commit_count, None);
         let history = first_page.clone().load_history(&repo).unwrap();
         let commits = history.commits.clone();
         let (app, mut window) = open_workspace(dir.path(), vec![target.clone(), active]);
@@ -82,7 +83,9 @@ fn activation_reuses_preloaded_history_only_for_matching_refs() {
         inspect(&window, |this, _| {
             let catalog = &this.tree().unwrap().catalog;
             assert!(catalog.history_loaded);
-            assert_eq!(catalog.commits.len(), if changed { 2 } else { 1 });
+            let count = if changed { 2 } else { 1 };
+            assert_eq!(catalog.commits.len(), count);
+            assert_eq!(catalog.commit_count, Some(count));
             assert_eq!(Arc::ptr_eq(&commits, &catalog.commits), !changed);
         });
     }

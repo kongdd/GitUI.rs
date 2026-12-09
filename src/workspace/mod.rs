@@ -101,6 +101,7 @@ struct Catalog {
     pending_stats: PendingStats,
     locations: Arc<[RefGroup]>,
     commits: Arc<[CommitSummary]>,
+    commit_count: Option<usize>,
     history_loaded: bool,
     history_cache: Option<Arc<[CommitSummary]>>,
     graph: Arc<HistoryGraph>,
@@ -128,6 +129,7 @@ impl Catalog {
             catalog.head = cached.head.clone();
             catalog.shallow_boundary = cached.shallow_boundary.clone();
             catalog.commits = cached.commits.clone();
+            catalog.commit_count = cached.commit_count;
             catalog.graph = cached.graph.clone();
             catalog.ancestors = cached.ancestors.clone();
             catalog.history_cache = cached.history_cache.clone();
@@ -149,6 +151,7 @@ impl Catalog {
             status,
             locations: locations.into(),
             commits: Arc::default(),
+            commit_count: None,
             history_loaded: false,
             history_cache: None,
             ancestors: Arc::default(),
@@ -179,6 +182,7 @@ impl Catalog {
         let (commits, head) = repo.filtered_history(&self.filter)?;
         self.head = head;
         self.set_commits(repo, commits)?;
+        self.commit_count = Some(repo.commit_count()?);
         self.history_loaded = true;
         Ok(self)
     }

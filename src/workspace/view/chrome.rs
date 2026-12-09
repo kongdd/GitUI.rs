@@ -13,7 +13,8 @@ use gpui_component::{
 };
 
 use super::{
-    MUTED, PANE_HEADER_HEIGHT, PAPER, Workspace, Worktree, band, column, push_menu::PushMenu, row,
+    CHIP_FONT_SIZE, MUTED, PANE_HEADER_HEIGHT, PAPER, Workspace, Worktree, band, column,
+    push_menu::PushMenu, row,
 };
 use crate::workspace::{ProjectTab, Update};
 
@@ -97,18 +98,37 @@ impl Workspace {
         TitleBar::new().bg(rgb(TOOLBAR)).border_color(rgb(CHROME_RULE)).child(
             row()
                 .h_full()
+                .flex_1()
                 .min_w_0()
                 .gap_2()
                 .when(self.tree().is_some(), |bar| bar.child(icon(FOLDER, 15., 0x66737d)))
                 .child(
                     div()
+                        .flex_1()
                         .min_w_0()
                         .text_ellipsis()
                         .text_size(px(12.))
                         .text_color(rgb(0x46525c))
                         .font_weight(FontWeight::MEDIUM)
                         .child(title),
-                ),
+                )
+                .when_some(self.tree(), |bar, tree| {
+                    let count = tree
+                        .catalog
+                        .commit_count
+                        .map_or_else(|| "…".into(), |count| count.to_string());
+                    bar.child(
+                        row()
+                            .flex_shrink_0()
+                            .ml_2()
+                            .pr_2()
+                            .gap_1()
+                            .text_size(CHIP_FONT_SIZE)
+                            .text_color(rgb(MUTED))
+                            .child("Commits:")
+                            .child(div().font_weight(FontWeight::BOLD).child(count)),
+                    )
+                }),
         )
     }
 

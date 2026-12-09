@@ -136,6 +136,20 @@ impl Repository {
         }
     }
 
+    pub fn commit_count(&self) -> Result<usize> {
+        let count = self.run([
+            "rev-list",
+            "--count",
+            "--branches",
+            "--remotes",
+            "--tags",
+            "--ignore-missing",
+            "HEAD",
+            "--",
+        ])?;
+        text(&count).trim().parse().context("Invalid Git commit count")
+    }
+
     pub fn branch_history(&self) -> Result<(Vec<CommitSummary>, Option<String>)> {
         self.filtered_history(&HistoryFilter::default())
     }

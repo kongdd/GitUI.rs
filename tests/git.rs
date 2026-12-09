@@ -570,6 +570,30 @@ fn conflicts_are_reported_without_exposing_index_actions() {
 }
 
 #[test]
+fn counts_unique_commits_from_branches_tags_and_detached_head() {
+    let dir = init();
+    let root = dir.path();
+    let repo = Repository::open(root).unwrap();
+    assert_eq!(repo.commit_count().unwrap(), 0);
+
+    git(root, &["commit", "--allow-empty", "-m", "base"]);
+    for reference in ["refs/heads/other", "refs/remotes/origin/main"] {
+        git(root, &["update-ref", reference, "HEAD"]);
+    }
+    assert_eq!(repo.commit_count().unwrap(), 1);
+
+    git(root, &["switch", "--detach", "main"]);
+    git(root, &["commit", "--allow-empty", "-m", "remote"]);
+    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(root, &["switch", "--detach", "main"]);
+    git(root, &["commit", "--allow-empty", "-m", "tagged"]);
+    git(root, &["tag", "v1"]);
+    git(root, &["switch", "--detach", "main"]);
+    git(root, &["commit", "--allow-empty", "-m", "detached"]);
+    assert_eq!(repo.commit_count().unwrap(), 4);
+}
+
+#[test]
 fn browses_recent_commits_and_file_diffs_in_a_clean_repository() {
     let dir = init();
     let repo = Repository::open(dir.path()).unwrap();
