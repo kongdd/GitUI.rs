@@ -50,6 +50,7 @@ fn staging_a_hunk_preserves_the_scroll_anchor_and_other_previews() {
             .scroll_to(ListOffset { item_ix: tab.summary.file_rows[0], offset_in_item: px(18.) });
         this.edit_hunk(HunkAction::Stage, target, window, cx);
         assert!(this.pending_stage.as_ref().unwrap().hunk().is_some());
+        assert!(this.toolbar_status().is_none());
     });
     app.run_until_parked();
 
@@ -97,11 +98,25 @@ fn stage_all_moves_the_files_before_the_index_write_finishes() {
         this.change_index(changes, window, cx);
         assert_eq!(staged(this), 2);
         assert!(this.pending_stage.is_some());
+        assert_eq!(this.toolbar_status(), Some("Saving…"));
     });
     app.run_until_parked();
     inspect(&window, |this, _| {
         assert!(this.pending_stage.is_none());
+        assert!(this.toolbar_status().is_none());
         assert_eq!(staged(this), 2);
+    });
+
+    update(&mut window, |this, window, cx| {
+        let changes = this.tree().unwrap().catalog.status.changes.clone();
+        this.change_index(changes, window, cx);
+        assert!(this.pending_stage.is_none());
+        assert_eq!(this.toolbar_status(), Some("Saving…"));
+    });
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        assert!(this.toolbar_status().is_none());
+        assert_eq!(staged(this), 0);
     });
 }
 

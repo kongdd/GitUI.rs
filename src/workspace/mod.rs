@@ -63,6 +63,7 @@ pub struct Workspace {
     focus: FocusHandle,
     removal: RemovalConfirmation,
     busy: bool,
+    index_edit_files: Option<usize>,
     pending_stage: Option<PendingStage>,
     pushes: HashSet<PathBuf>,
     error: Option<String>,
@@ -392,6 +393,7 @@ impl Workspace {
             focus,
             removal: RemovalConfirmation::default(),
             busy: false,
+            index_edit_files: None,
             pending_stage: None,
             pushes: HashSet::new(),
             error,
@@ -606,6 +608,18 @@ impl Workspace {
     fn push_in_progress(&self) -> bool {
         self.tree()
             .is_some_and(|tree| tree.repo.is_local() && self.pushes.contains(tree.repo.root()))
+    }
+
+    fn toolbar_status(&self) -> Option<&'static str> {
+        if self.push_in_progress() {
+            return Some("Pushing…");
+        }
+        match self.index_edit_files {
+            Some(1) => None,
+            Some(_) => Some("Saving…"),
+            None if self.busy => Some("Working…"),
+            None => self.sync_status,
+        }
     }
 
     fn sync_available(&self) -> bool {

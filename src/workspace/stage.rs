@@ -156,6 +156,7 @@ impl Workspace {
         } else {
             None
         };
+        self.index_edit_files = Some(paths.len());
         self.run_result(
             window,
             cx,
@@ -171,6 +172,7 @@ impl Workspace {
         result: Result<(Status, IndexPreview)>,
         paths: &HashSet<PathBuf>,
     ) {
+        self.index_edit_files = None;
         let pending = self.pending_stage.take();
         let tab = self.tab_mut().unwrap();
         let projected = match pending {

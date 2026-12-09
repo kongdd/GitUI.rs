@@ -250,18 +250,9 @@ impl Workspace {
                     .gap_1()
                     .text_size(px(11.))
                     .text_color(rgb(MUTED))
-                    .when_some(
-                        if self.push_in_progress() {
-                            Some("Pushing…")
-                        } else if self.pending_stage.is_some() {
-                            Some("Staging…")
-                        } else if self.busy {
-                            Some("Working…")
-                        } else {
-                            self.sync_status
-                        },
-                        |bar, status| bar.child(div().min_w_0().text_ellipsis().child(status)),
-                    )
+                    .when_some(self.toolbar_status(), |bar, status| {
+                        bar.child(div().min_w_0().text_ellipsis().child(status))
+                    })
                     .when(tree.repo.is_local(), |bar| {
                         bar.child(self.sync_button(SyncAction::Pull, &tree.catalog.sync, cx))
                             .child(self.sync_button(SyncAction::Push, &tree.catalog.sync, cx))
