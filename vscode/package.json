@@ -38,7 +38,7 @@
         "command": "gitui.openProject",
         "key": "ctrl+shift+g",
         "mac": "cmd+shift+g",
-        "when": "workspaceFolderCount > 0 && !remoteName && (isMac || isWindows)"
+        "when": "workspaceFolderCount > 0 && !remoteName && isMac || workspaceFolderCount > 0 && !remoteName && isWindows || workspaceFolderCount > 0 && remoteName == ssh-remote && isMac || workspaceFolderCount > 0 && remoteName == ssh-remote && isWindows"
       }
     ]
   }
