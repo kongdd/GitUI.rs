@@ -6,8 +6,8 @@ use gitui_rs::{git::Repository, settings::Settings};
 use gpui::{AsyncApp, BackgroundExecutor, Context, WeakEntity};
 
 use super::{
-    Catalog, PendingPage, Preload, Project, ProjectTab, Workspace, Worktree, load_project,
-    open_local,
+    Catalog, PendingPage, Preload, Project, ProjectTab, Workspace, Worktree,
+    open::{load_project, open_local},
 };
 
 fn preload<T: Clone + Send + 'static>(

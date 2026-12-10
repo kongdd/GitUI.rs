@@ -5,14 +5,11 @@ mod diff;
 mod errors;
 mod files;
 mod history;
-mod history_graph;
-mod history_menu;
 mod push_menu;
 mod review_menu;
 mod sidebar;
 mod summary;
 mod tab_drag;
-mod tag_menu;
 
 pub(super) use chrome::WorkspaceHeader;
 pub(crate) use push_menu::init as init_push_menu;

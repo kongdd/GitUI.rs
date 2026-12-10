@@ -150,7 +150,7 @@ impl Workspace {
         if self.busy {
             return row.into_any_element();
         }
-        super::tag_menu::context_menu(row, tree, reference, self.sync_available(), cx)
+        super::history::tag_context_menu(row, tree, reference, self.sync_available(), cx)
     }
 
     pub(super) fn sidebar_width(&self, pane: Sidebar, viewport: f32) -> f32 {

@@ -13,6 +13,7 @@ mod sync;
 mod trash;
 mod view;
 mod watch;
+mod worktree;
 
 pub(crate) use projects::Startup;
 
@@ -23,16 +24,12 @@ mod tests;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet, VecDeque},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
 };
 
 use anyhow::{Context as _, Result};
-use gitui_rs::git::history::HistoryFilter;
-use gitui_rs::git::{
-    Area, Change, ChangedFile, CommitMode, DiscardPlan, LineStats, RemovalAction, Repository,
-};
-use gitui_rs::patch::Previews;
+use gitui_rs::git::{Change, CommitMode, DiscardPlan, RemovalAction};
 use gitui_rs::repository_app::RepositoryApp;
 use gitui_rs::settings::Settings;
 use gitui_rs::ui::{ChangeSelection, FileDirection, RemovalConfirmation, step_detail_file};
@@ -45,12 +42,13 @@ use gpui_component::input::TextareaState;
 use catalog::Catalog;
 use errors::{Command, ErrorPanel, Failure};
 use history::CommitSelection;
-use preview::{CachedPreview, FilePreview};
+use preview::FilePreview;
 use projects::ProjectTab;
 use stage::PendingStage;
 pub use view::WorkspaceWindow;
 pub(crate) use view::init_push_menu;
 use view::{Summary, TabDrag, WorkspaceHeader};
+use worktree::{Page, Worktree};
 
 pub struct Workspace {
     tabs: Vec<ProjectTab>,
@@ -105,22 +103,6 @@ struct Tab {
     commit_selection: CommitSelection,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Page {
-    Working,
-    Commit(usize),
-}
-
-#[derive(Clone)]
-struct Worktree {
-    repo: Repository,
-    catalog: Arc<Catalog>,
-    page: Page,
-    commit_files: Arc<[ChangedFile]>,
-    previews: Previews<CachedPreview>,
-    detail_file: Option<usize>,
-}
-
 struct HunkTarget {
     tab: EntityId,
     change: Change,
@@ -133,80 +115,6 @@ enum Update {
     Discard(DiscardPlan),
     Delete(Vec<Change>),
     Commit(CommitMode, SharedString),
-}
-
-impl Worktree {
-    fn load(repo: Repository, filter: HistoryFilter) -> Result<Self> {
-        let catalog = Catalog::load(&repo, filter, None)?;
-        let mut tree = Self::from_catalog(repo, catalog);
-        if let Page::Commit(index) = tree.page {
-            tree.commit_files = tree.repo.commit_files(&tree.catalog.commits[index])?.into();
-        }
-        Ok(tree)
-    }
-
-    fn from_catalog(repo: Repository, catalog: Catalog) -> Self {
-        let page = catalog.initial_page();
-        let files = match page {
-            Page::Working => Vec::new(),
-            Page::Commit(index) => catalog.commits[index].files.clone(),
-        };
-        Self::new(repo, Arc::new(catalog), page, files)
-    }
-
-    fn new(repo: Repository, catalog: Arc<Catalog>, page: Page, files: Vec<ChangedFile>) -> Self {
-        Self {
-            repo,
-            catalog,
-            page,
-            commit_files: files.into(),
-            previews: Previews::default(),
-            detail_file: None,
-        }
-    }
-
-    fn commit_totals(&self) -> Option<LineStats> {
-        LineStats::total(self.commit_files.iter())
-    }
-
-    fn file_count(&self) -> usize {
-        match self.page {
-            Page::Working => self.catalog.status.changes.len(),
-            Page::Commit(_) => self.commit_files.len(),
-        }
-    }
-
-    fn file(&self, index: usize) -> (&ChangedFile, Option<&Change>) {
-        match self.page {
-            Page::Working => {
-                let change = &self.catalog.status.changes[index];
-                (&change.file, Some(change))
-            }
-            Page::Commit(_) => (&self.commit_files[index], None),
-        }
-    }
-
-    fn review_editor_root(&self, change: Option<&Change>) -> Option<&Path> {
-        let change = change?;
-        // Only these diffs use the working file for their new-side line numbers.
-        (self.repo.is_local()
-            && matches!(change.area, Area::Working | Area::Untracked)
-            && change.file.code != 'D')
-            .then(|| self.repo.root())
-    }
-
-    fn preview_job(&self, index: usize) -> impl FnOnce() -> Result<FilePreview> + Send + 'static {
-        let repo = self.repo.clone();
-        let catalog = self.catalog.clone();
-        let path = self.file(index).0.path.clone();
-        let page = self.page;
-        move || match page {
-            Page::Working => FilePreview::working(&repo, &catalog.status.changes[index]),
-            Page::Commit(commit) => {
-                repo.commit_patch(&catalog.commits[commit], &path).map(FilePreview::Text)
-            }
-        }
-    }
 }
 
 impl Workspace {

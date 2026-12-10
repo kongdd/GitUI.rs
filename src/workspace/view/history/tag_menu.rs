@@ -2,10 +2,10 @@ use gitui_rs::git::{Reference, history::TagAction};
 use gpui::{AnyElement, Context, Div, Stateful, WeakEntity, prelude::*, px};
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 
-use super::{Workspace, Worktree, history_menu::HistoryMenu};
+use super::{Workspace, Worktree, menu::HistoryMenu};
 use crate::workspace::history::{HistoryTarget, TagTarget};
 
-pub(super) fn context_menu(
+pub(in crate::workspace::view) fn tag_context_menu(
     row: Stateful<Div>,
     tree: &Worktree,
     tag: &Reference,

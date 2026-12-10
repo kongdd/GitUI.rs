@@ -6,7 +6,10 @@ use std::{
 use gitui_rs::{session::Session, settings::Settings};
 use gpui::{Context, Window};
 
-use super::{PendingPage, Project, Workspace, Worktree, load_project, open_local};
+use super::{
+    PendingPage, Project, Workspace, Worktree,
+    open::{load_project, open_local},
+};
 
 #[cfg(test)]
 #[path = "../../../tests/workspace/restore.rs"]

@@ -1,3 +1,9 @@
+mod graph;
+mod menu;
+mod tag_menu;
+
+pub(super) use tag_menu::tag_context_menu;
+
 use chrono::{DateTime, Local};
 use gitui_rs::{
     git::{CommitSummary, github::actions::CiStatus},
@@ -14,9 +20,11 @@ use gpui_component::{
 
 use super::{
     HISTORY_ROW_HEIGHT, HOVER, MUTED, PANE_TOP_INSET, PAPER, Page, SELECTED, Sidebar, Workspace,
-    Worktree, change_stats, chip, column, history_graph, history_menu::HistoryMenu, row, scroll,
+    Worktree, change_stats, chip, column, row, scroll,
 };
 use crate::workspace::{ci::CiBadge, history::HistoryTarget};
+
+use menu::HistoryMenu;
 
 impl Workspace {
     pub(super) fn history(&self, tree: &Worktree, window: &Window, cx: &Context<Self>) -> Div {
@@ -121,7 +129,7 @@ impl Workspace {
             .cursor_pointer()
             .when(selected, |row| row.bg(rgb(SELECTED)))
             .when(!selected, |row| row.hover(|style| style.bg(rgb(HOVER))))
-            .child(history_graph::row(&tree.catalog.graph, id))
+            .child(graph::row(&tree.catalog.graph, id))
             .child(
                 column()
                     .flex_1()
@@ -258,7 +266,7 @@ fn commit_metadata(
     if refs.peek().is_none() {
         details.child(div().flex_shrink_0().italic().child(history_time(commit.authored_at, now)))
     } else {
-        let color = rgb(history_graph::color(tree.catalog.graph.rows[index + 1].node));
+        let color = rgb(graph::color(tree.catalog.graph.rows[index + 1].node));
         details.children(refs.take(2).map(|(group, reference)| {
             let label = chip(reference.name.clone())
                 .min_w_0()
