@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use gitui_rs::git::{Repository, SyncAction};
-use gpui::{Context, PromptLevel, Window};
+use gpui::{Context, Window};
 
 use super::{Catalog, Command, Workspace, Worktree};
 
@@ -44,21 +44,16 @@ impl Workspace {
             _ => return self.run_sync(action, repo, catalog, window, cx),
         };
         let Some(upstream) = catalog.sync.upstream_label() else { return };
-        let response = window.prompt(
-            PromptLevel::Warning,
+        Self::confirm(
             &format!("{label} to {upstream}?"),
-            Some(warning),
-            &["Cancel", label],
+            warning,
+            label,
+            window,
             cx,
+            move |this, window, cx| {
+                this.run_sync(action, repo, catalog, window, cx);
+            },
         );
-        cx.spawn_in(window, async move |this, cx| {
-            if response.await.ok() == Some(1) {
-                let _ = this.update_in(cx, |this, window, cx| {
-                    this.run_sync(action, repo, catalog, window, cx)
-                });
-            }
-        })
-        .detach();
     }
 
     fn run_sync(

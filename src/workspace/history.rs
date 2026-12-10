@@ -8,10 +8,7 @@ use gitui_rs::git::{
         HistoryFilter, RefScope, ResetMode,
     },
 };
-use gpui::{
-    App, AppContext, ClipboardItem, Context, Modifiers, PromptLevel, SharedString, Window,
-    prelude::*,
-};
+use gpui::{App, AppContext, ClipboardItem, Context, Modifiers, SharedString, Window, prelude::*};
 use gpui_component::{
     WindowExt,
     input::{Input, InputState, Textarea, TextareaState},
@@ -212,16 +209,9 @@ impl Workspace {
                 },
             );
         } else if let Some((title, detail, button)) = request.warning(&target) {
-            let answer =
-                window.prompt(PromptLevel::Warning, &title, Some(&detail), &["Cancel", button], cx);
-            cx.spawn_in(window, async move |this, cx| {
-                if answer.await.ok() == Some(1) {
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        this.apply_history(target, request, "", window, cx)
-                    });
-                }
-            })
-            .detach();
+            Self::confirm(&title, &detail, button, window, cx, move |this, window, cx| {
+                this.apply_history(target, request, "", window, cx);
+            });
         } else {
             self.apply_history(target, request, "", window, cx);
         }
@@ -294,20 +284,14 @@ impl Workspace {
         if !abort {
             return self.run_rebase(repo, false, window, cx);
         }
-        let response = window.prompt(
-            PromptLevel::Warning,
+        Self::confirm(
             "Abort rebase?",
-            Some("This restores the original branch and discards changes made during the rebase."),
-            &["Cancel", "Abort Rebase"],
+            "This restores the original branch and discards changes made during the rebase.",
+            "Abort Rebase",
+            window,
             cx,
+            move |this, window, cx| this.run_rebase(repo, true, window, cx),
         );
-        cx.spawn_in(window, async move |this, cx| {
-            if response.await.ok() == Some(1) {
-                let _ =
-                    this.update_in(cx, |this, window, cx| this.run_rebase(repo, true, window, cx));
-            }
-        })
-        .detach();
     }
 
     fn run_rebase(

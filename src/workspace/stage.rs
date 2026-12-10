@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use gitui_rs::git::{Area, Change, HunkAction, IndexAction, Repository, Status};
-use gpui::{Context, ListOffset, PromptLevel, Window};
+use gpui::{Context, ListOffset, Window};
 
 use super::{FilePreview, HunkTarget, Page, Summary, Tab, Workspace, Worktree};
 
@@ -109,20 +109,14 @@ impl Workspace {
             self.apply_index_edit(edit, window, cx);
             return;
         }
-        let response = window.prompt(
-            PromptLevel::Warning,
+        Self::confirm(
             "Discard this hunk?",
-            Some("This permanently removes the selected changes from the working tree."),
-            &["Cancel", "Discard Hunk"],
+            "This permanently removes the selected changes from the working tree.",
+            "Discard Hunk",
+            window,
             cx,
+            move |this, window, cx| this.apply_index_edit(edit, window, cx),
         );
-        cx.spawn_in(window, async move |this, cx| {
-            if response.await.ok() == Some(1) {
-                let _ =
-                    this.update_in(cx, |this, window, cx| this.apply_index_edit(edit, window, cx));
-            }
-        })
-        .detach();
     }
 
     fn apply_index_edit(&mut self, edit: IndexEdit, window: &Window, cx: &mut Context<Self>) {

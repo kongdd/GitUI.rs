@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 mod change_ops;
 mod contents;
 mod diff;
+mod discard;
 pub mod github;
 pub mod history;
 pub mod ssh;
@@ -18,6 +19,7 @@ mod watch;
 
 pub use contents::ChangeSide;
 pub use diff::{ChangedFile, HunkAction, LineStats};
+pub use discard::DiscardPlan;
 pub use history::read::{CommitSummary, RefGroup, Reference};
 pub use status::{
     Area, Change, ChangeGroup, ChangeStats, IndexAction, PendingStats, RemovalAction, Status,

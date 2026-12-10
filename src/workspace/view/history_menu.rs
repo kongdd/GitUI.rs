@@ -239,13 +239,12 @@ impl HistoryMenu {
     }
 
     fn with_request(&self, item: PopupMenuItem, request: HistoryRequest) -> PopupMenuItem {
-        let this = self.clone();
+        let (workspace, target) = (self.workspace.clone(), self.target.clone());
         item.on_click(move |_, window, cx| {
-            let (this, request) = (this.clone(), request.clone());
+            let (target, request, workspace) = (target.clone(), request.clone(), workspace.clone());
             window.defer(cx, move |window, cx| {
-                let _ = this.workspace.update(cx, |workspace, cx| {
-                    workspace.history_request(this.target, request, window, cx)
-                });
+                let _ = workspace
+                    .update(cx, |this, cx| this.history_request(target, request, window, cx));
             });
         })
     }

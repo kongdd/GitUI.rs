@@ -6,7 +6,7 @@ use gitui_rs::{git::Repository, settings::Settings};
 use gpui::{AsyncApp, BackgroundExecutor, Context, WeakEntity};
 
 use super::{
-    Catalog, PendingPage, Preload, Project, ProjectTab, Workspace, Worktree, load_local_catalog,
+    Catalog, PendingPage, Preload, Project, ProjectTab, Workspace, Worktree, load_project,
     open_local,
 };
 
@@ -22,15 +22,14 @@ impl ProjectTab {
         &mut self,
         settings: Settings,
         executor: &BackgroundExecutor,
-    ) -> Option<Preload<(Repository, Catalog)>> {
+    ) -> Option<Preload<Worktree>> {
         let Project::Pending { path, page } = &mut self.project else { return None };
         match page {
             PendingPage::Ready(_) => None,
             PendingPage::Loading(load) => Some(load.clone()),
             PendingPage::Empty => {
                 let path = path.clone();
-                let load =
-                    preload(executor, move || load_local_catalog(open_local(&path)?, &settings));
+                let load = preload(executor, move || load_project(open_local(&path)?, &settings));
                 *page = PendingPage::Loading(load.clone());
                 Some(load)
             }
@@ -82,9 +81,8 @@ impl Workspace {
                 && let PendingPage::Loading(current) = page
                 && current.ptr_eq(&load)
             {
-                *page = result.map_or(PendingPage::Empty, |(repo, catalog)| {
-                    PendingPage::Ready(Box::new(Worktree::from_catalog(repo, catalog)))
-                });
+                *page =
+                    result.map_or(PendingPage::Empty, |tree| PendingPage::Ready(Box::new(tree)));
                 this.header.update(cx, |_, cx| cx.notify());
             }
         })

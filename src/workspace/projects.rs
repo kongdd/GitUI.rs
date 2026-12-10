@@ -47,7 +47,7 @@ enum Project {
 enum PendingPage {
     #[default]
     Empty,
-    Loading(Preload<(Repository, Catalog)>),
+    Loading(Preload<Worktree>),
     Ready(Box<Worktree>),
 }
 
@@ -124,7 +124,7 @@ impl Workspace {
     fn load_tab(
         &mut self,
         index: usize,
-        load: Preload<(Repository, Catalog)>,
+        load: Preload<Worktree>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -133,8 +133,7 @@ impl Workspace {
         self.begin_busy(cx);
         self.activate_tab(index, window, cx);
         Self::finish_busy(window, cx, load, move |this, result, window, cx| match result {
-            Ok((repo, catalog)) => {
-                let tree = Worktree::from_catalog(repo, catalog);
+            Ok(tree) => {
                 this.tabs[index].project = Project::load(tree, window, cx);
                 this.show_opened(index, window, cx);
             }
@@ -504,20 +503,15 @@ fn open_local(path: &Path) -> Result<Repository> {
     Repository::open(path).with_context(|| format!("Could not open {}", path.display()))
 }
 
-fn load_local_catalog(repo: Repository, settings: &Settings) -> Result<(Repository, Catalog)> {
-    let catalog = Catalog::load_initial(&repo, settings.history_filter(&repo))
-        .with_context(|| format!("Could not load {}", repo.root().display()))?;
-    Ok((repo, catalog))
-}
-
 fn load_project(repo: Repository, settings: &Settings) -> Result<Worktree> {
-    if repo.is_local() {
-        let (repo, catalog) = load_local_catalog(repo, settings)?;
-        return Ok(Worktree::from_catalog(repo, catalog));
-    }
     let filter = settings.history_filter(&repo);
     let root = repo.root().to_owned();
-    Worktree::load(repo, filter).with_context(|| format!("Could not load {}", root.display()))
+    if repo.is_local() {
+        Catalog::load_initial(&repo, filter).map(|catalog| Worktree::from_catalog(repo, catalog))
+    } else {
+        Worktree::load(repo, filter)
+    }
+    .with_context(|| format!("Could not load {}", root.display()))
 }
 
 #[derive(Default)]

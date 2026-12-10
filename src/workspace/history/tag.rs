@@ -1,5 +1,5 @@
 use gitui_rs::git::{Reference, Repository, history::TagAction};
-use gpui::{Context, PromptLevel, Window, prelude::*};
+use gpui::{Context, Window, prelude::*};
 use gpui_component::input::{Input, InputState};
 
 use super::{Workspace, copy, input_dialog};
@@ -71,16 +71,9 @@ impl Workspace {
             Some(_) => "The local tag will be kept.",
             None => "Remote tags will not be changed.",
         };
-        let answer =
-            window.prompt(PromptLevel::Warning, &title, Some(detail), &["Cancel", "Delete"], cx);
-        cx.spawn_in(window, async move |this, cx| {
-            if answer.await.ok() == Some(1) {
-                let _ = this.update_in(cx, |this, window, cx| {
-                    this.apply_tag(target, action, "", window, cx);
-                });
-            }
-        })
-        .detach();
+        Self::confirm(&title, detail, "Delete", window, cx, move |this, window, cx| {
+            this.apply_tag(target, action, "", window, cx);
+        });
     }
 
     fn apply_tag(

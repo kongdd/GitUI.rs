@@ -29,7 +29,9 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use gitui_rs::git::history::HistoryFilter;
-use gitui_rs::git::{Area, Change, ChangedFile, CommitMode, LineStats, RemovalAction, Repository};
+use gitui_rs::git::{
+    Area, Change, ChangedFile, CommitMode, DiscardPlan, LineStats, RemovalAction, Repository,
+};
 use gitui_rs::patch::Previews;
 use gitui_rs::repository_app::RepositoryApp;
 use gitui_rs::settings::Settings;
@@ -66,7 +68,7 @@ pub struct Workspace {
     focus: FocusHandle,
     error_focus: FocusHandle,
     error_panel: Option<ErrorPanel>,
-    removal: RemovalConfirmation,
+    removal: RemovalConfirmation<Update>,
     busy: bool,
     index_edit_files: Option<usize>,
     pending_stage: Option<PendingStage>,
@@ -128,7 +130,8 @@ struct HunkTarget {
 
 enum Update {
     Refresh,
-    Remove(RemovalAction, Vec<Change>),
+    Discard(DiscardPlan),
+    Delete(Vec<Change>),
     Commit(CommitMode, SharedString),
 }
 
@@ -428,8 +431,8 @@ impl Workspace {
         let force_ci = matches!(action, Update::Refresh);
         let command = match &action {
             Update::Refresh => "Refresh repository",
-            Update::Remove(RemovalAction::Discard, _) => "Discard changes",
-            Update::Remove(RemovalAction::Delete, _) => "Delete untracked files",
+            Update::Discard(_) => "Discard changes",
+            Update::Delete(_) => "Delete untracked files",
             Update::Commit(CommitMode::Normal, _) => "git commit",
             Update::Commit(CommitMode::Amend, _) => "git commit --amend",
             Update::Commit(CommitMode::NoVerify, _) => "git commit --no-verify",
@@ -438,10 +441,8 @@ impl Workspace {
         self.replace(window, cx, command, clear_message, force_ci, move || {
             match action {
                 Update::Refresh => {}
-                Update::Remove(action, files) => match action {
-                    RemovalAction::Discard => repo.discard_changes(&files)?,
-                    RemovalAction::Delete => repo.delete_untracked(&files, trash::put)?,
-                },
+                Update::Discard(plan) => plan.apply(trash::put)?,
+                Update::Delete(files) => repo.delete_untracked(&files, trash::put)?,
                 Update::Commit(mode, message) => repo.commit_with_mode(mode, &message)?,
             }
             Worktree::load(repo, filter).context("Refresh failed; use ⌘R to reload.")
@@ -458,11 +459,38 @@ impl Workspace {
         if self.busy || !tab.tree.repo.is_local() || tab.tree.page != Page::Working {
             return;
         }
-        let catalog = tab.tree.catalog.clone();
-        if let Some((action, files)) = self.removal.press(selection, &catalog.status.changes) {
-            self.update(Update::Remove(action, files), window, cx);
-        } else {
+        if let Some(plan) = self.removal.take(selection) {
+            self.update(plan, window, cx);
+            return;
+        }
+        let Some((action, files)) = selection.removal(&tab.tree.catalog.status.changes) else {
             cx.notify();
+            return;
+        };
+        match action {
+            RemovalAction::Delete => {
+                self.removal.arm(selection, Update::Delete(files));
+                cx.notify();
+            }
+            RemovalAction::Discard => {
+                let repo = tab.tree.repo.clone();
+                let tab_id = tab.message.entity_id();
+                self.run(
+                    window,
+                    cx,
+                    move || Ok((repo.prepare_discard(&files)?, files)),
+                    move |this, (plan, files), _, _| {
+                        if this.tab().is_some_and(|tab| {
+                            tab.message.entity_id() == tab_id
+                                && tab.tree.page == Page::Working
+                                && selection.files(&tab.tree.catalog.status.changes) == files
+                        }) {
+                            this.removal.complete(selection, Update::Discard(plan));
+                        }
+                    },
+                );
+                self.removal.prepare(selection);
+            }
         }
     }
 
@@ -492,6 +520,24 @@ impl Workspace {
                 this.start_ci_refresh(None, force_ci, cx);
             }
         });
+    }
+
+    fn confirm(
+        title: &str,
+        detail: &str,
+        button: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        accept: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let answer =
+            window.prompt(gpui::PromptLevel::Warning, title, Some(detail), &["Cancel", button], cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.ok() == Some(1) {
+                let _ = this.update_in(cx, accept);
+            }
+        })
+        .detach();
     }
 
     fn begin_busy(&mut self, cx: &mut Context<Self>) {

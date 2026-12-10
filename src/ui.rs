@@ -65,6 +65,11 @@ impl ChangeSelection {
         }
     }
 
+    pub fn removal(self, changes: &[Change]) -> Option<(RemovalAction, Vec<Change>)> {
+        let files = self.files(changes);
+        Some((files.first()?.area.removal_action()?, files))
+    }
+
     pub fn files(self, changes: &[Change]) -> Vec<Change> {
         match self {
             Self::File(index) => changes.get(index).cloned().into_iter().collect(),
@@ -75,29 +80,35 @@ impl ChangeSelection {
     }
 }
 
-#[derive(Default)]
-pub struct RemovalConfirmation(Option<ChangeSelection>);
+pub struct RemovalConfirmation<T>(Option<(ChangeSelection, Option<T>)>);
 
-impl RemovalConfirmation {
+impl<T> Default for RemovalConfirmation<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> RemovalConfirmation<T> {
     pub fn is_armed(&self, selection: ChangeSelection) -> bool {
-        self.0 == Some(selection)
+        matches!(self.0.as_ref(), Some((armed, Some(_))) if *armed == selection)
     }
 
-    pub fn press(
-        &mut self,
-        selection: ChangeSelection,
-        changes: &[Change],
-    ) -> Option<(RemovalAction, Vec<Change>)> {
-        let files = selection.files(changes);
-        let Some(action) = files.first().and_then(|file| file.area.removal_action()) else {
-            self.cancel();
-            return None;
-        };
-        if self.0.replace(selection) != Some(selection) {
-            return None;
+    pub fn prepare(&mut self, selection: ChangeSelection) {
+        self.0 = Some((selection, None));
+    }
+
+    pub fn complete(&mut self, selection: ChangeSelection, plan: T) {
+        if matches!(self.0.as_ref(), Some((pending, None)) if *pending == selection) {
+            self.arm(selection, plan);
         }
-        self.cancel();
-        Some((action, files))
+    }
+
+    pub fn arm(&mut self, selection: ChangeSelection, plan: T) {
+        self.0 = Some((selection, Some(plan)));
+    }
+
+    pub fn take(&mut self, selection: ChangeSelection) -> Option<T> {
+        self.0.take().filter(|(armed, _)| *armed == selection).and_then(|(_, plan)| plan)
     }
 
     pub fn cancel(&mut self) -> bool {

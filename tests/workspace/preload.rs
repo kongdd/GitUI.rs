@@ -104,7 +104,7 @@ fn switching_waits_for_the_in_flight_first_page() {
         assert!(this.tree().is_none());
     });
 
-    send.unwrap().send_blocking((repo, catalog)).unwrap();
+    send.unwrap().send_blocking(Worktree::from_catalog(repo, catalog)).unwrap();
     app.run_until_parked();
     inspect(&window, |this, _| {
         assert!(!this.busy);

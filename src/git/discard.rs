@@ -1,0 +1,120 @@
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, ensure};
+use sha2::{Digest, Sha256};
+
+use super::{Area, Change, Repository};
+
+pub struct DiscardPlan {
+    repo: Repository,
+    changes: Vec<Change>,
+    files: Vec<(PathBuf, FileState)>,
+}
+
+#[derive(PartialEq)]
+enum FileState {
+    Missing,
+    Link(PathBuf),
+    File(fs::Permissions, [u8; 32]),
+}
+
+fn file_state(root: &Path, relative: &Path) -> Result<FileState> {
+    // Git may report a tracked child as deleted after its parent was replaced by a symlink.
+    for parent in relative.ancestors().skip(1).filter(|p| !p.as_os_str().is_empty()) {
+        match root.join(parent).symlink_metadata() {
+            Ok(meta) => ensure!(
+                meta.is_dir() && !meta.is_symlink(),
+                "Not a directory: {}",
+                parent.display()
+            ),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let path = root.join(relative);
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(FileState::Missing),
+        Err(error) => return Err(error.into()),
+    };
+    if metadata.is_symlink() {
+        return Ok(FileState::Link(fs::read_link(path)?));
+    }
+    ensure!(metadata.is_file(), "Refusing to discard a directory or special file");
+    let mut hash = Sha256::new();
+    io::copy(&mut fs::File::open(path)?, &mut hash)?;
+    Ok(FileState::File(metadata.permissions(), hash.finalize().into()))
+}
+
+impl Repository {
+    pub fn prepare_discard(&self, changes: &[Change]) -> Result<DiscardPlan> {
+        Ok(DiscardPlan {
+            repo: self.clone(),
+            changes: changes.to_vec(),
+            files: self.discard_files(changes)?,
+        })
+    }
+
+    fn discard_files(&self, changes: &[Change]) -> Result<Vec<(PathBuf, FileState)>> {
+        let root = self.local_root()?;
+        ensure!(!changes.is_empty(), "No files selected");
+        let working = self.paths_in(Area::Working)?;
+        let mut files = Vec::with_capacity(changes.len());
+        for change in changes {
+            let path = &change.file.path;
+            ensure!(
+                change.area == Area::Working && working.get(path) == Some(&change.file.old_path),
+                "{} is not an unstaged tracked file. Refresh and try again.",
+                path.display()
+            );
+            for path in change.file.paths() {
+                let state = file_state(root, path)
+                    .with_context(|| format!("Inspecting {}", path.display()))?;
+                files.push((path.to_owned(), state));
+            }
+        }
+        Ok(files)
+    }
+}
+
+impl DiscardPlan {
+    pub fn apply(self, trash: impl Fn(&Path) -> Result<()>) -> Result<()> {
+        let root = self.repo.root();
+        ensure!(
+            self.repo.discard_files(&self.changes)? == self.files,
+            "Files changed. Refresh and try again."
+        );
+        for (index, (path, state)) in self.files.into_iter().enumerate() {
+            // Earlier files may have taken time to move to Trash and restore.
+            if index != 0 {
+                ensure!(
+                    file_state(root, &path)? == state,
+                    "{} changed. Refresh and try again.",
+                    path.display()
+                );
+            }
+            if state != FileState::Missing {
+                trash(&root.join(&path))
+                    .with_context(|| format!("Moving {} to Trash", path.display()))?;
+            }
+            // Without --force, a save that recreates the path wins. The displaced file is in Trash.
+            self.repo
+                .run([
+                    "checkout-index".as_ref(),
+                    "--ignore-skip-worktree-bits".as_ref(),
+                    "--".as_ref(),
+                    path.as_os_str(),
+                ])
+                .with_context(|| {
+                    format!(
+                        "Could not restore {} from the index; check the working tree and Trash",
+                        path.display()
+                    )
+                })?;
+        }
+        Ok(())
+    }
+}

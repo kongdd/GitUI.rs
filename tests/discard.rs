@@ -8,72 +8,61 @@ fn change(area: Area, path: &str) -> Change {
 }
 
 #[test]
-fn only_the_same_file_confirms_and_confirmation_is_consumed() {
-    let changes = [change(Area::Working, "a"), change(Area::Working, "b")];
-    let mut discard = RemovalConfirmation::default();
-    assert!(discard.press(File(0), &changes).is_none());
-    assert!(discard.is_armed(File(0)));
-    assert!(discard.press(File(1), &changes).is_none());
-    assert!(!discard.is_armed(File(0)));
-    let (action, files) = discard.press(File(1), &changes).unwrap();
-    assert_eq!(action, RemovalAction::Discard);
-    assert!(files == changes[1..]);
-    assert!(!discard.is_armed(File(1)));
-    assert!(discard.press(File(1), &changes).is_none());
+fn confirmation_consumes_only_the_plan_for_the_armed_selection() {
+    let mut confirm = RemovalConfirmation::default();
+    confirm.arm(File(0), "old snapshot");
+    assert!(confirm.is_armed(File(0)));
+    assert_eq!(confirm.take(File(1)), None);
+    assert!(!confirm.is_armed(File(0)));
+    confirm.arm(File(1), "new snapshot");
+    assert_eq!(confirm.take(File(1)), Some("new snapshot"));
+    assert_eq!(confirm.take(File(1)), None);
 }
 
 #[test]
-fn discard_all_requires_its_own_confirmation_and_keeps_other_areas() {
-    let changes = [change(Area::Working, "a"), change(Area::Staged, "a")];
-    let all = Group(Area::Working);
-    let mut discard = RemovalConfirmation::default();
-    assert!(discard.press(File(0), &changes).is_none());
-    assert!(discard.press(all, &changes).is_none());
-    assert!(discard.is_armed(all));
-    let (action, files) = discard.press(all, &changes).unwrap();
-    assert_eq!(action, RemovalAction::Discard);
-    assert!(files == changes[..1]);
+fn canceled_preparation_cannot_arm_a_discard() {
+    let mut confirm = RemovalConfirmation::default();
+    confirm.prepare(File(0));
+    assert!(!confirm.is_armed(File(0)));
+    assert!(confirm.cancel());
+    confirm.complete(File(0), "canceled snapshot");
+    assert_eq!(confirm.take(File(0)), None);
+
+    confirm.prepare(File(0));
+    confirm.complete(File(0), "new snapshot");
+    assert_eq!(confirm.take(File(0)), Some("new snapshot"));
 }
 
 #[test]
-fn cancellation_requires_two_new_clicks() {
-    let changes = [change(Area::Untracked, "a")];
-    let mut discard = RemovalConfirmation::default();
-    assert!(discard.press(File(0), &changes).is_none());
-    assert!(discard.cancel());
-    assert!(!discard.is_armed(File(0)));
-    assert!(discard.press(File(0), &changes).is_none());
-    assert!(discard.press(File(0), &changes).is_some());
+fn group_confirmation_does_not_authorize_a_single_file_or_survive_cancellation() {
+    let mut confirm = RemovalConfirmation::default();
+    for area in [Area::Working, Area::Untracked] {
+        confirm.arm(Group(area), ());
+        assert_eq!(confirm.take(File(0)), None);
+        confirm.arm(Group(area), ());
+        assert!(confirm.cancel());
+        assert_eq!(confirm.take(Group(area)), None);
+    }
 }
 
 #[test]
-fn delete_and_delete_all_require_separate_confirmations() {
+fn removal_only_selects_changes_in_the_requested_area() {
     let changes = [
-        change(Area::Untracked, "a"),
+        change(Area::Working, "a"),
+        change(Area::Staged, "a"),
         change(Area::Untracked, "b"),
-        change(Area::Working, "tracked"),
+        change(Area::Conflicted, "c"),
     ];
-    let mut confirmation = RemovalConfirmation::default();
-    let all = Group(Area::Untracked);
-    assert!(confirmation.press(File(0), &changes).is_none());
-    assert!(confirmation.press(all, &changes).is_none());
-    assert!(!confirmation.is_armed(File(0)));
-    assert!(confirmation.is_armed(all));
-    let (action, files) = confirmation.press(all, &changes).unwrap();
-    assert_eq!(action, RemovalAction::Delete);
-    assert!(files == changes[..2]);
-    assert!(confirmation.press(File(0), &changes).is_none());
-    let (action, files) = confirmation.press(File(0), &changes).unwrap();
-    assert_eq!(action, RemovalAction::Delete);
-    assert!(files == changes[..1]);
-}
-
-#[test]
-fn unavailable_targets_never_arm() {
-    let changes = [change(Area::Staged, "staged"), change(Area::Conflicted, "conflicted")];
-    let mut discard = RemovalConfirmation::default();
-    for target in (0..=changes.len()).map(File).chain(Area::ALL.map(Group)) {
-        assert!(discard.press(target, &changes).is_none());
-        assert!(!discard.is_armed(target));
+    for (area, action, i) in
+        [(Area::Working, RemovalAction::Discard, 0), (Area::Untracked, RemovalAction::Delete, 2)]
+    {
+        for target in [Group(area), File(i)] {
+            let (actual, files) = target.removal(&changes).unwrap();
+            assert_eq!(actual, action);
+            assert!(files == changes[i..=i]);
+        }
+    }
+    for target in [File(1), File(3), File(4), Group(Area::Conflicted), Group(Area::Staged)] {
+        assert!(target.removal(&changes).is_none());
     }
 }

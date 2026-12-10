@@ -548,18 +548,148 @@ fn discards_only_selected_unstaged_tracked_changes() {
     let untracked = find(&repo, "replaced/keep.txt", Area::Untracked);
     let replaced = find(&repo, "replaced", Area::Working);
     for rejected in [staged, untracked, replaced] {
-        assert!(repo.discard_changes(&[working.clone(), rejected]).is_err());
+        assert!(repo.prepare_discard(&[working.clone(), rejected]).is_err());
         assert_eq!(fs::read_to_string(root.join(file)).unwrap(), "unstaged\n");
     }
 
     let deleted = find(&repo, "deleted.txt", Area::Working);
-    repo.discard_changes(&[working.clone(), deleted]).unwrap();
+    let trash = tempdir().unwrap();
+    repo.prepare_discard(&[working.clone(), deleted])
+        .unwrap()
+        .apply(|path| Ok(fs::rename(path, trash.path().join(path.file_name().unwrap()))?))
+        .unwrap();
+    assert_eq!(fs::read(trash.path().join(file)).unwrap(), b"unstaged\n");
     assert_eq!(fs::read_to_string(root.join(file)).unwrap(), "staged\n");
     assert_eq!(fs::read_to_string(root.join("deleted.txt")).unwrap(), "original\n");
     assert!(repo.diff(&find(&repo, file, Area::Staged)).unwrap().contains("+staged"));
     assert_eq!(fs::read_to_string(root.join("untouched.txt")).unwrap(), "keep this edit\n");
     assert_eq!(fs::read_to_string(root.join("replaced/keep.txt")).unwrap(), "keep this file\n");
-    assert!(repo.discard_changes(&[working]).is_err());
+    assert!(repo.prepare_discard(&[working]).is_err());
+}
+
+#[test]
+fn discard_refuses_the_entire_selection_after_an_editor_save() {
+    let dir = init();
+    let root = dir.path();
+    for name in ["a", "b"] {
+        fs::write(root.join(name), "base").unwrap();
+    }
+    git(root, &["add", "."]);
+    let repo = Repository::open(root).unwrap();
+    for name in ["a", "b"] {
+        fs::write(root.join(name), "edit").unwrap();
+    }
+    let plan = repo
+        .prepare_discard(&[find(&repo, "a", Area::Working), find(&repo, "b", Area::Working)])
+        .unwrap();
+    fs::write(root.join("b"), "save").unwrap();
+    assert!(plan.apply(|_| panic!("no file should be moved")).is_err());
+    assert_eq!(fs::read(root.join("a")).unwrap(), b"edit");
+    assert_eq!(fs::read(root.join("b")).unwrap(), b"save");
+}
+
+#[test]
+fn discard_stops_before_a_later_file_saved_during_the_batch() {
+    let dir = init();
+    let root = dir.path();
+    for name in ["a", "b"] {
+        fs::write(root.join(name), "base").unwrap();
+    }
+    git(root, &["add", "."]);
+    let repo = Repository::open(root).unwrap();
+    for name in ["a", "b"] {
+        fs::write(root.join(name), "edit").unwrap();
+    }
+    let plan = repo
+        .prepare_discard(&[find(&repo, "a", Area::Working), find(&repo, "b", Area::Working)])
+        .unwrap();
+    let result = plan.apply(|path| {
+        assert!(path.ends_with("a"));
+        fs::rename(path, root.join("saved"))?;
+        Ok(fs::write(root.join("b"), "new save")?)
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(root.join("a")).unwrap(), b"base");
+    assert_eq!(fs::read(root.join("b")).unwrap(), b"new save");
+}
+
+#[test]
+fn discard_restores_a_tracked_file_outside_the_sparse_checkout() {
+    let dir = init();
+    let root = dir.path();
+    for name in ["inside", "outside"] {
+        fs::create_dir(root.join(name)).unwrap();
+        fs::write(root.join(name).join("a"), "base").unwrap();
+    }
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "base"]);
+    git(root, &["sparse-checkout", "set", "inside"]);
+    fs::create_dir_all(root.join("outside")).unwrap();
+    let file = root.join("outside/a");
+    fs::write(&file, "edit").unwrap();
+
+    let repo = Repository::open(root).unwrap();
+    let plan = repo.prepare_discard(&[find(&repo, "outside/a", Area::Working)]).unwrap();
+    let saved = root.join("saved");
+    plan.apply(|path| Ok(fs::rename(path, &saved)?)).unwrap();
+    assert_eq!(fs::read(file).unwrap(), b"base");
+    assert_eq!(fs::read(saved).unwrap(), b"edit");
+}
+
+#[test]
+fn discard_preserves_a_recreated_file_and_stops_if_trash_fails() {
+    let dir = init();
+    let root = dir.path();
+    let file = root.join("a");
+    fs::write(&file, "base").unwrap();
+    git(root, &["add", "a"]);
+    let repo = Repository::open(root).unwrap();
+    fs::remove_file(&file).unwrap();
+    let plan = repo.prepare_discard(&[find(&repo, "a", Area::Working)]).unwrap();
+    fs::write(&file, "new save").unwrap();
+    assert!(plan.apply(|_| panic!("recreated file should not be trashed")).is_err());
+    let plan = repo.prepare_discard(&[find(&repo, "a", Area::Working)]).unwrap();
+    assert!(plan.apply(|_| anyhow::bail!("Trash unavailable")).is_err());
+    assert_eq!(fs::read(file).unwrap(), b"new save");
+}
+
+#[cfg(unix)]
+#[test]
+fn discard_does_not_follow_a_replaced_parent_into_another_directory() {
+    let dir = init();
+    let root = dir.path();
+    let outside = tempdir().unwrap();
+    fs::create_dir(root.join("sub")).unwrap();
+    fs::write(root.join("sub/a"), "base").unwrap();
+    git(root, &["add", "sub/a"]);
+    fs::write(root.join("sub/a"), "edit").unwrap();
+    let repo = Repository::open(root).unwrap();
+    let plan = repo.prepare_discard(&[find(&repo, "sub/a", Area::Working)]).unwrap();
+    fs::rename(root.join("sub"), outside.path().join("sub")).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("sub"), root.join("sub")).unwrap();
+    assert!(plan.apply(|_| panic!("must not trash the symlink target")).is_err());
+    assert_eq!(fs::read(outside.path().join("sub/a")).unwrap(), b"edit");
+}
+
+#[test]
+fn discard_never_overwrites_a_save_during_checkout() {
+    let dir = init();
+    let root = dir.path();
+    let path = root.join("a");
+    fs::write(&path, "base").unwrap();
+    git(root, &["add", "a"]);
+    fs::write(&path, "edit").unwrap();
+    let repo = Repository::open(root).unwrap();
+    let plan = repo.prepare_discard(&[find(&repo, "a", Area::Working)]).unwrap();
+    let backup = root.join("saved");
+    let result = plan.apply(|path| {
+        fs::rename(path, &backup)?;
+        Ok(fs::write(path, "new save")?)
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(path).unwrap(), b"new save");
+    assert_eq!(fs::read(backup).unwrap(), b"edit");
+    assert_eq!(git(root, &["show", ":a"]), b"base");
 }
 
 #[test]

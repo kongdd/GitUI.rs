@@ -29,27 +29,6 @@ impl Repository {
         self.run_on_changes(args, changes)
     }
 
-    pub fn discard_changes(&self, changes: &[Change]) -> Result<()> {
-        self.local_root()?;
-        let working = self.paths_in(Area::Working)?;
-        for change in changes {
-            let path = &change.file.path;
-            ensure!(
-                change.area == Area::Working && working.get(path) == Some(&change.file.old_path),
-                "{} is no longer an unstaged tracked change. Refresh and try again.",
-                path.display()
-            );
-            for path in change.file.paths() {
-                ensure!(
-                    !self.root().join(path).symlink_metadata().is_ok_and(|meta| meta.is_dir()),
-                    "Refusing to discard a directory: {}",
-                    path.display()
-                );
-            }
-        }
-        self.run_on_changes(&["restore", "--worktree", "--no-recurse-submodules"], changes)
-    }
-
     pub fn delete_untracked(
         &self,
         changes: &[Change],
@@ -79,7 +58,7 @@ impl Repository {
         Ok(())
     }
 
-    fn paths_in(&self, area: Area) -> Result<HashMap<PathBuf, Option<PathBuf>>> {
+    pub(super) fn paths_in(&self, area: Area) -> Result<HashMap<PathBuf, Option<PathBuf>>> {
         Ok(self
             .changes()?
             .into_iter()
