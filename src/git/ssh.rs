@@ -158,6 +158,12 @@ impl FromStr for SshLocation {
 }
 
 impl SshLocation {
+    pub fn matches_repository(&self, repository: &Repository) -> bool {
+        self.path.as_os_str().as_encoded_bytes().starts_with(b"/")
+            && repository.ssh_host() == Some(&self.host)
+            && repository.root() == self.path
+    }
+
     pub fn visit(self) -> Result<SshVisit> {
         Connection::new(self.host)?.visit(&self.path)
     }

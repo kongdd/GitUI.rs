@@ -48,7 +48,7 @@ SIGN_IDENTITY=<证书指纹> ./scripts/deploy-app.sh --no-trial
 本地开发使用 `--no-trial`，不检查试用期，也不修改已有记录。CI 发布启用 `--features trial`；手动打包发布版使用 `./scripts/build-app.sh --trial`。
 
 安装后，在终端运行 `gitui` 默认打开当前目录所属的仓库。也可指定 `gitui /path/to/repository`，支持相对路径和多个仓库标签。命令安装在 `~/.local/bin`。
-通过 SSH 打开远端仓库：`gitui 'ssh://user@host:2222/path/to/repo'`。在 GitUI 中确认目标地址后连接。路径中的特殊字符可用百分号编码，例如空格写作 `%20`、`%` 写作 `%25`。
+通过 SSH 打开远端仓库：`gitui 'ssh://user@host:2222/path/to/repo'`。已打开的 SSH 仓库会直接切到对应标签页；新地址通过 `gitui` 命令连接时无需额外确认。路径中的特殊字符可用百分号编码，例如空格写作 `%20`、`%` 写作 `%25`。
 
 ### 通过 SSH 打开仓库
 

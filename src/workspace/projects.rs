@@ -5,14 +5,17 @@ pub(crate) use restore::Startup;
 
 use std::{
     collections::HashSet,
-    path::{Path, PathBuf},
+    path::{self, Path, PathBuf},
     sync::Arc,
 };
 
 use anyhow::{Context as _, Result};
 use futures_util::future::Shared;
 use gitui_rs::{
-    git::{Repository, ssh::SshClone},
+    git::{
+        Repository,
+        ssh::{SshClone, SshLocation},
+    },
     session::Session,
     settings::Settings,
     ui::{repo_name, tab_after_close},
@@ -295,7 +298,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pending_paths.extend(paths);
+        self.pending_paths
+            .extend(paths.into_iter().map(|path| path::absolute(&path).unwrap_or(path)));
         self.open_pending(window, cx);
     }
 
@@ -310,20 +314,21 @@ impl Workspace {
     }
 
     pub(super) fn open_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::open_request::SshRequest;
-
         if self.busy {
             return;
         }
         if self.pending_paths.is_empty() {
-            match self.pending_ssh.pop_front() {
-                Some(SshRequest::Direct(address)) => self.open_ssh(address, window, cx),
-                Some(SshRequest::Confirm(address)) => self.confirm_ssh(address, window, cx),
-                None => {}
-            }
+            self.open_pending_ssh(window, cx);
             return;
         }
         let paths = std::mem::take(&mut self.pending_paths);
+        if let Some(index) = self.last_open_local_tab(&paths) {
+            self.focus_open_tab(index, window, cx);
+            if !self.busy {
+                self.open_pending_ssh(window, cx);
+            }
+            return;
+        }
         let known =
             self.tabs.iter().filter_map(ProjectTab::local_path).map(Path::to_owned).collect();
         let settings = self.settings.clone();
@@ -339,10 +344,9 @@ impl Workspace {
                     this.push_tab(Project::Pending { path, page });
                 }
                 if let Some(path) = opened.selected
-                    && let Some(index) =
-                        this.tabs.iter().position(|tab| tab.local_path() == Some(&path))
+                    && let Some(index) = this.local_tab_index(&path)
                 {
-                    this.open_tab(index, window, cx);
+                    this.focus_open_tab(index, window, cx);
                 }
                 if let Some(warning) = opened.warning {
                     this.error = Some(warning);
@@ -350,6 +354,66 @@ impl Workspace {
                 this.preload_tabs(start, cx);
             },
         );
+    }
+
+    fn last_open_local_tab(&self, paths: &[PathBuf]) -> Option<usize> {
+        let (last, earlier) = paths.split_last()?;
+        if earlier.iter().all(|path| self.local_tab_index(path).is_some()) {
+            self.local_tab_index(last)
+        } else {
+            None
+        }
+    }
+
+    fn local_tab_index(&self, path: &Path) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.local_path() == Some(path))
+    }
+
+    fn focus_open_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index != self.active || self.tabs[index].loaded().is_none() {
+            self.open_tab(index, window, cx);
+        }
+    }
+
+    fn open_pending_ssh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::open_request::SshRequest;
+
+        while let Some(request) = self.pending_ssh.pop_front() {
+            let (address, confirm) = match request {
+                SshRequest::Direct(address) => (address, false),
+                SshRequest::Confirm(address) => (address, true),
+            };
+            if let Some(index) = self.ssh_tab_index(&address) {
+                self.focus_open_tab(index, window, cx);
+                continue;
+            }
+            if confirm {
+                self.confirm_ssh(address, window, cx);
+            } else {
+                self.open_ssh(address, window, cx);
+            }
+            break;
+        }
+    }
+
+    fn ssh_tab_index(&self, address: &str) -> Option<usize> {
+        let location: SshLocation = address.parse().ok()?;
+        self.tabs.iter().position(|tab| {
+            tab.loaded().is_some_and(|tab| location.matches_repository(&tab.tree.repo))
+        })
+    }
+
+    pub(super) fn open_resolved_ssh(
+        &mut self,
+        repo: Repository,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self.repository_tab_index(&repo) {
+            self.focus_open_tab(index, window, cx);
+        } else {
+            self.open_project(window, cx, move || Ok(repo));
+        }
     }
 
     fn show_opened(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -381,12 +445,15 @@ impl Workspace {
         }));
     }
 
+    fn repository_tab_index(&self, repo: &Repository) -> Option<usize> {
+        self.tabs.iter().position(|tab| match &tab.project {
+            Project::Pending { path, .. } => repo.is_local() && repo.root() == path,
+            Project::Loaded(tab) => tab.tree.repo.same_location(repo),
+        })
+    }
+
     fn insert_tab(&mut self, tree: Worktree, window: &mut Window, cx: &mut Context<Self>) -> usize {
-        let index = self.tabs.iter().position(|tab| match &tab.project {
-            Project::Pending { path, .. } => tree.repo.is_local() && tree.repo.root() == path,
-            Project::Loaded(tab) => tab.tree.repo.same_location(&tree.repo),
-        });
-        if let Some(index) = index {
+        if let Some(index) = self.repository_tab_index(&tree.repo) {
             if self.tabs[index].loaded().is_none() {
                 self.tabs[index].project = Project::load(tree, window, cx);
             }
@@ -473,6 +540,14 @@ fn load_projects(
 ) -> OpenedProjects {
     let mut opened = OpenedProjects::default();
     for path in paths {
+        let root = known
+            .get(&path)
+            .cloned()
+            .or_else(|| path.canonicalize().ok().filter(|absolute| known.contains(absolute)));
+        if let Some(root) = root {
+            opened.selected = Some(root);
+            continue;
+        }
         let result = open_local(&path).and_then(|repo| {
             let root = repo.root().to_owned();
             if !known.contains(&root) {

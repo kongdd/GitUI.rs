@@ -57,22 +57,29 @@ fn macos_app(launcher: &Path) -> Option<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn open_app(app: &Path, args: Vec<OsString>) -> io::Result<()> {
-    use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+    use gitui_rs::launcher_request;
 
     let cwd = env::current_dir()?;
-    let targets = args.into_iter().map(|arg| {
-        if let Some(ssh) = arg.to_str().filter(|arg| arg.starts_with("ssh://")) {
-            // Escape the entire address for Launch Services, including existing % escapes.
-            let address = utf8_percent_encode(ssh, NON_ALPHANUMERIC);
-            format!("gitui://open-ssh?url={address}").into()
+    let mut requests = Vec::new();
+    let mut targets = Vec::new();
+    for arg in args {
+        if let Some(address) = arg.to_str().filter(|arg| arg.starts_with("ssh://")) {
+            let home = env::home_dir().ok_or_else(|| io::Error::other("No user home directory"))?;
+            let (url, request) = launcher_request::create(&home, address)?;
+            requests.push(request);
+            targets.push(url.into());
         } else {
-            cwd.join(arg).into_os_string()
+            targets.push(cwd.join(arg).into_os_string());
         }
-    });
+    }
     // Launch Services can deliver requests to an already-running instance.
     let status = Command::new("open").arg("-a").arg(app).arg("--").args(targets).status()?;
     if !status.success() {
         return Err(io::Error::other(format!("open exited with {status}")));
+    }
+    // The desktop app may consume the requests after `open` returns.
+    for request in &mut requests {
+        request.disable_cleanup(true);
     }
     Ok(())
 }

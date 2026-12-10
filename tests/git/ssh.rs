@@ -78,6 +78,25 @@ fn repository_tabs_distinguish_ssh_hosts_from_local_repositories() {
 }
 
 #[test]
+fn ssh_address_matches_only_the_open_worktree() {
+    let location: SshLocation = "ssh://dev@amd:2222/projects/hello%20world".parse().unwrap();
+    let mut repo = Repository { root: location.path.clone(), ssh: None };
+    assert!(!location.matches_repository(&repo));
+    repo.ssh = Some(Connection::new(location.host.clone()).unwrap());
+    for (address, matches) in [
+        ("ssh://dev@amd:2222/projects/hello world", true),
+        ("ssh://dev@amd:2222/projects/hello%20world/", true),
+        ("ssh://other@amd:2222/projects/hello%20world", false),
+        ("ssh://dev@amd:22/projects/hello%20world", false),
+        ("ssh://dev@other:2222/projects/hello%20world", false),
+        ("ssh://dev@amd:2222/projects/other", false),
+    ] {
+        let location: SshLocation = address.parse().unwrap();
+        assert_eq!(location.matches_repository(&repo), matches, "{address}");
+    }
+}
+
+#[test]
 fn ssh_editor_commands_open_remote_urls_not_local_paths() {
     use crate::repository_app::RepositoryApps;
 

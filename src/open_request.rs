@@ -38,6 +38,14 @@ impl OpenRequest {
     pub(crate) fn from_urls(urls: Vec<String>) -> Self {
         let mut request = Self::default();
         for url in urls {
+            #[cfg(target_os = "macos")]
+            if let Some(address) = std::env::home_dir()
+                .and_then(|home| gitui_rs::launcher_request::take(&home, &url))
+                .filter(|address| address.starts_with(SSH_SCHEME))
+            {
+                request.ssh.push(SshRequest::Direct(address));
+                continue;
+            }
             if let Some(address) = url.strip_prefix(SSH_EVENT) {
                 // Leave the inner URL's escapes for SshLocation to decode.
                 if let Ok(address) = percent_decode_str(address).decode_utf8()

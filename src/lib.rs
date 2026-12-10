@@ -1,6 +1,8 @@
 pub mod ai;
 pub mod git;
 pub mod history_graph;
+#[cfg(target_os = "macos")]
+pub mod launcher_request;
 pub mod patch;
 pub mod repository_app;
 pub mod session;

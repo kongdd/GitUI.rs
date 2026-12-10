@@ -55,7 +55,7 @@ impl Workspace {
             cx,
             move || visit_ssh(&source),
             move |this, visit, window, cx| match visit {
-                SshVisit::Repository(repo) => this.open_project(window, cx, move || Ok(repo)),
+                SshVisit::Repository(repo) => this.open_resolved_ssh(repo, window, cx),
                 SshVisit::Directory(directory) => {
                     this.open_dialog(Some((address, directory)), window, cx);
                 }
@@ -144,7 +144,7 @@ impl OpenDialog {
                     }
                     Ok(SshVisit::Repository(repo)) => {
                         this.finish(window, cx, move |workspace, window, cx| {
-                            workspace.open_project(window, cx, move || Ok(repo));
+                            workspace.open_resolved_ssh(repo, window, cx);
                         })
                     }
                     Err(error) => this.show_error(error, cx),

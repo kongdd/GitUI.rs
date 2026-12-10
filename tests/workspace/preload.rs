@@ -47,6 +47,33 @@ fn batch_open_updates_inactive_badges_without_switching_tabs() {
 }
 
 #[test]
+fn reopening_local_tab_focuses_its_absolute_path_without_running_git() {
+    let dir = tempdir().unwrap();
+    let [first, second] = ["first", "second"].map(|name| repository(&dir.path().join(name)));
+    let (app, mut window) = open_workspace(dir.path(), vec![first.clone(), second.clone()]);
+    app.run_until_parked();
+    update(&mut window, |this, window, cx| this.switch_tab(0, window, cx));
+    app.run_until_parked();
+
+    update(&mut window, |this, window, cx| {
+        this.open(vec![second.clone()], window, cx);
+        assert_eq!(this.tree().unwrap().repo.root(), second);
+        assert!(!this.busy);
+    });
+
+    let alias = first.join("sub");
+    std::fs::create_dir(&alias).unwrap();
+    std::fs::rename(first.join(".git"), first.join("saved-git")).unwrap();
+    update(&mut window, |this, window, cx| this.open(vec![alias.join("..")], window, cx));
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        assert_eq!(this.tree().unwrap().repo.root(), first);
+        assert_eq!(this.tabs.len(), 2);
+        assert!(this.error.is_none());
+    });
+}
+
+#[test]
 fn switching_waits_for_the_in_flight_first_page() {
     let dir = tempdir().unwrap();
     let [target, active] = ["target", "active"].map(|name| repository(&dir.path().join(name)));

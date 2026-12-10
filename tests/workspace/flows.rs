@@ -125,6 +125,24 @@ fn open_repository_shortcut_shows_the_chooser() {
 }
 
 #[test]
+fn launcher_ssh_request_opens_without_a_prompt() {
+    let config = tempdir().unwrap();
+    let (app, mut window) = open_workspace(config.path(), Vec::new());
+    app.run_until_parked();
+
+    let request = crate::open_request::OpenRequest::from_args(["ssh://host:0/repo".into()]);
+    update(&mut window, |this, window, cx| this.open_ssh_urls(request.ssh, window, cx));
+    app.run_until_parked();
+
+    assert!(!app.has_pending_prompt());
+    inspect(&window, |this, _| {
+        assert!(!this.busy);
+        assert!(this.pending_ssh.is_empty());
+        assert_eq!(this.error.as_deref(), Some("Invalid SSH port."));
+    });
+}
+
+#[test]
 fn external_ssh_requests_require_separate_confirmation() {
     let config = tempdir().unwrap();
     let (app, mut window) = open_workspace(config.path(), Vec::new());

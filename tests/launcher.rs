@@ -6,7 +6,7 @@ use std::{
     process::Command,
 };
 
-use percent_encoding::percent_decode_str;
+use gitui_rs::launcher_request;
 
 #[test]
 fn opens_current_directory_or_the_requested_paths_and_ssh_urls() {
@@ -44,6 +44,7 @@ fn opens_current_directory_or_the_requested_paths_and_ssh_urls() {
             .args(args)
             .current_dir(&cwd)
             .env("GITUI_APP", app)
+            .env("HOME", &root)
             .env("PATH", &root)
             .output()
             .unwrap();
@@ -53,9 +54,12 @@ fn opens_current_directory_or_the_requested_paths_and_ssh_urls() {
         let app = if app.is_empty() { bundle.to_str().unwrap() } else { app };
         assert_eq!(lines.by_ref().take(3).collect::<Vec<_>>(), ["-a", app, "--"]);
         let targets_from_open = lines.map(|target| {
-            if let Some(url) = target.strip_prefix("gitui://open-ssh?url=") {
-                assert!(!url.contains([' ', '#', '?', '&']), "{url}");
-                percent_decode_str(url).decode_utf8().unwrap()
+            if target.starts_with("gitui://") {
+                assert!(!target.contains("ssh://"));
+                let address =
+                    launcher_request::take(&root, target).expect("valid launcher request");
+                assert!(launcher_request::take(&root, target).is_none(), "replayed request");
+                address
             } else {
                 target.into()
             }
