@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 app=/Applications/GitUI.app
 
 app_running() {
-    pgrep -q -u "$(id -u)" -f '^/Applications/GitUI[.]app/Contents/MacOS/gitui-rs($| )'
+    pgrep -q -u "$(id -u)" -f '^/Applications/GitUI[.]app/Contents/MacOS/gitui(-rs)?($| )'
 }
 
 quit_installed_app() {
@@ -35,9 +35,15 @@ JXA
 quit_installed_app
 ditto target/GitUI.app "$app"
 codesign --verify --strict "$app"
-launcher="$HOME/.local/bin/gitui"
-mkdir -p "$(dirname "$launcher")"
-if [ ! -e "$launcher" ] && [ ! -L "$launcher" ]; then
-    ln -s "$app/Contents/Resources/gitui" "$launcher"
+bin="$HOME/.local/bin"
+mkdir -p "$bin"
+for executable in Resources/gitui MacOS/gitui-launcher MacOS/herdr-gitui; do
+    link="$bin/${executable##*/}"
+    if [ ! -e "$link" ] && [ ! -L "$link" ]; then
+        ln -s "$app/Contents/$executable" "$link"
+    fi
+done
+if ! "$app/Contents/MacOS/herdr-gitui" --update; then
+    echo "GitUI installed; could not update the Herdr plugin." >&2
 fi
 open "$app"

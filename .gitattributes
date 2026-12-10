@@ -1,0 +1,4 @@
+# The Herdr updater compares these embedded files against release fingerprints.
+herdr/*.js text eol=lf
+herdr/mod.json text eol=lf
+tests/fixtures/herdr-repository-16518b7.js text eol=lf

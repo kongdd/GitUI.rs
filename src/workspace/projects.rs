@@ -322,7 +322,10 @@ impl Workspace {
             return;
         }
         let paths = std::mem::take(&mut self.pending_paths);
-        if let Some(index) = self.last_open_local_tab(&paths) {
+        if let Some((last, earlier)) = paths.split_last()
+            && let Some(index) = self.local_tab_index(last)
+            && earlier.iter().all(|path| self.local_tab_index(path).is_some())
+        {
             self.focus_open_tab(index, window, cx);
             if !self.busy {
                 self.open_pending_ssh(window, cx);
@@ -354,15 +357,6 @@ impl Workspace {
                 this.preload_tabs(start, cx);
             },
         );
-    }
-
-    fn last_open_local_tab(&self, paths: &[PathBuf]) -> Option<usize> {
-        let (last, earlier) = paths.split_last()?;
-        if earlier.iter().all(|path| self.local_tab_index(path).is_some()) {
-            self.local_tab_index(last)
-        } else {
-            None
-        }
     }
 
     fn local_tab_index(&self, path: &Path) -> Option<usize> {

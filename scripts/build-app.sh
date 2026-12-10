@@ -16,14 +16,18 @@ build_app() {
     app=target/GitUI.app
     cargo build --locked --release --target-dir target "$@"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-    cp target/release/gitui target/release/gitui-rs "$app/Contents/MacOS/"
+    cp target/release/gitui "$app/Contents/MacOS/gitui-rs"
+    cp target/release/gitui-launcher target/release/herdr-gitui "$app/Contents/MacOS/"
     cp assets/Info.plist "$app/Contents/"
-    # Keep existing external links to the launcher working.
-    ln -sfn ../MacOS/gitui "$app/Contents/Resources/gitui"
+    # Keep both legacy launcher paths working, including saved Herdr layouts.
+    ln -sfn gitui-launcher "$app/Contents/MacOS/gitui"
+    ln -sfn ../MacOS/gitui-launcher "$app/Contents/Resources/gitui"
     ./scripts/build-icon.sh "$app/Contents/Resources/GitUI.icns"
-    codesign --force --options runtime --sign "$SIGN_IDENTITY" "$app/Contents/MacOS/gitui"
+    for bin in gitui-launcher herdr-gitui; do
+        codesign --force --options runtime --sign "$SIGN_IDENTITY" "$app/Contents/MacOS/$bin"
+    done
     codesign --force --options runtime --sign "$SIGN_IDENTITY" "$app"
-    codesign --verify --strict "$app"
+    codesign --verify --deep --strict "$app"
     codesign -d -r- "$app"
 }
 

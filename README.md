@@ -6,6 +6,7 @@
 用 Rust + GPUI 构建的 macOS / Windows Git 客户端。三栏显示位置、提交历史和详情。支持查看文件 Diff、按文件暂存／取消暂存和提交。冲突仅提示，不在应用内解决。
 
 在 Herdr App 的 Changes 面板打开仓库，见 [herdr-gitui 插件及安装说明](herdr/README.md)。
+在 VS Code 按 **Cmd+Shift+G**（macOS）或 **Ctrl+Shift+G**（Windows）打开当前项目，见 [GitUI 扩展及安装说明](vscode/README.md)。
 
 ```sh
 cargo run -- /path/to/repository
@@ -17,6 +18,8 @@ cargo test
 提交历史右键 **Edit** 可修改提交、合并、换序或丢弃。**⌘单击** 多选，**⇧单击** 选择范围。当前分支可达的提交（含合并提交）都可修改消息，不影响其他分支、工作区或暂存区。其他改写仅支持线性历史，需先提交或 stash 改动。所有改写都不会自动推送。修改提交内容时，编辑并暂存文件后点 **Continue Rebase**，或点 **Abort Rebase** 还原。
 
 Diff 自动高亮源码。统一视图自动折行，Markdown 保留标记与完整链接。右击差异块标题或代码行，可复制相对地址（如 `src/main.rs:12-18` 或 `src/main.rs:15`）。在 macOS 和 Windows 上，本地仓库的未暂存和未跟踪文件还可用 VS Code 或 Zed 打开并跳到对应行。
+
+整文件 **Discard / Discard All** 需点两次。确认时若任一文件内容已变，本次操作取消。恢复暂存区版本前，原文件会移入废纸篓；此后若编辑器重新创建了同名文件，GitUI 不会强制覆盖。
 
 拖动 Locations 和 Commits 的右侧分隔线可调整宽度。侧栏宽度和 Locations 的显示状态保存在 `~/.config/gitui/settings.json`，重启后恢复。
 
@@ -34,7 +37,7 @@ Diff 自动高亮源码。统一视图自动折行，Markdown 保留标记与完
 
 ### Windows x64
 
-安装 [Git for Windows](https://gitforwindows.org/) 并将 `git.exe` 加入 PATH。下载 CI 产物 `GitUI-Windows-x64`，将 `gitui.exe` 与 `gitui-rs.exe` 解压到同一目录，并将该目录加入 `PATH`。在终端运行 `gitui 'C:\path\to\repo'` 打开本地仓库，或运行 `gitui 'ssh://user@host:2222/srv/repo'` 打开 SSH 工作树（需 OpenSSH 客户端）。用 **Ctrl** 代替 **⌘**。设置和会话保存在 `%LOCALAPPDATA%\GitUI`；移除未跟踪文件时送入回收站。
+安装 [Git for Windows](https://gitforwindows.org/) 并将 `git.exe` 加入 PATH。下载 CI 产物 `GitUI-Windows-x64`，将主程序 `gitui.exe` 与命令行启动器 `gitui-launcher.exe` 解压到同一目录，并将该目录加入 `PATH`。在终端运行 `gitui-launcher 'C:\path\to\repo'` 打开本地仓库，或运行 `gitui-launcher 'ssh://user@host:2222/srv/repo'` 打开 SSH 工作树（需 OpenSSH 客户端）。用 **Ctrl** 代替 **⌘**。设置和会话保存在 `%LOCALAPPDATA%\GitUI`；移除未跟踪文件时送入回收站。
 Windows 暂不提供工具栏的「在其他应用中打开」或钥匙串集成；AI 密钥可通过 `GITUI_AI_API_KEY` 设置。SSH 需要 PATH 中有 OpenSSH；Windows 不复用 SSH 连接，且只能浏览可用 UTF-8 表示、不含反斜杠或冒号的远端目录。
 
 ### macOS 安装
@@ -47,7 +50,7 @@ SIGN_IDENTITY=<证书指纹> ./scripts/deploy-app.sh --no-trial
 
 本地开发使用 `--no-trial`，不检查试用期，也不修改已有记录。CI 发布启用 `--features trial`；手动打包发布版使用 `./scripts/build-app.sh --trial`。
 
-安装后，在终端运行 `gitui` 默认打开当前目录所属的仓库。也可指定 `gitui /path/to/repository`，支持相对路径和多个仓库标签。命令安装在 `~/.local/bin`。
+安装后，在终端运行 `gitui` 默认打开当前目录所属的仓库。也可指定 `gitui /path/to/repository`，支持相对路径和多个仓库标签。`gitui` 和 `herdr-gitui` 均安装在 `~/.local/bin`。
 通过 SSH 打开远端仓库：`gitui 'ssh://user@host:2222/path/to/repo'`。已打开的 SSH 仓库会直接切到对应标签页；新地址通过 `gitui` 命令连接时无需额外确认。路径中的特殊字符可用百分号编码，例如空格写作 `%20`、`%` 写作 `%25`。
 
 ### 通过 SSH 打开仓库

@@ -2,10 +2,14 @@
 name = "gitui-rs"
 version = "0.1.0"
 edition = "2024"
-default-run = "gitui-rs"
+default-run = "gitui"
 
 [[bin]]
 name = "gitui"
+path = "src/main.rs"
+
+[[bin]]
+name = "gitui-launcher"
 path = "cli/gitui-launcher.rs"
 
 [[bin]]
@@ -36,6 +40,7 @@ percent-encoding = "2"
 resvg = { version = "0.49", default-features = false, features = ["system-fonts", "text"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
 similar = "3.2.1"
 syntect = { version = "5.3", default-features = false }
 tempfile = "3"
@@ -58,11 +63,14 @@ windows-sys = { version = "0.61", features = [
     "Win32_Globalization",
     "Win32_NetworkManagement_WNet",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_Storage_InstallableFileSystems",
     "Win32_System_JobObjects",
+    "Win32_System_Pipes",
     "Win32_System_Threading",
     "Win32_System_WindowsProgramming",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]

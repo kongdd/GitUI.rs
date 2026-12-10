@@ -8,7 +8,11 @@ const MAIN: &str =
     r#"{"id":"changes","type":"block","content":{"mod":"changes","props":{"bare":true}}}"#;
 
 fn installer(dir: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_herdr-gitui"));
+    let executable = dir.join(format!("herdr-gitui{}", std::env::consts::EXE_SUFFIX));
+    if !executable.exists() {
+        fs::copy(env!("CARGO_BIN_EXE_herdr-gitui"), &executable).unwrap();
+    }
+    let mut command = Command::new(executable);
     command.current_dir(dir).env("HERDR_APP_HOME", dir).env_remove("XDG_CONFIG_HOME");
     command
 }
@@ -49,6 +53,20 @@ fn default_install_embeds_mod_and_leaves_source_intact() {
 }
 
 #[test]
+fn installer_finds_the_launcher_next_to_it() {
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    source(home, "main-graph", MAIN);
+    let launcher = home.join(format!("gitui-launcher{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_gitui-launcher"), &launcher).unwrap();
+    let output = installer(home).arg("main-graph").output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let layout = read_layout(home, "main-graph-gitui");
+    let path = Path::new(layout["children"][0]["content"]["props"]["gitui"].as_str().unwrap());
+    assert_eq!(path.canonicalize().unwrap(), launcher.canonicalize().unwrap());
+}
+
+#[test]
 fn named_layout_preserves_settings_and_stores_absolute_launcher_path() {
     let temp = tempdir().unwrap();
     let home = temp.path();
@@ -83,6 +101,68 @@ fn named_layout_preserves_settings_and_stores_absolute_launcher_path() {
         installed["options"].as_object().unwrap().keys().collect::<Vec<_>>(),
         ["zed", "alpha"]
     );
+}
+
+#[test]
+fn update_replaces_managed_files_without_touching_the_layout() {
+    use sha2::{Digest, Sha256};
+
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    let dir = home.join("mods/gitui");
+    fs::create_dir_all(&dir).unwrap();
+    // Record the files in a different order from the bundle.
+    let mut old = String::new();
+    for name in ["repository.js", "mod.json", "main.js"] {
+        fs::write(dir.join(name), name).unwrap();
+        old.push_str(&format!("{name} {:x}\n", Sha256::digest(name)));
+    }
+    let marker = dir.join(".gitui-managed");
+    fs::write(&marker, &old).unwrap();
+    source(home, "main-gitui", "custom layout");
+
+    // One file already matches the bundle, as after an interrupted update.
+    fs::write(dir.join("mod.json"), include_bytes!("../herdr/mod.json")).unwrap();
+    assert!(installer(home).arg("--update").output().unwrap().status.success());
+    assert_eq!(fs::read(dir.join("main.js")).unwrap(), include_bytes!("../herdr/main.js"));
+    assert_eq!(
+        fs::read(dir.join("repository.js")).unwrap(),
+        include_bytes!("../herdr/repository.js")
+    );
+    assert_ne!(fs::read_to_string(marker).unwrap(), old);
+    assert_eq!(fs::read_to_string(home.join("layouts/main-gitui.json")).unwrap(), "custom layout");
+}
+
+#[test]
+fn update_adopts_the_unmodified_pre_manifest_plugin() {
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    let dir = home.join("mods/gitui");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("mod.json"), include_bytes!("../herdr/mod.json")).unwrap();
+    fs::write(dir.join("main.js"), include_bytes!("../herdr/main.js")).unwrap();
+    let repository = dir.join("repository.js");
+    fs::write(&repository, include_bytes!("fixtures/herdr-repository-16518b7.js")).unwrap();
+
+    assert!(installer(home).arg("--update").output().unwrap().status.success());
+    assert_eq!(fs::read(repository).unwrap(), include_bytes!("../herdr/repository.js"));
+    assert!(dir.join(".gitui-managed").is_file());
+}
+
+#[test]
+fn update_does_not_install_or_overwrite_custom_files() {
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    let run = || assert!(installer(home).arg("--update").output().unwrap().status.success());
+    run();
+    assert!(!home.join("mods").exists());
+
+    source(home, "main", MAIN);
+    assert!(installer(home).output().unwrap().status.success());
+    let file = home.join("mods/gitui/main.js");
+    fs::write(&file, "custom plugin").unwrap();
+    run();
+    assert_eq!(fs::read_to_string(file).unwrap(), "custom plugin");
 }
 
 #[test]

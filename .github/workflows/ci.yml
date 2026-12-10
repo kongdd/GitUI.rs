@@ -3,6 +3,7 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,12 +17,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - name: Check formatting
-        run: cargo fmt --all --check
-      - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cargo-llvm-cov
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Build and test editor integrations
+        run: |
+          npm ci --prefix vscode
+          npm run --prefix vscode build
+          node --test tests/*.test.mjs
+      - uses: taiki-e/install-action@cargo-llvm-cov
       - name: Test with coverage
-        run: cargo llvm-cov --workspace --lcov --output-path lcov.info
+        run: |
+          cargo fmt --all --check
+          cargo llvm-cov --workspace --lcov --output-path lcov.info
       - name: Upload coverage
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: codecov/codecov-action@v6
@@ -29,6 +37,23 @@ jobs:
           files: lcov.info
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
+      - name: Package VS Code extension
+        working-directory: vscode
+        run: npx --yes @vscode/vsce@4.1.1 package --no-dependencies --out "$RUNNER_TEMP/gitui.vsix"
+      - uses: actions/upload-artifact@v4
+        with: { name: GitUI-VSCode, path: '${{ runner.temp }}/gitui.vsix', if-no-files-found: error }
+      - name: Package Herdr installers
+        run: |
+          cargo build --release --locked --features trial --bin herdr-gitui \
+            --target aarch64-apple-darwin --target x86_64-apple-darwin
+          for arch in aarch64 x86_64; do
+            mkdir -p "package/$arch"
+            cp herdr/README.md "target/$arch-apple-darwin/release/herdr-gitui" "package/$arch/"
+          done
+      - uses: actions/upload-artifact@v4
+        with: { name: herdr-gitui-macOS-arm64, path: package/aarch64, if-no-files-found: error }
+      - uses: actions/upload-artifact@v4
+        with: { name: herdr-gitui-macOS-x64, path: package/x86_64, if-no-files-found: error }
 
   windows:
     name: Test (Windows x64)
@@ -41,11 +66,21 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --all-targets --no-fail-fast
       - name: Build release
-        run: cargo build --locked --release --features trial
+        run: |
+          cargo build --locked --release --features trial
+          Copy-Item herdr/README.md target/release/
       - uses: actions/upload-artifact@v4
         with:
           name: GitUI-Windows-x64
           path: |
             target/release/gitui.exe
-            target/release/gitui-rs.exe
+            target/release/gitui-launcher.exe
+            target/release/herdr-gitui.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: herdr-gitui-Windows-x64
+          path: |
+            target/release/herdr-gitui.exe
+            target/release/README.md
           if-no-files-found: error

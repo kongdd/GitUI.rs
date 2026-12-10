@@ -1,8 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod open_request;
-#[cfg(all(feature = "trial", not(debug_assertions)))]
+#[cfg(any(windows, all(feature = "trial", not(debug_assertions))))]
 mod startup_error;
+#[cfg(windows)]
+mod windows_instance;
 mod workspace;
 
 use std::time::Duration;
@@ -21,6 +23,13 @@ actions!(
 );
 
 fn main() {
+    #[cfg(windows)]
+    let instance = match windows_instance::acquire() {
+        Ok(Some(instance)) => instance,
+        Ok(None) => return,
+        Err(error) => windows_startup_error(error),
+    };
+
     #[cfg(all(feature = "trial", not(debug_assertions)))]
     if let Err(error) = check_trial() {
         startup_error::show("GitUI Trial", &format!("{error:#}"));
@@ -30,6 +39,10 @@ fn main() {
     let OpenRequest { paths, ssh } = OpenRequest::from_args(std::env::args_os().skip(1));
     let startup = Startup::start(paths);
     let (incoming, requests) = async_channel::unbounded();
+    #[cfg(windows)]
+    if let Err(error) = windows_instance::listen(&instance, incoming.clone()) {
+        windows_startup_error(error);
+    }
     let app = gpui_platform::application().with_assets(gpui_kit_assets::Assets);
     let reopen = incoming.clone();
     app.on_open_urls(move |urls| {
@@ -76,6 +89,12 @@ fn main() {
         })
         .detach();
     });
+}
+
+#[cfg(windows)]
+fn windows_startup_error(error: std::io::Error) -> ! {
+    startup_error::show("GitUI", &format!("Could not start or reuse GitUI: {error}"));
+    std::process::exit(1);
 }
 
 #[cfg(all(feature = "trial", not(debug_assertions)))]

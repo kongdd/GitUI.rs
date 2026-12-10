@@ -13,7 +13,7 @@ function output(result) {
   return result.stdout;
 }
 
-export async function openRepository({ cwd, on }, exec, hc, launcher = "gitui") {
+export async function openRepository({ cwd, on }, exec, hc, launcher = "gitui-launcher") {
   if (!cwd) throw new Error("No repository folder selected");
   const root = output(await exec("git", ["rev-parse", "--show-toplevel"], { on, cwd }))
     .replace(/\r?\n$/, "");

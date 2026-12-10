@@ -23,13 +23,13 @@ for (const [label, on, root, target] of [
     await openRepository({ cwd, on }, exec, hc);
     assert.deepEqual(calls, [
       ["git", ["rev-parse", "--show-toplevel"], { on, cwd }],
-      ["gitui", [target]],
+      ["gitui-launcher", [target]],
     ]);
   });
 }
 
 test("Windows launcher and worktree paths are passed unchanged", async () => {
-  const launcher = "C:\\User Apps\\GitUI\\gitui.exe";
+  const launcher = "C:\\User Apps\\GitUI\\gitui-launcher.exe";
   const root = "C:/用户/My Repo #1";
   const calls = [];
   await openRepository({ cwd, on: null }, async (...args) => {

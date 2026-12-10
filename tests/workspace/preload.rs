@@ -59,6 +59,13 @@ fn reopening_local_tab_focuses_its_absolute_path_without_running_git() {
         this.open(vec![second.clone()], window, cx);
         assert_eq!(this.tree().unwrap().repo.root(), second);
         assert!(!this.busy);
+
+        this.error = Some("keep this error".into());
+        this.open(vec![first.clone(), second.clone()], window, cx);
+        assert_eq!(this.tree().unwrap().repo.root(), second);
+        assert_eq!(this.error.as_deref(), Some("keep this error"));
+        assert!(!this.busy);
+        this.error = None;
     });
 
     let alias = first.join("sub");

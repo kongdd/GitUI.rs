@@ -1,16 +1,26 @@
 //! Installs the Herdr plugin and creates a layout with an Open in GitUI button.
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::env;
 use std::error::Error;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{self, Path, PathBuf};
 use std::process::ExitCode;
+use tempfile::NamedTempFile;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-const USAGE: &str = "Usage: herdr-gitui [layout (default: main)] [--gitui <launcher executable>]";
+const USAGE: &str = "Usage: herdr-gitui [layout (default: main)] [--gitui <launcher executable>]\n       herdr-gitui --update";
+const MANAGED: &str = ".gitui-managed";
+// The first installer (16518b7) did not write a manifest.
+const LEGACY_MANIFEST: &str = concat!(
+    "mod.json e8e0a91d23a0addf19f9f4dab48f597f252a1d44e5063e4d6ae884a88cbf735d\n",
+    "main.js e838500419e87f103355c5c022dd340e304ce18623e38916bd62d3fa9551f969\n",
+    "repository.js e8e61a0891983c12fcee6b81792d6d294e571e75c56678ca3d1ba0d349b9451d\n",
+);
 const MOD_FILES: &[(&str, &[u8])] = &[
     ("mod.json", include_bytes!("../herdr/mod.json")),
     ("main.js", include_bytes!("../herdr/main.js")),
@@ -96,6 +106,59 @@ fn write_new(path: &Path, data: &[u8]) -> Result<()> {
     write().map_err(|err| format!("{}: {err}", path.display()).into())
 }
 
+fn fingerprint(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn bundled_manifest() -> String {
+    MOD_FILES.iter().map(|&(name, bytes)| format!("{name} {}\n", fingerprint(bytes))).collect()
+}
+
+fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = NamedTempFile::new_in(path.parent().expect("mod file has a parent"))?;
+    file.write_all(bytes)?;
+    file.persist(path)?;
+    Ok(())
+}
+
+fn update_mod(home: &Path) -> Result<()> {
+    let dir = home.join("mods/gitui");
+    if !dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return Ok(());
+    }
+    let marker = dir.join(MANAGED);
+    let recorded = match fs::read_to_string(&marker) {
+        Ok(manifest) => manifest,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => LEGACY_MANIFEST.into(),
+        Err(error) => return Err(error.into()),
+    };
+    let hashes: HashMap<_, _> = recorded.lines().filter_map(|line| line.split_once(' ')).collect();
+    let mut changes = Vec::new();
+    for &(name, bytes) in MOD_FILES {
+        let path = dir.join(name);
+        if !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+            return Ok(());
+        }
+        let current = fs::read(&path)?;
+        if current == bytes {
+            continue;
+        }
+        if hashes.get(name).copied() != Some(fingerprint(&current).as_str()) {
+            eprintln!("herdr-gitui: skipping modified or unmanaged file {}", path.display());
+            return Ok(());
+        }
+        changes.push((path, bytes));
+    }
+    for (path, bytes) in changes {
+        replace(&path, bytes)?;
+    }
+    let bundled = bundled_manifest();
+    if recorded != bundled {
+        replace(&marker, bundled.as_bytes())?;
+    }
+    Ok(())
+}
+
 fn install(home: &Path, name: &str, gitui: Option<&Path>) -> Result<()> {
     if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', ':']) {
         return Err("pass a layout name, not a path".into());
@@ -136,6 +199,7 @@ fn install(home: &Path, name: &str, gitui: Option<&Path>) -> Result<()> {
         for (name, bytes) in MOD_FILES {
             write_new(&mod_dir.join(name), bytes)?;
         }
+        write_new(&mod_dir.join(MANAGED), bundled_manifest().as_bytes())?;
         write_new(&target, &data)
     };
     if let Err(err) = write() {
@@ -149,7 +213,13 @@ fn install(home: &Path, name: &str, gitui: Option<&Path>) -> Result<()> {
 fn run() -> Result<()> {
     let mut layout = None;
     let mut gitui = None;
-    let mut args = env::args_os().skip(1);
+    let mut args = env::args_os().skip(1).peekable();
+    if args.next_if(|arg| arg == "--update").is_some() {
+        if args.next().is_some() {
+            return Err(USAGE.into());
+        }
+        return update_mod(&app_home()?);
+    }
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("-h" | "--help") => {
@@ -165,6 +235,12 @@ fn run() -> Result<()> {
             _ => return Err(USAGE.into()),
         }
     }
+    let gitui = gitui.or_else(|| {
+        let launcher = env::current_exe()
+            .ok()?
+            .with_file_name(format!("gitui-launcher{}", env::consts::EXE_SUFFIX));
+        launcher.is_file().then_some(launcher)
+    });
     install(&app_home()?, layout.as_deref().unwrap_or("main"), gitui.as_deref())
 }
 

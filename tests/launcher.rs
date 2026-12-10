@@ -20,27 +20,35 @@ fn opens_current_directory_or_the_requested_paths_and_ssh_urls() {
     fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
 
     let bundle = root.join("GitUI.app");
-    let launcher = bundle.join("Contents/MacOS/gitui");
-    let legacy_launcher = bundle.join("Contents/Resources/gitui");
+    let launcher = bundle.join("Contents/MacOS/gitui-launcher");
+    let resource_launcher = bundle.join("Contents/Resources/gitui");
+    let legacy_launcher = bundle.join("Contents/MacOS/gitui");
     fs::create_dir_all(launcher.parent().unwrap()).unwrap();
-    fs::create_dir_all(legacy_launcher.parent().unwrap()).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_gitui"), launcher).unwrap();
-    symlink("../MacOS/gitui", &legacy_launcher).unwrap();
+    fs::create_dir_all(resource_launcher.parent().unwrap()).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_gitui-launcher"), launcher).unwrap();
+    symlink("../MacOS/gitui-launcher", &resource_launcher).unwrap();
+    symlink("gitui-launcher", &legacy_launcher).unwrap();
 
     let ssh = "ssh://dev@[::1]:2222/仓库 raw\n%20%23%2525?#'+.git";
     let relative = "other repo #%.git";
     let relative_path = cwd.join(relative);
     let relative_path = relative_path.to_str().unwrap();
-    for (app, args, targets) in [
-        ("", &[][..], vec![cwd.to_str().unwrap()]),
-        ("", &[relative, "/another/repo"][..], vec![relative_path, "/another/repo"]),
+    for (entry, app, args, targets) in [
+        (&resource_launcher, "", &[][..], vec![cwd.to_str().unwrap()]),
         (
+            &legacy_launcher,
+            "",
+            &[relative, "/another/repo"][..],
+            vec![relative_path, "/another/repo"],
+        ),
+        (
+            &legacy_launcher,
             "/tmp/User Apps/GitUI.app",
             &[ssh, relative, "/another/repo"][..],
             vec![ssh, relative_path, "/another/repo"],
         ),
     ] {
-        let output = Command::new(&legacy_launcher)
+        let output = Command::new(entry)
             .args(args)
             .current_dir(&cwd)
             .env("GITUI_APP", app)

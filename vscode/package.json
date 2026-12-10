@@ -1,0 +1,45 @@
+{
+  "name": "gitui",
+  "displayName": "GitUI",
+  "description": "Open the current project in the GitUI desktop app.",
+  "version": "0.1.0",
+  "publisher": "kongdd",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kongdd/GitUI.rs.git",
+    "directory": "vscode"
+  },
+  "engines": {
+    "vscode": "^1.74.0"
+  },
+  "categories": ["Other"],
+  "extensionKind": ["ui"],
+  "main": "./dist/extension.js",
+  "files": ["dist/"],
+  "scripts": {
+    "build": "tsc",
+    "vscode:prepublish": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "~16.18.0",
+    "@types/vscode": "1.74.0",
+    "typescript": "~5.9.3"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "gitui.openProject",
+        "category": "GitUI",
+        "title": "Open Project"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "gitui.openProject",
+        "key": "ctrl+shift+g",
+        "mac": "cmd+shift+g",
+        "when": "workspaceFolderCount > 0 && !remoteName && (isMac || isWindows)"
+      }
+    ]
+  }
+}

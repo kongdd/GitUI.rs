@@ -31,7 +31,7 @@ fn main() -> io::Result<()> {
         return open_app(&app, args);
     }
 
-    let gui = launcher.with_file_name(format!("gitui-rs{}", env::consts::EXE_SUFFIX));
+    let gui = launcher.with_file_name(format!("gitui{}", env::consts::EXE_SUFFIX));
     // Keep the GUI from holding open pipes owned by the launcher's caller.
     Command::new(gui)
         .args(args)
