@@ -3,7 +3,8 @@ use gpui::{
     StyleRefinement, WeakEntity, Window, canvas, fill, point, prelude::*, px, rgb, size,
 };
 
-use super::{INK, PAPER, Workspace, WorkspaceHeader, column};
+use super::{INK, PAPER, Update, Workspace, WorkspaceHeader, column};
+use crate::{CloseRepository, OpenRepository, OpenSettings, Refresh};
 
 const LINE_COLOR: u32 = 0x0066cc;
 const LINE_WIDTH: Pixels = px(2.);
@@ -21,6 +22,19 @@ impl Render for WorkspaceWindow {
             .text_color(rgb(INK))
             .text_size(px(13.))
             .line_height(px(18.))
+            .on_action(cx.listener(|this, _: &OpenRepository, window, cx| {
+                this.0.update(cx, |workspace, cx| workspace.choose(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
+                this.0.update(cx, Workspace::open_settings);
+            }))
+            .on_action(cx.listener(|this, _: &Refresh, window, cx| {
+                this.0.update(cx, |workspace, cx| workspace.update(Update::Refresh, window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &CloseRepository, window, cx| {
+                this.0
+                    .update(cx, |workspace, cx| workspace.close_tab(workspace.active, window, cx));
+            }))
             .child(track_drag(drag.clone()))
             .child(workspace.header.clone().cached(WorkspaceHeader::style()))
             .child(self.0.clone().cached(StyleRefinement::default().flex_1().min_h_0().w_full()))

@@ -19,7 +19,17 @@ use workspace::{Startup, Workspace, WorkspaceWindow};
 
 actions!(
     gitui,
-    [OpenRepository, CloseRepository, OpenSettings, Refresh, Quit, PreviousFile, NextFile]
+    [
+        OpenRepository,
+        CloseRepository,
+        OpenSettings,
+        Refresh,
+        Quit,
+        PreviousFile,
+        NextFile,
+        PreviousRepository,
+        NextRepository
+    ]
 );
 
 fn main() {
@@ -135,6 +145,8 @@ fn bind_shortcuts(cx: &mut App) {
     cx.bind_keys(shortcuts.into_iter().chain([
         KeyBinding::new("left", PreviousFile, Some("GitUI && !Input")),
         KeyBinding::new("right", NextFile, Some("GitUI && !Input")),
+        KeyBinding::new("left", PreviousRepository, Some("RepositoryTabs")),
+        KeyBinding::new("right", NextRepository, Some("RepositoryTabs")),
     ]));
 }
 

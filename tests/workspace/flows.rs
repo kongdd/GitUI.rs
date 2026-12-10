@@ -1419,6 +1419,32 @@ fn drag_tab(
 }
 
 #[test]
+fn arrow_keys_follow_focus_between_repository_tabs_and_files() {
+    let dir = tempdir().unwrap();
+    let repos = ["first", "second", "third"].map(|name| repository(&dir.path().join(name)));
+    fs::write(repos[2].join("file.txt"), "new content\n").unwrap();
+    let (app, mut window) = open_workspace(dir.path(), repos.to_vec());
+    app.run_until_parked();
+
+    window.simulate_keystroke("right");
+    inspect(&window, |this, _| {
+        assert_eq!(this.active, 2);
+        assert_eq!(this.tree().unwrap().detail_file, Some(0));
+    });
+
+    let active_tab = tab_point(tab_bounds(&window, 2));
+    window.simulate_click(active_tab, MouseButton::Left);
+    for (key, active) in [("right", 2), ("left", 1), ("left", 0), ("left", 0), ("right", 1)] {
+        window.simulate_keystroke(key);
+        app.run_until_parked();
+        inspect(&window, |this, _| assert_eq!(this.tree().unwrap().repo.root(), repos[active]));
+    }
+
+    dispatch(&mut window, CloseRepository);
+    inspect(&window, |this, _| assert_eq!(this.tabs.len(), 2));
+}
+
+#[test]
 fn dragging_repository_tabs_preserves_selection_and_saves_order() {
     let dir = tempdir().unwrap();
     let [first, second, third] =

@@ -31,7 +31,7 @@ use gpui_component::{
 };
 
 use super::{Page, Update, Workspace, Worktree};
-use crate::{CloseRepository, NextFile, OpenRepository, OpenSettings, PreviousFile, Refresh};
+use crate::{NextFile, PreviousFile};
 
 const PAPER: u32 = 0xf9fafb;
 const UNTRACKED: u32 = 0xdde1e4;
@@ -75,16 +75,6 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &NextFile, window, cx| {
                 this.step_file(FileDirection::Next, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &OpenRepository, window, cx| this.choose(window, cx)))
-            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
-            .on_action(
-                cx.listener(|this, _: &Refresh, window, cx| {
-                    this.update(Update::Refresh, window, cx)
-                }),
-            )
-            .on_action(cx.listener(|this, _: &CloseRepository, window, cx| {
-                this.close_tab(this.active, window, cx);
             }))
             .when_some(self.tree(), |root, tree| root.child(self.toolbar(tree, window, cx)))
             .children(

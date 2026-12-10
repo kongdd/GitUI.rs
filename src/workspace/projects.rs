@@ -92,6 +92,12 @@ impl ProjectTab {
 }
 
 impl Workspace {
+    pub(super) fn step_tab(&mut self, offset: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.active.checked_add_signed(offset) {
+            self.switch_tab(index, window, cx);
+        }
+    }
+
     pub(super) fn switch_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy || (self.active == index && self.tab().is_some()) {
             return;
@@ -172,7 +178,9 @@ impl Workspace {
         self.sync_status = None;
         self.update_title(window);
         self.tab_scroll.scroll_to_item(index);
-        self.focus.focus(window, cx);
+        if self.tabs.is_empty() || !self.tab_focus.is_focused(window) {
+            self.focus.focus(window, cx);
+        }
         cx.notify();
     }
 

@@ -16,7 +16,10 @@ use super::{
     CHIP_FONT_SIZE, MUTED, PANE_HEADER_HEIGHT, PAPER, Workspace, Worktree, band, column,
     push_menu::PushMenu, row,
 };
-use crate::workspace::{ErrorPanel, ProjectTab, Update};
+use crate::{
+    NextRepository, PreviousRepository,
+    workspace::{ErrorPanel, ProjectTab, Update},
+};
 
 const TAB_STRIP: u32 = 0xa8b1b9;
 const TAB_HEIGHT: f32 = 32.;
@@ -138,9 +141,22 @@ impl Workspace {
             .h(px(TAB_HEIGHT))
             .flex_shrink_0()
             .bg(rgb(TAB_STRIP))
-            .child(tab_strip("repositories", &self.tab_scroll).children(
-                self.tabs.iter().enumerate().map(|(index, tab)| self.repo_tab(index, tab, cx)),
-            ))
+            .child(
+                tab_strip("repositories", &self.tab_scroll)
+                    .key_context("RepositoryTabs")
+                    .on_action(cx.listener(|this, _: &PreviousRepository, window, cx| {
+                        this.step_tab(-1, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &NextRepository, window, cx| {
+                        this.step_tab(1, window, cx)
+                    }))
+                    .children(
+                        self.tabs
+                            .iter()
+                            .enumerate()
+                            .map(|(index, tab)| self.repo_tab(index, tab, cx)),
+                    ),
+            )
             .child(
                 row().h_full().border_l_1().border_color(rgb(0x95a0a9)).child(
                     icon_button("open", "Open Repository…", ADD, !self.busy)
@@ -168,8 +184,9 @@ impl Workspace {
         let reorderable = !self.busy && self.tabs.len() > 1;
         let active = self.active == index;
         let drag = self.tab_drag.clone();
-        let select =
-            cx.listener(move |this, _: &(), window, cx| this.switch_tab(index, window, cx));
+        let select = cx.listener(move |this, _: &(), window, cx| {
+            this.select_repo_tab(index, window, cx);
+        });
         row()
             .id(("repository", id))
             .h_full()
@@ -186,6 +203,7 @@ impl Workspace {
                     .role(Role::Tab)
                     .aria_label(name.clone())
                     .aria_selected(active)
+                    .when(active, |tab| tab.track_focus(&self.tab_focus))
                     .h_full()
                     .flex_1()
                     .min_w_0()
@@ -211,7 +229,7 @@ impl Workspace {
                                 MouseButton::Left,
                                 cx.listener(move |this, _, window, cx| {
                                     if this.tab_drag.update(cx, |drag, _| drag.take_click(id)) {
-                                        this.switch_tab(index, window, cx);
+                                        this.select_repo_tab(index, window, cx);
                                     }
                                 }),
                             )
@@ -229,6 +247,11 @@ impl Workspace {
                         cx.listener(move |this, _, window, cx| this.close_tab(index, window, cx)),
                     ),
             )
+    }
+
+    fn select_repo_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_focus.focus(window, cx);
+        self.switch_tab(index, window, cx);
     }
 
     pub(super) fn toolbar(&self, tree: &Worktree, window: &Window, cx: &Context<Self>) -> Div {
