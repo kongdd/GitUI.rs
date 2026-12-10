@@ -80,6 +80,9 @@ fn main() {
 
 #[cfg(all(feature = "trial", not(debug_assertions)))]
 fn check_trial() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    use std::path::PathBuf;
+
     use craft_license::{TrialRecord, check_startup};
 
     #[cfg(target_os = "macos")]

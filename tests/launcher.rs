@@ -1,6 +1,12 @@
-#![cfg(unix)]
+#![cfg(target_os = "macos")]
 
-use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    process::Command,
+};
+
+use percent_encoding::percent_decode_str;
 
 #[test]
 fn opens_current_directory_or_the_requested_paths_and_ssh_urls() {
@@ -13,12 +19,15 @@ fn opens_current_directory_or_the_requested_paths_and_ssh_urls() {
     fs::write(&open, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
     fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let launcher = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/gitui");
+    let bundle = root.join("GitUI.app");
+    let launcher = bundle.join("Contents/MacOS/gitui");
+    let legacy_launcher = bundle.join("Contents/Resources/gitui");
+    fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+    fs::create_dir_all(legacy_launcher.parent().unwrap()).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_gitui"), launcher).unwrap();
+    symlink("../MacOS/gitui", &legacy_launcher).unwrap();
+
     let ssh = "ssh://dev@[::1]:2222/仓库 raw\n%20%23%2525?#'+.git";
-    let ssh_event = format!(
-        "gitui://open-ssh?url={}",
-        ssh.bytes().map(|byte| format!("%{byte:02x}")).collect::<String>()
-    );
     let relative = "other repo #%.git";
     let relative_path = cwd.join(relative);
     let relative_path = relative_path.to_str().unwrap();
@@ -28,26 +37,29 @@ fn opens_current_directory_or_the_requested_paths_and_ssh_urls() {
         (
             "/tmp/User Apps/GitUI.app",
             &[ssh, relative, "/another/repo"][..],
-            vec![&ssh_event, relative_path, "/another/repo"],
+            vec![ssh, relative_path, "/another/repo"],
         ),
     ] {
-        let output = Command::new("/bin/sh")
-            .arg(launcher)
+        let output = Command::new(&legacy_launcher)
             .args(args)
             .current_dir(&cwd)
-            .env("PWD", &cwd)
             .env("GITUI_APP", app)
-            .env(
-                "PATH",
-                env::join_paths([root.as_path(), "/usr/bin".as_ref(), "/bin".as_ref()]).unwrap(),
-            )
+            .env("PATH", &root)
             .output()
             .unwrap();
         assert!(output.status.success(), "{:?}", output);
         let stdout = std::str::from_utf8(&output.stdout).unwrap();
         let mut lines = stdout.lines();
-        let bundle = if app.is_empty() { "/Applications/GitUI.app" } else { app };
-        assert_eq!(lines.by_ref().take(3).collect::<Vec<_>>(), ["-a", bundle, "--"]);
-        assert!(lines.eq(targets), "{stdout}");
+        let app = if app.is_empty() { bundle.to_str().unwrap() } else { app };
+        assert_eq!(lines.by_ref().take(3).collect::<Vec<_>>(), ["-a", app, "--"]);
+        let targets_from_open = lines.map(|target| {
+            if let Some(url) = target.strip_prefix("gitui://open-ssh?url=") {
+                assert!(!url.contains([' ', '#', '?', '&']), "{url}");
+                percent_decode_str(url).decode_utf8().unwrap()
+            } else {
+                target.into()
+            }
+        });
+        assert!(targets_from_open.eq(targets), "{stdout}");
     }
 }

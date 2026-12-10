@@ -5,6 +5,8 @@
 
 用 Rust + GPUI 构建的 macOS / Windows Git 客户端。三栏显示位置、提交历史和详情。支持查看文件 Diff、按文件暂存／取消暂存和提交。冲突仅提示，不在应用内解决。
 
+在 Herdr App 的 Changes 面板打开仓库，见 [herdr-gitui 插件及安装说明](herdr/README.md)。
+
 ```sh
 cargo run -- /path/to/repository
 cargo test
@@ -46,9 +48,9 @@ SIGN_IDENTITY=<证书指纹> ./scripts/deploy-app.sh --no-trial
 本地开发使用 `--no-trial`，不检查试用期，也不修改已有记录。CI 发布启用 `--features trial`；手动打包发布版使用 `./scripts/build-app.sh --trial`。
 
 安装后，在终端运行 `gitui` 默认打开当前目录所属的仓库。也可指定 `gitui /path/to/repository`，支持相对路径和多个仓库标签。命令安装在 `~/.local/bin`。
+通过 SSH 打开远端仓库：`gitui 'ssh://user@host:2222/path/to/repo'`。在 GitUI 中确认目标地址后连接。路径中的特殊字符可用百分号编码，例如空格写作 `%20`、`%` 写作 `%25`。
 
 ### 通过 SSH 打开仓库
-通过 SSH 打开远端仓库：`gitui 'ssh://user@host:2222/path/to/repo'`。在 GitUI 中确认目标地址后连接。路径中的特殊字符可用百分号编码，例如空格写作 `%20`、`%` 写作 `%25`。
 
 按 `⌘O` 选择本地目录，或输入 `ssh://host:/` 浏览远端根目录、`ssh://host:~` 浏览远端主目录。也可直接输入工作树地址，如 `ssh://host:~/projects/app` 或 `ssh://user@host:2222/srv/app`。SSH 标签页只读，支持查看状态、差异、历史及 GitHub Actions 结果（使用本机 `gh`），不会在重启后自动重连。当前 SSH 标签默认每 60 秒刷新工作区；可在 **Settings → SSH** 输入任意非负整数秒，设为 `0` 时仅手动刷新。按 `⌘R` 可完整刷新（含历史）。
 

@@ -1,0 +1,78 @@
+//! Forwards local paths and SSH addresses to the GitUI desktop app.
+//!
+//! ```sh
+//! gitui                             # Open the current directory
+//! gitui './my repo'                 # Open a local repository
+//! gitui 'ssh://user@host:/srv/repo' # Open a remote repository
+//! ```
+
+use std::{
+    env, io,
+    process::{Command, Stdio},
+};
+
+#[cfg(target_os = "macos")]
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
+
+fn main() -> io::Result<()> {
+    let launcher = env::current_exe()?;
+    let mut args: Vec<_> = env::args_os().skip(1).collect();
+    if args.is_empty() {
+        args.push(env::current_dir()?.into_os_string());
+    }
+
+    #[cfg(target_os = "macos")]
+    let launcher = launcher.canonicalize()?;
+    #[cfg(target_os = "macos")]
+    if let Some(app) = macos_app(&launcher) {
+        return open_app(&app, args);
+    }
+
+    let gui = launcher.with_file_name(format!("gitui-rs{}", env::consts::EXE_SUFFIX));
+    // Keep the GUI from holding open pipes owned by the launcher's caller.
+    Command::new(gui)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn macos_app(launcher: &Path) -> Option<PathBuf> {
+    if let Some(app) = env::var_os("GITUI_APP").filter(|app| !app.is_empty()) {
+        return Some(app.into());
+    }
+    let bin = launcher.parent()?;
+    if !bin.ends_with("Contents/MacOS") {
+        return None;
+    }
+    let app = bin.parent()?.parent()?;
+    (app.extension()? == "app").then(|| app.to_path_buf())
+}
+
+#[cfg(target_os = "macos")]
+fn open_app(app: &Path, args: Vec<OsString>) -> io::Result<()> {
+    use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+
+    let cwd = env::current_dir()?;
+    let targets = args.into_iter().map(|arg| {
+        if let Some(ssh) = arg.to_str().filter(|arg| arg.starts_with("ssh://")) {
+            // Escape the entire address for Launch Services, including existing % escapes.
+            let address = utf8_percent_encode(ssh, NON_ALPHANUMERIC);
+            format!("gitui://open-ssh?url={address}").into()
+        } else {
+            cwd.join(arg).into_os_string()
+        }
+    });
+    // Launch Services can deliver requests to an already-running instance.
+    let status = Command::new("open").arg("-a").arg(app).arg("--").args(targets).status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!("open exited with {status}")));
+    }
+    Ok(())
+}
