@@ -1,6 +1,6 @@
 use std::{ffi::OsString, fs::File, io::Read, path::Path, process::Stdio};
 
-use super::{Area, Change, ChangedFile, Repository, git_command};
+use super::{Area, Change, ChangedFile, CommitSummary, Repository, git_command};
 
 #[derive(Clone, Copy)]
 pub enum ChangeSide {
@@ -42,6 +42,21 @@ impl Repository {
                 }
             }
         }
+    }
+
+    pub fn commit_contents(
+        &self,
+        commit: &CommitSummary,
+        file: &ChangedFile,
+        side: ChangeSide,
+        limit: u64,
+    ) -> Option<Vec<u8>> {
+        let rev = match (side, file.code) {
+            (ChangeSide::Before, 'A') | (ChangeSide::After, 'D') => return None,
+            (ChangeSide::Before, _) => commit.parents.first()?.as_str(),
+            (ChangeSide::After, _) => commit.id(),
+        };
+        self.read_blob(&format!("{rev}:"), side.path(file), limit)
     }
 
     fn read_blob(&self, source: &str, path: &Path, limit: u64) -> Option<Vec<u8>> {

@@ -139,7 +139,16 @@ impl Repository {
     }
 
     pub fn commit_patch(&self, commit: &CommitSummary, path: &Path) -> Result<Patch> {
-        preview_patch(path, false, |options| self.commit_file_diff(commit, path, options))
+        self.commit_preview_patch(commit, path, false)
+    }
+
+    pub fn commit_preview_patch(
+        &self,
+        commit: &CommitSummary,
+        path: &Path,
+        image: bool,
+    ) -> Result<Patch> {
+        preview_patch(path, image, |options| self.commit_file_diff(commit, path, options))
     }
 
     fn commit_file_diff(

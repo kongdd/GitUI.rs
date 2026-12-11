@@ -87,12 +87,12 @@ impl Worktree {
     ) -> impl FnOnce() -> Result<FilePreview> + Send + 'static {
         let repo = self.repo.clone();
         let catalog = self.catalog.clone();
-        let path = self.file(index).0.path.clone();
         let page = self.page;
+        let files = self.commit_files.clone();
         move || match page {
             Page::Working => FilePreview::working(&repo, &catalog.status.changes[index]),
             Page::Commit(commit) => {
-                repo.commit_patch(&catalog.commits[commit], &path).map(FilePreview::Text)
+                FilePreview::committed(&repo, &catalog.commits[commit], &files[index])
             }
         }
     }

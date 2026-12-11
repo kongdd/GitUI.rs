@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::Result;
 use gitui_rs::{
-    git::{Area, Change, ChangeSide, Repository},
+    git::{Area, Change, ChangeSide, ChangedFile, CommitSummary, Repository},
     patch::Patch,
 };
 use gpui::{App, AppContext, Context, Entity, RenderImage};
@@ -17,6 +17,10 @@ use resvg::{
 };
 
 use super::{Page, Tab, Workspace};
+
+#[cfg(test)]
+#[path = "../../tests/workspace/svg_preview.rs"]
+mod tests;
 
 const MAX_JOBS: usize = 4;
 const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
@@ -34,24 +38,44 @@ pub(super) enum FilePreview<I = Arc<RenderImage>> {
 
 impl FilePreview {
     pub(super) fn working(repo: &Repository, change: &Change) -> Result<Self> {
-        let [before, after] =
-            [ChangeSide::Before, ChangeSide::After].map(|side| change_image(repo, change, side));
+        Self::load(
+            &change.file,
+            change.area == Area::Untracked,
+            |side| repo.change_contents(change, side, MAX_IMAGE_BYTES),
+            |image| repo.change_patch(change, image),
+        )
+    }
+
+    pub(super) fn committed(
+        repo: &Repository,
+        commit: &CommitSummary,
+        file: &ChangedFile,
+    ) -> Result<Self> {
+        Self::load(
+            file,
+            false,
+            |side| repo.commit_contents(commit, file, side, MAX_IMAGE_BYTES),
+            |image| repo.commit_preview_patch(commit, &file.path, image),
+        )
+    }
+
+    fn load(
+        file: &ChangedFile,
+        untracked: bool,
+        read: impl Fn(ChangeSide) -> Option<Vec<u8>>,
+        patch: impl FnOnce(bool) -> Result<Patch>,
+    ) -> Result<Self> {
+        let [before, after] = [ChangeSide::Before, ChangeSide::After]
+            .map(|side| decode(side.path(file), || read(side)));
         if before.is_none() && after.is_none() {
-            return Ok(Self::Text(repo.change_patch(change, false)?));
+            return Ok(Self::Text(patch(false)?));
         }
-        let complete = match (change.area, change.file.code) {
-            (Area::Untracked, _) | (_, 'A') => after.is_some(),
-            (_, 'D') => before.is_some(),
-            _ => before.is_some() && after.is_some(),
-        };
-        let patch = repo.change_patch(change, complete)?;
+        let added = untracked || file.code == 'A';
+        let deleted = file.code == 'D';
+        let complete = (added || before.is_some()) && (deleted || after.is_some());
+        let patch = patch(complete)?;
         let visible = patch.lines().next().is_some();
-        Ok(Self::Image {
-            before,
-            after,
-            deleted: change.file.code == 'D',
-            patch: visible.then_some(patch),
-        })
+        Ok(Self::Image { before, after, deleted, patch: visible.then_some(patch) })
     }
 
     fn cache(self, cx: &mut App) -> CachedPreview {
@@ -75,9 +99,7 @@ fn cache_image(image: Arc<RenderImage>, cx: &mut App) -> Entity<Arc<RenderImage>
     })
 }
 
-fn change_image(repo: &Repository, change: &Change, side: ChangeSide) -> Option<Arc<RenderImage>> {
-    let path = side.path(&change.file);
-    let read = || repo.change_contents(change, side, MAX_IMAGE_BYTES);
+fn decode(path: &Path, read: impl FnOnce() -> Option<Vec<u8>>) -> Option<Arc<RenderImage>> {
     if is_svg(path) {
         decode_svg(&read()?)
     } else {
@@ -115,7 +137,9 @@ fn decode_svg(bytes: &[u8]) -> Option<Arc<RenderImage>> {
         options
     });
 
-    let tree = usvg::Tree::from_str(std::str::from_utf8(bytes).ok()?, &OPTIONS).ok()?;
+    let svg = std::str::from_utf8(bytes).ok()?;
+    let scoped = isolate_svglite_symbols(svg);
+    let tree = usvg::Tree::from_str(scoped.as_deref().unwrap_or(svg), &OPTIONS).ok()?;
     let (width, height) = (tree.size().width(), tree.size().height());
     let icon_scale = (SVG_ICON_SIZE / width.max(height)).max(1.);
     let scale = icon_scale.min(PREVIEW_WIDTH as f32 / width).min(PREVIEW_HEIGHT as f32 / height);
@@ -125,6 +149,41 @@ fn decode_svg(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     resvg::render(&tree, Transform::from_scale(scale, scale), &mut pixmap.as_mut());
     let pixels = RgbaImage::from_raw(width, height, pixmap.take_demultiplied())?;
     Some(render_image(pixels))
+}
+
+fn isolate_svglite_symbols(svg: &str) -> Option<String> {
+    const NS: &str = "http://www.w3.org/2000/svg";
+    if !svg.contains("svglite") {
+        return None;
+    }
+    let doc = usvg::roxmltree::Document::parse(svg).ok()?;
+    let root = doc.root_element();
+    let layer = root.first_element_child()?;
+    let defs = layer.first_element_child()?;
+    if !root.has_tag_name((NS, "svg"))
+        || !layer.has_tag_name((NS, "g"))
+        || layer.attribute("class") != Some("svglite")
+        || layer.attributes().len() != 1
+        || !layer.namespaces().eq(root.namespaces())
+        || !defs.has_tag_name((NS, "defs"))
+    {
+        return None;
+    }
+    let mut children = defs.children().filter(|node| node.is_element());
+    let style = children.next()?;
+    if !style.has_tag_name((NS, "style"))
+        || !style.text()?.contains(".svglite path")
+        || !children.next()?.has_tag_name((NS, "symbol"))
+        || !children.all(|node| node.has_tag_name((NS, "symbol")))
+    {
+        return None;
+    }
+
+    // shortcut: only svglite's leading style and symbol definitions; remove when usvg
+    // stops matching CSS against source ancestors outside a <use> instance.
+    let start = layer.range().start;
+    let defs = defs.range();
+    Some([&svg[..start], &svg[defs.clone()], &svg[start..defs.start], &svg[defs.end..]].concat())
 }
 
 fn decode_image(bytes: Vec<u8>, format: ImageFormat) -> Result<Arc<RenderImage>> {
