@@ -437,7 +437,7 @@ fn stages_and_commits_with_preview_navigation() {
     assert_patch(&mut window, &app, "+new content");
 }
 
-fn fills(window: &mut TestAppWindow<Root>, color: gpui::Hsla) -> Vec<Bounds<Pixels>> {
+pub(super) fn fills(window: &mut TestAppWindow<Root>, color: gpui::Hsla) -> Vec<Bounds<Pixels>> {
     window.draw();
     window.update(|_, window, _| {
         let scale = window.scale_factor();

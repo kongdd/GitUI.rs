@@ -8,12 +8,12 @@ use gitui_rs::{
     git::{Area, HunkAction},
     patch::Preview,
 };
-use gpui::{App, ListOffset, MouseButton, MouseMoveEvent, point, px};
+use gpui::{App, ListOffset, MouseButton, MouseMoveEvent, point, px, rgb};
 use tempfile::tempdir;
 
 use crate::workspace::{
     FilePreview, HunkTarget, Tab,
-    tests::{commit_file, inspect, open_workspace, repository, update},
+    tests::{commit_file, fills, inspect, open_workspace, repository, update},
 };
 
 #[test]
@@ -44,6 +44,79 @@ fn copies_commit_title_and_multiline_description_in_order() {
         app.read_from_clipboard().and_then(|item| item.text()).as_deref(),
         Some("Title\nFirst\nLast\u{2060}.")
     );
+}
+
+#[test]
+fn file_headers_match_across_pages_and_only_list_rows_collapse() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "base\n", "Base");
+    commit_file(&repo, "committed\n", "Edit file");
+    fs::write(repo.join("file.txt"), "working\n").unwrap();
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    let layout = [super::Page::Working, super::Page::Commit(0)].map(|page| {
+        update(&mut window, |this, window, cx| this.navigate(page, window, cx));
+        app.run_until_parked();
+        let layouts = [None, Some(0)].map(|detail| {
+            update(&mut window, |this, window, cx| this.show_detail_file(detail, window, cx));
+            let [row] = fills(&mut window, rgb(0xd8e9f5).into()).try_into().unwrap();
+            let stats = fills(&mut window, rgb(0xedbebe).into())
+                .into_iter()
+                .find(|chip| row.contains(&chip.center()))
+                .expect("file line counts");
+            let actions = fills(&mut window, rgb(0xaabfd0).into());
+            assert_eq!(
+                actions.iter().any(|button| row.contains(&button.center())),
+                page == super::Page::Working
+            );
+            let click = point(row.left() + px(15.), row.center().y);
+            window.simulate_click(click, MouseButton::Left);
+            assert!(inspect(&window, |this, _| this.tree().unwrap().previews.is_expanded(0)));
+            window.simulate_mouse_move(point(px(0.), px(0.)));
+            (row.size, stats.left() - row.left())
+        });
+        assert_eq!(layouts[0], layouts[1]);
+        layouts[0]
+    });
+    assert_eq!(layout[0], layout[1]);
+}
+
+#[test]
+fn commit_file_headers_and_diffs_reach_the_list_edge() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, &"new line\n".repeat(80), "Add file");
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    app.run_until_parked();
+
+    let headers = fills(&mut window, rgb(0xd8e9f5).into());
+    let viewport = inspect(&window, |this, _| this.tab().unwrap().summary.state.viewport_bounds());
+    assert_eq!(headers.len(), 1);
+    assert_eq!(headers[0].size.height, px(36.));
+    assert_eq!(headers[0].left(), viewport.left());
+    assert_eq!(headers[0].right(), viewport.right());
+
+    window.simulate_click(
+        point(headers[0].left() + px(12.), headers[0].top() - px(16.)),
+        MouseButton::Left,
+    );
+    window.draw();
+    app.run_until_parked();
+    for _ in 0..2 {
+        let gutters = fills(&mut window, rgb(0xf1f3f4).into());
+        assert_eq!(gutters.iter().map(|gutter| gutter.left()).min(), Some(viewport.left()));
+        update(&mut window, |this, _, cx| this.toggle_diff_layout(cx));
+    }
+    update(&mut window, |this, _, cx| {
+        let summary = &this.tab().unwrap().summary;
+        summary.scroll_to(ListOffset { item_ix: summary.file_row(0), offset_in_item: px(80.) });
+        cx.notify();
+    });
+    let headers = fills(&mut window, rgb(0xd8e9f5).into());
+    let pinned_y = viewport.top() + px(35.);
+    let pinned = headers.iter().find(|header| header.top() == pinned_y).expect("pinned header");
+    assert_eq!(pinned.left(), viewport.left());
+    assert_eq!(pinned.right(), viewport.right());
 }
 
 #[test]

@@ -5,9 +5,8 @@ mod tests;
 use std::sync::Arc;
 
 use gitui_rs::{
-    git::{Area, ChangedFile, HunkAction},
+    git::{ChangedFile, HunkAction},
     patch::{Patch, Preview, path_change_spans},
-    ui::repo_name,
 };
 use gpui::{
     AnyElement, Context, Div, ElementId, FontWeight, HighlightStyle, MouseButton, ObjectFit,
@@ -20,12 +19,12 @@ use gpui_component::{
 };
 
 use super::{
-    ChangeSelection, HOVER, MUTED, PAPER, UNTRACKED, Workspace, Worktree, changes::action_button,
-    column, diff, disclosure, line_counts, notice, row, scroll,
+    ChangeSelection, MUTED, PAPER, UNTRACKED, Workspace, Worktree, changes::action_button, column,
+    diff, disclosure, line_counts, notice, row, scroll,
 };
 use crate::workspace::{FilePreview, HunkTarget};
 
-pub(super) const EXPAND_CONTROL_HEIGHT: f32 = 29.;
+pub(super) const FILE_ROW_HEIGHT: f32 = 36.;
 const RENAME_ARROW: &str = " → ";
 
 impl Workspace {
@@ -47,38 +46,8 @@ impl Workspace {
         column()
             .flex_1()
             .min_h_0()
-            .child(
-                row()
-                    .h(px(38.))
-                    .flex_shrink_0()
-                    .px_3()
-                    .gap_2()
-                    .bg(rgb(0xd8e9f5))
-                    .child(div().flex_1().min_w_0().child(file_path(file, false)))
-                    .when_some(file.stats, |row, stats| row.child(line_counts(stats)))
-                    .children(self.change_actions(ChangeSelection::File(index), cx)),
-            )
+            .child(self.file_header(tree, index, None, cx))
             .child(scroll(scroll_id).children(self.patch_preview(tree, index, cx)))
-    }
-
-    pub(super) fn expand_control(&self, tree: &Worktree, cx: &Context<Self>) -> Stateful<Div> {
-        let expanded = tree.previews.all_expanded(tree.file_count());
-        let label = if expanded { "Collapse all" } else { "Expand all" };
-        row()
-            .id("expand-all")
-            .h(px(EXPAND_CONTROL_HEIGHT))
-            .px_5()
-            .gap_2()
-            .bg(rgb(PAPER))
-            .block_mouse_except_scroll()
-            .role(gpui::Role::Button)
-            .aria_label(label)
-            .aria_expanded(expanded)
-            .cursor_pointer()
-            .hover(|style| style.bg(rgb(HOVER)))
-            .child(disclosure(expanded, 0x7d8082))
-            .child(label)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_all_files(cx)))
     }
 
     pub(super) fn file(
@@ -100,70 +69,53 @@ impl Workspace {
         pin: Option<gpui::Pixels>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let (file, change) = tree.file(index);
+        let (file, _) = tree.file(index);
+        let collapsible = tree.detail_file.is_none();
         let expanded = tree.previews.is_expanded(index);
-        let working = change.is_some();
-        let area = change.map(|change| change.area);
-        let untracked = area == Some(Area::Untracked);
-        let background = match (area, expanded) {
-            (Some(Area::Untracked), _) => UNTRACKED,
-            (Some(Area::Working), _) => 0xd8e9f5,
-            (_, true) => 0xa7cce7,
-            (_, false) => 0xb2d3ea,
-        };
-        let background = rgb(background);
+        let background = rgb(file_background(file));
         let highlight = background.blend(rgb(0xffffff).opacity(0.5));
         row()
             .id(("file-header", index))
-            .focusable()
-            .tab_stop(false)
-            .focus(|style| style.bg(highlight))
-            .hover(|style| style.bg(highlight))
-            .h(px(file_header_height(working)))
+            .when(collapsible, |row| {
+                row.focusable()
+                    .tab_stop(false)
+                    .focus(|style| style.bg(highlight))
+                    .hover(|style| style.bg(highlight))
+            })
+            .h(px(FILE_ROW_HEIGHT))
             .border_t_1()
             .border_color(rgb(PAPER))
             .block_mouse_except_scroll()
             .flex_shrink_0()
-            .px(if working { px(4.) } else { px(8.) })
+            .px_1()
             .bg(background)
             .gap_2()
             .child(
                 row()
                     .id("show-diff")
-                    .role(gpui::Role::Button)
                     .aria_label(match file.code {
                         'D' => format!("Deleted: {}", file.path.display()),
                         'R' => format!("Renamed: {}", file_label(file)),
                         _ => file_label(file),
                     })
-                    .aria_expanded(expanded)
                     .h_full()
                     .flex_1()
                     .min_w_0()
                     .gap_2()
-                    .cursor_pointer()
-                    .when(untracked, |label| label.pl_4())
-                    .child(disclosure(expanded, 0x758da0))
-                    .map(|label| {
-                        if file.code == 'D' {
-                            label.child(trash_icon())
-                        } else {
-                            label.when(working || file.old_path.is_some(), |label| {
-                                label.child(
-                                    div()
-                                        .w(px(17.))
-                                        .flex_shrink_0()
-                                        .text_center()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(0x507dab))
-                                        .child(file.code.to_string()),
-                                )
-                            })
-                        }
+                    .when(collapsible, |label| {
+                        label
+                            .role(gpui::Role::Button)
+                            .aria_expanded(expanded)
+                            .cursor_pointer()
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.select_file(index, pin, cx)),
+                            )
                     })
-                    .child(file_path(file, working))
-                    .when_some(file.stats, |label, stats| label.child(line_counts(stats)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_file(index, pin, cx))),
+                    .child(
+                        disclosure(expanded, 0x758da0).when(!collapsible, |icon| icon.invisible()),
+                    )
+                    .child(file_identity(file))
+                    .when_some(file.stats, |label, stats| label.child(line_counts(stats))),
             )
             .children(self.change_actions(ChangeSelection::File(index), cx))
     }
@@ -359,8 +311,8 @@ fn image_preview(image: &Arc<RenderImage>, deleted: bool) -> Div {
         })
 }
 
-pub(super) fn file_header_height(working: bool) -> f32 {
-    if working { 36. } else { 33. }
+fn file_background(file: &ChangedFile) -> u32 {
+    if file.code == '?' { UNTRACKED } else { 0xd8e9f5 }
 }
 
 fn trash_icon() -> Div {
@@ -394,34 +346,21 @@ fn rename_path(old: &str, new: &str) -> StyledText {
     StyledText::new(format!("{old}{RENAME_ARROW}{new}")).with_highlights(removed.chain(added))
 }
 
-fn file_path(file: &ChangedFile, working: bool) -> Div {
-    if let Some(old) = &file.old_path {
-        return div()
-            .min_w_0()
-            .text_ellipsis()
-            .child(rename_path(&old.to_string_lossy(), &file.path.to_string_lossy()));
-    }
-    if working {
-        return div().min_w_0().text_ellipsis().child(file_label(file));
-    }
-    let path = file.path.as_path();
-    row()
-        .min_w_0()
-        .text_size(px(12.))
-        .when_some(path.parent().filter(|dir| !dir.as_os_str().is_empty()), |row, directory| {
-            row.child(
-                div()
-                    .min_w_0()
-                    .text_ellipsis()
-                    .text_color(rgb(MUTED))
-                    .child(format!("{}/", directory.display())),
-            )
-        })
-        .child(
-            div()
-                .min_w_0()
-                .text_ellipsis()
-                .font_weight(FontWeight::MEDIUM)
-                .child(repo_name(path).into_owned()),
-        )
+fn file_identity(file: &ChangedFile) -> Div {
+    let status = match file.code {
+        'D' => trash_icon(),
+        code => div()
+            .w(px(17.))
+            .flex_shrink_0()
+            .text_center()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(0x507dab))
+            .child(code.to_string()),
+    };
+    let path = div().min_w_0().text_ellipsis();
+    let path = match &file.old_path {
+        Some(old) => path.child(rename_path(&old.to_string_lossy(), &file.path.to_string_lossy())),
+        None => path.child(file.path.display().to_string()),
+    };
+    row().min_w_0().gap_2().child(status).child(path)
 }

@@ -4,17 +4,17 @@ mod tests;
 
 use gitui_rs::{git::ChangeGroup, ui::pinned_file_top};
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, Canvas, Context, Div, FontWeight, ListAlignment,
-    ListOffset, ListState, Pixels, Stateful, Window, canvas, div, list, point, prelude::*, px,
+    AnyElement, App, AvailableSpace, Bounds, Canvas, Context, Div, ListAlignment, ListOffset,
+    ListState, Pixels, Stateful, Window, canvas, div, list, point, prelude::*, px,
 };
 
 use super::{
     CHIP_FONT_SIZE, CHIP_PADDING, Page, Workspace, Worktree,
-    changes::group_height,
-    chip, column,
-    files::{EXPAND_CONTROL_HEIGHT, file_header_height},
+    changes::{compact_group, group_height},
+    column,
+    files::FILE_ROW_HEIGHT,
     history::commit_header,
-    line_count_labels, row,
+    line_count_labels,
 };
 
 pub(in crate::workspace) struct Summary {
@@ -26,26 +26,16 @@ pub(in crate::workspace) struct Summary {
 
 enum Row {
     Commit(usize),
-    ChangedFiles(usize),
+    ChangedFiles,
     Group(ChangeGroup),
-    Expand,
     File(usize),
-}
-
-fn section(title: &'static str, count: usize) -> Div {
-    row()
-        .h(px(30.))
-        .px_5()
-        .gap_2()
-        .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(chip(count.to_string()))
 }
 
 impl Row {
     fn sticky_height(&self, compact: bool) -> f32 {
         match self {
-            Self::Group(group) => group_height(group.area, compact),
-            Self::Expand => EXPAND_CONTROL_HEIGHT,
+            Self::Group(group) => group_height(compact_group(group.area, compact)),
+            Self::ChangedFiles => group_height(false),
             _ => unreachable!("not a sticky section"),
         }
     }
@@ -68,9 +58,8 @@ impl Summary {
                 rows.push(Row::Commit(index));
                 let count = tree.file_count();
                 if count > 0 {
-                    rows.push(Row::ChangedFiles(count));
                     sticky_rows.push(rows.len());
-                    rows.push(Row::Expand);
+                    rows.push(Row::ChangedFiles);
                     rows.extend((0..count).map(Row::File));
                 }
             }
@@ -147,7 +136,6 @@ impl Summary {
         &self,
         bounds: Bounds<Pixels>,
         compact: bool,
-        height: f32,
     ) -> Option<(usize, Pixels, Pixels)> {
         let first = self.state.logical_scroll_top().item_ix;
         let section = self.sticky_rows.partition_point(|&row| row <= first);
@@ -165,7 +153,12 @@ impl Summary {
             let Row::File(index) = self.rows[row] else {
                 return None;
             };
-            let y = pinned_file_top(item.top().into(), item.bottom().into(), pin.into(), height)?;
+            let y = pinned_file_top(
+                item.top().into(),
+                item.bottom().into(),
+                pin.into(),
+                FILE_ROW_HEIGHT,
+            )?;
             return Some((index, px(y), pin));
         }
         None
@@ -254,7 +247,8 @@ impl Workspace {
                     Row::Group(group) => {
                         self.change_header(group, row, compact, line_count_width, cx)
                     }
-                    _ => self.expand_control(&tab.tree, cx),
+                    Row::ChangedFiles => self.changed_files_header(&tab.tree, row, cx),
+                    _ => unreachable!("not a sticky section"),
                 };
                 sticky_row(
                     summary.state.clone(),
@@ -271,21 +265,13 @@ impl Workspace {
         bounds: Bounds<Pixels>,
         compact: bool,
         cx: &Context<Self>,
-    ) -> Option<(Pixels, Div)> {
+    ) -> Option<(Pixels, Stateful<Div>)> {
         let tab = self.tab()?;
-        let working = tab.tree.page == Page::Working;
-        let (index, y, pin) =
-            tab.summary.pinned_file(bounds, compact, file_header_height(working))?;
+        let (index, y, pin) = tab.summary.pinned_file(bounds, compact)?;
         if !tab.tree.previews.is_expanded(index) {
             return None;
         }
-        let header = div().when(!working, |row| row.px_3()).child(self.file_header(
-            &tab.tree,
-            index,
-            Some(pin),
-            cx,
-        ));
-        Some((y, header))
+        Some((y, self.file_header(&tab.tree, index, Some(pin), cx)))
     }
 
     pub(super) fn toggle_group_diffs(&mut self, row: usize, cx: &mut Context<Self>) {
@@ -306,14 +292,10 @@ impl Workspace {
             Row::Commit(index) => commit_header(&tree.catalog.commits[index], tree)
                 .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::focus_selection))
                 .into_any_element(),
-            Row::ChangedFiles(count) => section("Changed Files", count).into_any_element(),
-            Row::Group(_) | Row::Expand => {
+            Row::ChangedFiles | Row::Group(_) => {
                 div().h(px(tab.summary.rows[index].sticky_height(compact))).into_any_element()
             }
-            Row::File(index) => div()
-                .when(tree.page != Page::Working, |row| row.px_3())
-                .child(self.file(tree, index, cx))
-                .into_any_element(),
+            Row::File(index) => div().child(self.file(tree, index, cx)).into_any_element(),
         }
     }
 }

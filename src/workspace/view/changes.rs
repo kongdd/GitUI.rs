@@ -18,18 +18,18 @@ use gpui_component::{
 
 use super::{
     BORDER, ChangeSelection, HISTORY_ROW_HEIGHT, MUTED, PANE_TOP_INSET, PAPER, Page, Workspace,
-    Worktree, change_stats, column, disclosure, line_count_chips, row, svg_image,
+    Worktree, change_stats, chip, column, disclosure, line_count_chips, row, svg_image,
 };
 
 static SPARKLES: LazyLock<Arc<Image>> =
     LazyLock::new(|| svg_image(include_bytes!("../../../assets/icons/sparkles.svg")));
 
-fn compact_group(area: Area, compact: bool) -> bool {
+pub(super) fn compact_group(area: Area, compact: bool) -> bool {
     compact && area != Area::Conflicted
 }
 
-pub(super) fn group_height(area: Area, compact: bool) -> f32 {
-    if compact_group(area, compact) { 58. } else { 35. }
+pub(super) fn group_height(compact: bool) -> f32 {
+    if compact { 58. } else { 35. }
 }
 
 const ACTION_RADIUS: f32 = 1.5;
@@ -55,35 +55,26 @@ impl Workspace {
         let actions = self
             .change_actions(ChangeSelection::Group(area), cx)
             .map(|actions| actions.block_mouse_except_scroll());
-        let top = row().gap_2().child(disclosure(expanded, 0x94999c)).child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(12.))
-                .font_weight(FontWeight::BOLD)
-                .truncate()
-                .child(area.title()),
-        );
-        column()
-            .id(("change-group", index))
-            .role(Role::Group)
-            .aria_label(area.title())
-            .aria_expanded(expanded)
-            .cursor_pointer()
+        group_header(index, area.title(), expanded, compact_group(area, compact), stats, actions)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_group_diffs(index, cx)))
-            .h(px(group_height(area, compact)))
-            .px_1()
-            .justify_center()
-            .bg(rgb(PAPER))
-            .block_mouse_except_scroll()
-            .child(if compact_group(area, compact) {
-                column()
-                    .gap_1()
-                    .child(top.h(px(23.)))
-                    .child(row().justify_end().gap_2().child(stats).children(actions))
-            } else {
-                top.h_full().child(stats).children(actions)
-            })
+    }
+
+    pub(super) fn changed_files_header(
+        &self,
+        tree: &Worktree,
+        index: usize,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let count = tree.file_count();
+        group_header(
+            index,
+            "Changed Files",
+            tree.previews.all_expanded(count),
+            false,
+            chip(count.to_string()),
+            None,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_all_files(cx)))
     }
 
     pub(super) fn change_actions(
@@ -286,6 +277,44 @@ fn commit_menu(allows: impl Fn(CommitMode) -> bool, cx: &Context<Workspace>) -> 
                 ));
             }
             menu
+        })
+}
+
+fn group_header(
+    index: usize,
+    title: &'static str,
+    expanded: bool,
+    compact: bool,
+    stats: Div,
+    actions: Option<Div>,
+) -> Stateful<Div> {
+    let top = row().gap_2().child(disclosure(expanded, 0x94999c)).child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .text_size(px(12.))
+            .font_weight(FontWeight::BOLD)
+            .truncate()
+            .child(title),
+    );
+    column()
+        .id(("change-group", index))
+        .role(Role::Group)
+        .aria_label(title)
+        .aria_expanded(expanded)
+        .cursor_pointer()
+        .h(px(group_height(compact)))
+        .px_1()
+        .justify_center()
+        .bg(rgb(PAPER))
+        .block_mouse_except_scroll()
+        .child(if compact {
+            column()
+                .gap_1()
+                .child(top.h(px(23.)))
+                .child(row().justify_end().gap_2().child(stats).children(actions))
+        } else {
+            top.h_full().child(stats).children(actions)
         })
 }
 
