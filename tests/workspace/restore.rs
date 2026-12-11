@@ -13,6 +13,7 @@ fn startup_restores_the_active_first_page_without_a_window() {
     Session {
         projects: vec![inactive.into(), active.clone().into()],
         active: Some(active.clone().into()),
+        ..Session::default()
     }
     .save(&session)
     .unwrap();
@@ -34,7 +35,9 @@ fn unreachable_active_ssh_tab_is_kept_when_restoring_a_local_tab() {
     let remote = ProjectLocation::Ssh { ssh: "ssh://dev@lab:2222/srv/repo".parse().unwrap() };
     let projects = vec![local, remote.clone()];
     let session = dir.path().join("session.json");
-    Session { projects: projects.clone(), active: Some(remote.clone()) }.save(&session).unwrap();
+    Session { projects: projects.clone(), active: Some(remote.clone()), ..Session::default() }
+        .save(&session)
+        .unwrap();
 
     let restored = restore_projects(Some(&session), Vec::new(), &Default::default(), |location| {
         if location == &remote {

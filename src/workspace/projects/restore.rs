@@ -85,6 +85,7 @@ impl Workspace {
                 if let Some(tree) = restored.loaded {
                     this.tabs[restored.active].load(tree, window, cx);
                 }
+                this.last_ssh = restored.last_ssh;
                 this.activate_tab(restored.active, window, cx);
                 this.preload_tabs(0, cx);
                 if restored.save {
@@ -97,6 +98,7 @@ impl Workspace {
 
 pub(in crate::workspace) struct RestoredProjects {
     locations: Vec<ProjectLocation>,
+    last_ssh: Option<gitui_rs::git::ssh::SshLocation>,
     active: usize,
     loaded: Option<Worktree>,
     warning: Option<String>,
@@ -113,6 +115,7 @@ fn restore_projects(
         Ok(saved) => (saved.unwrap_or_default(), None),
         Err(error) => (Session::default(), Some(format!("Could not restore session: {error:#}"))),
     };
+    let last_ssh = saved.ssh_to_warm().cloned();
     let mut locations = saved.projects;
     let mut unique = HashSet::new();
     locations.retain(|location| unique.insert(location.clone()));
@@ -162,5 +165,12 @@ fn restore_projects(
     let loaded_index = loaded.as_ref().map(|(index, _)| *index);
     let active = loaded_index.or(saved_active).unwrap_or(0);
     let save = added || loaded_index.is_some_and(|index| Some(index) != saved_active);
-    RestoredProjects { locations, active, loaded: loaded.map(|(_, tree)| tree), warning, save }
+    RestoredProjects {
+        locations,
+        last_ssh,
+        active,
+        loaded: loaded.map(|(_, tree)| tree),
+        warning,
+        save,
+    }
 }

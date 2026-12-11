@@ -40,6 +40,42 @@ impl Sshd {
     }
 }
 
+fn verify_warm_transport(ssh: &Connection, client: &Path) {
+    let mut second = Connection::new(ssh.host.clone()).unwrap();
+    second.client = client.into();
+    assert_eq!(ssh.socket.path(), second.socket.path());
+    let socket = second.socket.path().join("s");
+    let master = || {
+        let output = Command::new(client)
+            .args(["-S"])
+            .arg(&socket)
+            .args(["-O", "check", "--", &ssh.host.name])
+            .output()
+            .unwrap();
+        output.status.success().then_some(output.stderr)
+    };
+
+    let warm = WarmHost::connect(ssh.clone()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let pid = loop {
+        if let Some(pid) = master() {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "warm-up never established a master");
+        thread::sleep(Duration::from_millis(25));
+    };
+    thread::sleep(Duration::from_secs(2)); // Beyond the test client's idle timeout.
+    second.visit(Path::new("/")).unwrap();
+    assert_eq!(master().as_ref(), Some(&pid));
+
+    drop(warm);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while master().is_some() {
+        assert!(Instant::now() < deadline, "idle master survived dropping its lease");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 #[ignore = "requires a local OpenSSH server executable and loopback sockets"]
 fn real_ssh_git_round_trip() {
@@ -73,7 +109,7 @@ fn real_ssh_git_round_trip() {
     fs::write(
         &client,
         "#!/bin/sh\nexec /usr/bin/ssh -F /dev/null -oGlobalKnownHostsFile=/dev/null \
-         -oIdentitiesOnly=yes -i \"${0%/*}/client\" \
+         -oControlPersist=1s -oIdentitiesOnly=yes -i \"${0%/*}/client\" \
          -o \"UserKnownHostsFile=${0%/*}/known_hosts\" \"$@\"\n",
     )
     .unwrap();
@@ -83,6 +119,7 @@ fn real_ssh_git_round_trip() {
     let location: SshLocation = format!("ssh://{user}@127.0.0.1:{port}/").parse().unwrap();
     let mut ssh = Connection::new(location.host).unwrap();
     ssh.client = client.clone();
+    verify_warm_transport(&ssh, &client);
     let SshVisit::Directory(root) = ssh.visit(&location.path).unwrap() else {
         panic!("expected the remote root directory")
     };

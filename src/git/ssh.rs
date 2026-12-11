@@ -20,6 +20,11 @@ use wait_timeout::ChildExt;
 
 use super::{GIT_OPTIONS, Repository, finish, git_command, git_os_str, git_path};
 
+#[cfg(unix)]
+mod warm;
+#[cfg(unix)]
+pub use warm::WarmHost;
+
 #[cfg(windows)]
 mod windows;
 
@@ -230,6 +235,10 @@ impl SshLocation {
         &self.host.name
     }
 
+    pub fn same_host(&self, other: &Self) -> bool {
+        self.host == other.host
+    }
+
     pub fn open_repository(&self) -> Result<Repository> {
         let visit = Connection::new(self.host.clone())?.visit(&self.path)?;
         match visit {
@@ -286,9 +295,9 @@ pub(super) struct Connection {
 impl Connection {
     fn new(host: Host) -> Result<Self> {
         Ok(Self {
-            host,
             #[cfg(unix)]
-            socket: Arc::new(tempfile::Builder::new().prefix("gitui-").tempdir_in("/tmp")?),
+            socket: warm::socket_for(&host)?,
+            host,
             #[cfg(test)]
             client: "ssh".into(),
         })

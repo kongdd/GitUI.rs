@@ -31,6 +31,13 @@ impl From<&Repository> for ProjectLocation {
 }
 
 impl ProjectLocation {
+    pub fn ssh_location(&self) -> Option<&SshLocation> {
+        match self {
+            Self::Ssh { ssh } => Some(ssh),
+            Self::Local(_) => None,
+        }
+    }
+
     pub fn local_path(&self) -> Option<&Path> {
         match self {
             Self::Local(path) => Some(path),
@@ -43,9 +50,23 @@ impl ProjectLocation {
 pub struct Session {
     pub projects: Vec<ProjectLocation>,
     pub active: Option<ProjectLocation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ssh: Option<SshLocation>,
 }
 
 impl Session {
+    pub fn ssh_to_warm(&self) -> Option<&SshLocation> {
+        let mut hosts = self.projects.iter().filter_map(ProjectLocation::ssh_location);
+        let recent =
+            self.active.as_ref().and_then(ProjectLocation::ssh_location).or(self.last_ssh.as_ref());
+        if let Some(recent) = recent {
+            return hosts.find(|ssh| ssh.same_host(recent));
+        }
+        // Older sessions did not record the last host. Only infer it if unambiguous.
+        let first = hosts.next()?;
+        hosts.all(|ssh| ssh.same_host(first)).then_some(first)
+    }
+
     #[cfg(windows)]
     pub fn path() -> Option<PathBuf> {
         storage::windows_path("session.json")

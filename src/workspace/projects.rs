@@ -164,6 +164,7 @@ impl Workspace {
         self.removal.cancel();
         self.error_panel = None;
         self.active = index;
+        self.update_recent_host();
         self.watch_active(cx);
         self.refresh_ci(cx);
         self.sync_status = None;
@@ -173,6 +174,32 @@ impl Workspace {
             self.focus.focus(window, cx);
         }
         cx.notify();
+    }
+
+    fn update_recent_host(&mut self) {
+        if let Some(ssh) = self
+            .tabs
+            .get(self.active)
+            .filter(|tab| tab.loaded().is_some())
+            .and_then(|tab| tab.location.ssh_location())
+        {
+            self.last_ssh = Some(ssh.clone());
+        } else if let Some(recent) = &self.last_ssh {
+            self.last_ssh = self
+                .tabs
+                .iter()
+                .filter_map(|tab| tab.location.ssh_location())
+                .find(|ssh| ssh.same_host(recent))
+                .cloned();
+        }
+        #[cfg(unix)]
+        match &self.last_ssh {
+            None => self.warm_host = None,
+            Some(ssh) if self.warm_host.as_ref().is_none_or(|host| !host.maintains(ssh)) => {
+                self.warm_host = gitui_rs::git::ssh::WarmHost::start(ssh).ok();
+            }
+            _ => {}
+        }
     }
 
     fn update_title(&self, window: &mut Window) {
@@ -232,6 +259,7 @@ impl Workspace {
         let session = Session {
             projects: self.tabs.iter().map(|tab| tab.location.clone()).collect(),
             active: self.tabs.get(self.active).map(|tab| tab.location.clone()),
+            last_ssh: self.last_ssh.clone(),
         };
         let pending = self.session_save.take();
         self.session_save = Some(cx.spawn(async move |workspace, cx| {

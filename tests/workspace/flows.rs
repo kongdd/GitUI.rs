@@ -1001,6 +1001,7 @@ fn restores_tabs_and_only_closes_a_draft_after_confirmation() {
     Session {
         projects: vec![first.clone().into(), second.clone().into()],
         active: Some(first.clone().into()),
+        ..Session::default()
     }
     .save(&session)
     .unwrap();
@@ -1034,7 +1035,11 @@ fn restores_tabs_and_only_closes_a_draft_after_confirmation() {
     app.run_until_parked();
     assert_eq!(
         Session::load(&session).unwrap(),
-        Session { projects: vec![first.clone().into()], active: Some(first.into()) }
+        Session {
+            projects: vec![first.clone().into()],
+            active: Some(first.into()),
+            ..Session::default()
+        }
     );
 }
 
@@ -1049,6 +1054,7 @@ fn preloaded_tab_switches_immediately_and_keeps_its_width() {
     Session {
         projects: vec![dirty.clone().into(), clean.clone().into()],
         active: Some(clean.into()),
+        ..Session::default()
     }
     .save(&dir.path().join("session.json"))
     .unwrap();
@@ -1083,6 +1089,7 @@ fn restore_defers_missing_tabs_and_loads_the_neighbor_on_close() {
     Session {
         projects: vec![first.clone().into(), missing.into(), second.clone().into()],
         active: Some(first.clone().into()),
+        ..Session::default()
     }
     .save(&session)
     .unwrap();
@@ -1112,7 +1119,11 @@ fn restore_defers_missing_tabs_and_loads_the_neighbor_on_close() {
     inspect(&window, |this, _| assert_eq!(this.tree().unwrap().repo.root(), second));
     assert_eq!(
         Session::load(&session).unwrap(),
-        Session { projects: vec![second.clone().into()], active: Some(second.into()) },
+        Session {
+            projects: vec![second.clone().into()],
+            active: Some(second.into()),
+            ..Session::default()
+        },
     );
 }
 
@@ -1353,14 +1364,19 @@ fn restore_falls_back_when_the_saved_active_tab_is_missing() {
     let missing = dir.path().join("missing");
     let session = dir.path().join("session.json");
     let projects = vec![repo.clone().into(), missing.clone().into()];
-    Session { projects: projects.clone(), active: Some(missing.into()) }.save(&session).unwrap();
+    Session { projects: projects.clone(), active: Some(missing.into()), ..Session::default() }
+        .save(&session)
+        .unwrap();
     let (app, window) = open_workspace(dir.path(), Vec::new());
     app.run_until_parked();
     inspect(&window, |this, _| {
         assert_eq!(this.tree().unwrap().repo.root(), repo);
         assert!(this.error.as_ref().unwrap().contains("missing"));
     });
-    assert_eq!(Session::load(&session).unwrap(), Session { projects, active: Some(repo.into()) });
+    assert_eq!(
+        Session::load(&session).unwrap(),
+        Session { projects, active: Some(repo.into()), ..Session::default() }
+    );
 }
 
 #[test]
@@ -1370,9 +1386,13 @@ fn restored_ssh_tab_stays_pending_and_survives_local_tab_changes() {
     let remote =
         ProjectLocation::Ssh { ssh: "ssh://dev@remote.invalid:2222/srv/app".parse().unwrap() };
     let session = dir.path().join("session.json");
-    Session { projects: vec![local.clone(), remote.clone()], active: Some(local.clone()) }
-        .save(&session)
-        .unwrap();
+    Session {
+        projects: vec![local.clone(), remote.clone()],
+        active: Some(local.clone()),
+        ..Session::default()
+    }
+    .save(&session)
+    .unwrap();
 
     let (app, mut window) = open_workspace(dir.path(), Vec::new());
     app.run_until_parked();
@@ -1387,14 +1407,18 @@ fn restored_ssh_tab_stays_pending_and_survives_local_tab_changes() {
     app.run_until_parked();
     assert_eq!(
         Session::load(&session).unwrap(),
-        Session { projects: vec![remote, local.clone()], active: Some(local.clone()) }
+        Session {
+            projects: vec![remote.clone(), local.clone()],
+            active: Some(local.clone()),
+            last_ssh: remote.ssh_location().cloned()
+        }
     );
 
     update(&mut window, |this, window, cx| this.close_tab(0, window, cx));
     app.run_until_parked();
     assert_eq!(
         Session::load(&session).unwrap(),
-        Session { projects: vec![local.clone()], active: Some(local) }
+        Session { projects: vec![local.clone()], active: Some(local), ..Session::default() }
     );
 }
 
@@ -1509,6 +1533,7 @@ fn dragging_repository_tabs_preserves_selection_and_saves_order() {
         Session {
             projects: vec![first.clone().into(), second.clone().into(), third.clone().into()],
             active: Some(third.clone().into()),
+            ..Session::default()
         }
     );
     drag_tab(&mut window, from, tab_point(to), Some(to.right() - px(2.)));
@@ -1516,7 +1541,8 @@ fn dragging_repository_tabs_preserves_selection_and_saves_order() {
         Session::load(&session).unwrap(),
         Session {
             projects: vec![second.clone().into(), third.clone().into(), first.clone().into()],
-            active: Some(third.clone().into())
+            active: Some(third.clone().into()),
+            ..Session::default()
         }
     );
 
@@ -1531,7 +1557,8 @@ fn dragging_repository_tabs_preserves_selection_and_saves_order() {
         Session::load(&session).unwrap(),
         Session {
             projects: vec![third.clone().into(), second.clone().into(), first.into()],
-            active: Some(third.clone().into())
+            active: Some(third.clone().into()),
+            ..Session::default()
         }
     );
     let second_tab = tab_point(tab_bounds(&window, 1));
