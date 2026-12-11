@@ -1,11 +1,23 @@
 use std::{
     collections::{HashMap, HashSet},
+    ffi::OsStr,
     path::PathBuf,
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
-use super::{ChangedFile, CommitState, LineStats, Repository, diff::FIND_RENAMES, git_path};
+use super::{
+    ChangedFile, CommitState, LineStats, Repository, diff::FIND_RENAMES, finish, git_path, text,
+};
+
+const PATH_STATUS: [&str; 6] = [
+    "--no-optional-locks",
+    "status",
+    "--porcelain=v1",
+    "-z",
+    FIND_RENAMES,
+    "--untracked-files=all",
+];
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Status {
@@ -237,6 +249,12 @@ impl Repository {
     }
 
     pub fn status_paths(&self) -> Result<Status> {
+        if !self.is_local() {
+            // Branch and paths come from one remote Git command. Do not walk upstream history.
+            let args = branch_status_args();
+            let output = self.output_with(args, None, &[("LC_ALL", OsStr::new("C"))])?;
+            return parse_branch_status(&finish(output, false)?);
+        }
         let mut status = self.status_header()?;
         status.changes = self.changes()?;
         Ok(status)
@@ -271,16 +289,33 @@ impl Repository {
     }
 
     pub(super) fn changes(&self) -> Result<Vec<Change>> {
-        let bytes = self.run([
-            "--no-optional-locks",
-            "status",
-            "--porcelain=v1",
-            "-z",
-            FIND_RENAMES,
-            "--untracked-files=all",
-        ])?;
-        parse_status(&bytes)
+        parse_status(&self.run(PATH_STATUS)?)
     }
+}
+
+pub(super) fn branch_status_args() -> impl Iterator<Item = &'static str> {
+    PATH_STATUS.into_iter().chain(["--branch", "--no-ahead-behind"])
+}
+
+pub(super) fn parse_branch_status(bytes: &[u8]) -> Result<Status> {
+    let mut fields = bytes.splitn(2, |&byte| byte == 0);
+    let header = fields
+        .next()
+        .and_then(|line| line.strip_prefix(b"## "))
+        .context("Missing Git status branch header")?;
+    let paths = fields.next().context("Incomplete Git status branch header")?;
+    let label = text(header);
+    let branch = match label.as_str() {
+        "HEAD (no branch)" => "Detached HEAD",
+        branch => {
+            let branch = branch
+                .strip_prefix("No commits yet on ")
+                .or_else(|| branch.strip_prefix("Initial commit on "))
+                .unwrap_or(branch);
+            branch.split_once("...").map_or(branch, |(local, _)| local)
+        }
+    };
+    Ok(Status { branch: branch.to_owned(), changes: parse_status(paths)? })
 }
 
 fn parse_status(bytes: &[u8]) -> Result<Vec<Change>> {

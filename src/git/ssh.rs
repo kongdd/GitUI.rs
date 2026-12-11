@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     str::FromStr,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[cfg(unix)]
@@ -18,7 +18,10 @@ use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, percent_encode};
 use serde::{Deserialize, Serialize};
 use wait_timeout::ChildExt;
 
-use super::{GIT_OPTIONS, Repository, finish, git_command, git_os_str, git_path};
+use super::{
+    GIT_OPTIONS, Repository, Status, finish, git_command, git_os_str, git_path,
+    status::{branch_status_args, parse_branch_status},
+};
 
 #[cfg(unix)]
 mod warm;
@@ -41,6 +44,32 @@ const SSH_OPTIONS: &[&str] = &[
 const SSH_TIMEOUT: Duration = Duration::from_secs(30);
 const CLONE_TIMEOUT: Duration = Duration::from_secs(600);
 const PATH_ESCAPE: &AsciiSet = &CONTROLS.add(b' ').add(b'%').add(b'#').add(b'?');
+
+pub enum LoadPhase {
+    FirstPage,
+    History,
+}
+
+impl LoadPhase {
+    pub fn measure<T>(self, load: impl FnOnce() -> Result<T>) -> Result<T> {
+        let enabled = std::env::var_os("GITUI_TRACE_SSH").as_deref() == Some(OsStr::new("1"));
+        let started = enabled.then(Instant::now);
+        let result = load();
+        if let Some(started) = started {
+            let phase = match self {
+                Self::FirstPage => "first-page",
+                Self::History => "history",
+            };
+            let status = if result.is_ok() { "ok" } else { "error" };
+            let _ = writeln!(
+                std::io::stderr(),
+                "gitui:ssh {phase} {}ms {status}",
+                started.elapsed().as_millis()
+            );
+        }
+        result
+    }
+}
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct Host {
@@ -239,10 +268,12 @@ impl SshLocation {
         self.host == other.host
     }
 
-    pub fn open_repository(&self) -> Result<Repository> {
+    pub fn open_repository(&self) -> Result<(Repository, Status)> {
         let visit = Connection::new(self.host.clone())?.visit(&self.path)?;
         match visit {
-            SshVisit::Repository(repo) if self.matches_repository(&repo) => Ok(repo),
+            SshVisit::Repository(repo, status) if self.matches_repository(&repo) => {
+                Ok((repo, status))
+            }
             _ => bail!("No repository at {self}."),
         }
     }
@@ -260,7 +291,7 @@ impl SshLocation {
 
 pub enum SshVisit {
     Directory(SshDirectory),
-    Repository(Repository),
+    Repository(Repository, Status),
 }
 
 pub struct SshDirectory {
@@ -343,22 +374,32 @@ impl Connection {
 
     fn visit(&self, path: &Path) -> Result<SshVisit> {
         let mut args = vec![path.as_os_str().to_owned()];
-        args.extend(GIT_OPTIONS.map(OsString::from));
-        let output = ssh_output(&mut self.command(&args, VISIT)?, SSH_TIMEOUT)?;
-        let bytes = finish(output, false)
+        args.extend(
+            GIT_OPTIONS
+                .into_iter()
+                .chain(["-c", "core.fsmonitor=false"])
+                .chain(branch_status_args())
+                .map(OsString::from),
+        );
+        let bytes = LoadPhase::FirstPage
+            .measure(|| finish(ssh_output(&mut self.command(&args, VISIT)?, SSH_TIMEOUT)?, false))
             .with_context(|| format!("Could not open {}:{}", self.host, path.display()))?;
-        let records = bytes.strip_suffix(b"\0").context("Invalid SSH response.")?;
-        let mut fields = records.split(|&byte| byte == 0);
+        ensure!(bytes.ends_with(b"\0"), "Incomplete SSH response.");
+        let mut fields = bytes.splitn(3, |&byte| byte == 0);
         let kind = fields.next();
         let root =
             fields.next().filter(|p| p.starts_with(b"/")).context("Invalid SSH response.")?;
         let path = remote_path(root)?;
+        let payload = fields.next().context("Invalid SSH response.")?;
         match kind {
-            Some(b"repo") => {
-                Ok(SshVisit::Repository(Repository { root: path, ssh: Some(self.clone()) }))
-            }
+            Some(b"repo") => Ok(SshVisit::Repository(
+                Repository { root: path, ssh: Some(self.clone()) },
+                parse_branch_status(payload)?,
+            )),
             Some(b"dir") => {
-                let mut children = fields
+                let mut children = payload
+                    .split(|&byte| byte == 0)
+                    .filter(|name| !name.is_empty())
                     .map(|name| {
                         let parent = root.strip_suffix(b"/").unwrap_or(root);
                         remote_path(&[parent, b"/", name].concat())
@@ -569,13 +610,15 @@ esac
 shift
 command -v git >/dev/null || { echo 'Git is not installed on this host.' >&2; exit 127; }
 # Preserve newlines in the root by appending a sentinel before command substitution.
-if root=$(git "$@" rev-parse --show-toplevel 2>/dev/null && printf .); then
-    root=${root%?}
-    printf 'repo\000%s\000' "${root%?}"
-    exit
+if root=$(git rev-parse --show-toplevel 2>/dev/null && printf .); then
+    root=${root%??}
+    cd -P "$root" || exit
+    printf 'repo\000%s\000' "$root"
+    export LC_ALL=C GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0
+    exec git "$@"
 fi
 # Only a missing repository is a directory result. Preserve permission and Git errors.
-if error=$(LC_ALL=C git "$@" rev-parse --show-toplevel 2>&1); then
+if error=$(LC_ALL=C git rev-parse --show-toplevel 2>&1); then
     echo 'The repository changed during discovery. Try again.' >&2
     exit 1
 fi

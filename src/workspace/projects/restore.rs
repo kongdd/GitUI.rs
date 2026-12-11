@@ -4,7 +4,6 @@ use std::{
 };
 
 use gitui_rs::{
-    git::Repository,
     session::{ProjectLocation, Session},
     settings::Settings,
 };
@@ -109,7 +108,7 @@ fn restore_projects(
     session_path: Option<&Path>,
     requested: Vec<PathBuf>,
     settings: &Settings,
-    open: impl Fn(&ProjectLocation) -> anyhow::Result<Repository>,
+    open: impl Fn(&ProjectLocation, &Settings) -> anyhow::Result<Worktree>,
 ) -> RestoredProjects {
     let (saved, mut warning) = match session_path.map(Session::load).transpose() {
         Ok(saved) => (saved.unwrap_or_default(), None),
@@ -151,9 +150,10 @@ fn restore_projects(
         .chain(fallback.map(|index| (index, None)))
         .filter(|(index, _)| tried.insert(*index))
         .find_map(|(index, repo)| {
-            let result = repo
-                .map_or_else(|| open(&locations[index]), Ok)
-                .and_then(|repo| load_project(repo, settings));
+            let result = repo.map_or_else(
+                || open(&locations[index], settings),
+                |repo| load_project(repo, settings),
+            );
             match result {
                 Ok(tree) => Some((index, tree)),
                 Err(error) => {

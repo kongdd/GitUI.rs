@@ -95,6 +95,7 @@ pub struct Workspace {
 struct Tab {
     tree: Worktree,
     provisional_page: bool,
+    fresh_ssh_status: bool,
     ci: ci::CiBadges,
     summary: Summary,
     detail_scroll: ScrollHandle,

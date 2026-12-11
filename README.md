@@ -64,3 +64,9 @@ macOS 工具栏可打开已有的 GitHub 仓库，也可在 VS Code（需安装 
 仅提供 Git 传输的地址（如 `git@github.com:org/repo.git`）选「Clone to Local…」。标准 SSH URL 支持 `%20` 等路径转义，`ssh://host:/…` 和 `ssh://host:~/…` 则按原样读取路径。SSH 使用系统配置和密钥，不弹出认证对话框；首次连接请先在终端确认主机指纹，并确保密钥可用。
 
 运行真实 SSH 集成测试：`cargo test --locked --lib real_ssh_git_round_trip -- --ignored`。测试启动临时本机 `sshd`，无需外部服务器、不修改系统配置。
+
+排查 SSH 加载慢时，先退出 GitUI，再运行：
+```sh
+GITUI_TRACE_SSH=1 /Applications/GitUI.app/Contents/MacOS/gitui-rs 2> /tmp/gitui-ssh.log
+```
+日志记录首屏（`first-page`，含连接、仓库探测和变更列表）及后台历史（`history`）的耗时，不记录地址或路径。

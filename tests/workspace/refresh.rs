@@ -1,6 +1,82 @@
-use gitui_rs::git::{Area, Change, ChangedFile, RefreshScope};
+use std::{fs, path::Path};
 
-use super::Refresh;
+use gitui_rs::git::{Area, Change, ChangedFile, RefreshScope, Repository};
+use tempfile::tempdir;
+
+use super::{Catalog, Page, Refresh, Worktree, watch_ssh};
+use crate::workspace::tests::{commit_file, inspect, open_workspace, repository, update};
+
+#[test]
+fn ssh_first_page_shows_changes_without_history_or_line_counts() {
+    let dir = tempdir().unwrap();
+    let root = repository(&dir.path().join("repo"));
+    commit_file(&root, "before\n", "Initial file");
+    fs::write(root.join("file.txt"), "after\n").unwrap();
+    let repo = Repository::open(&root).unwrap();
+
+    let first = Catalog::new(repo.status_paths().unwrap(), Default::default());
+    assert!(first.status_pending);
+    assert!(!first.history_loaded);
+    assert!(first.commits.is_empty());
+    assert!(first.locations.is_empty());
+    assert!(first.initial_page() == Page::Working);
+    let [change] = first.status.changes.as_slice() else { panic!("expected the changed file") };
+    assert_eq!(change.file.path, Path::new("file.txt"));
+    assert!(change.file.stats.is_none());
+}
+
+#[test]
+fn ssh_initial_history_and_stats_load_even_when_polling_is_off() {
+    let dir = tempdir().unwrap();
+    let root = repository(&dir.path().join("repo"));
+    commit_file(&root, "before\n", "Initial file");
+    fs::write(root.join("file.txt"), "after\n").unwrap();
+    let (app, mut window) = open_workspace(dir.path(), vec![root]);
+    app.run_until_parked();
+
+    let repo = inspect(&window, |this, _| this.tree().unwrap().repo.clone());
+    let catalog = Catalog::new(repo.status_paths().unwrap(), Default::default());
+    update(&mut window, move |this, _, cx| {
+        this.replace_tree(Worktree::from_catalog(repo.clone(), catalog));
+        this.watch = Some(cx.spawn(async move |this, cx| {
+            watch_ssh(this, cx, repo, Some(Refresh::SshInitial), None).await.unwrap();
+        }));
+    });
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        let catalog = &this.tree().unwrap().catalog;
+        assert!(catalog.history_loaded);
+        assert!(!catalog.status_pending);
+        assert_eq!(catalog.commits[0].subject, "Initial file");
+        let stats = catalog.status.changes[0].file.stats.unwrap();
+        assert_eq!((stats.additions, stats.deletions), (1, 1));
+    });
+}
+
+#[test]
+fn ssh_history_reuses_the_first_scan_only_once() {
+    let dir = tempdir().unwrap();
+    let root = repository(&dir.path().join("repo"));
+    commit_file(&root, "before\n", "Initial file");
+    let (app, mut window) = open_workspace(dir.path(), vec![root.clone()]);
+    app.run_until_parked();
+
+    let repo = Repository::open(&root).unwrap();
+    let catalog = Catalog::new(repo.status_paths().unwrap(), Default::default());
+    fs::write(root.join("late.txt"), "new change").unwrap();
+    update(&mut window, move |this, _, _| {
+        let tab = this.replace_tree(Worktree::from_catalog(repo.clone(), catalog));
+        tab.fresh_ssh_status = true;
+        let first = tab.ssh_initial_refresh().unwrap();
+        let catalog = &tab.tree.catalog;
+        let history = catalog.refresh(&repo, &first).unwrap();
+        assert!(history.history_loaded);
+        assert!(std::sync::Arc::ptr_eq(&history.status, &catalog.status));
+        let retry = tab.ssh_initial_refresh().unwrap();
+        let current = tab.tree.catalog.refresh(&repo, &retry).unwrap();
+        assert_eq!(current.status.changes[0].file.path, Path::new("late.txt"));
+    });
+}
 
 #[test]
 fn unchanged_poll_preserves_removal_confirmation_but_a_path_event_cancels_it() {

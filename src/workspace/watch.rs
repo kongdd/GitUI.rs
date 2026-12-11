@@ -17,6 +17,7 @@ const POLL: Duration = Duration::from_secs(5);
 
 enum Refresh {
     Activate { preloaded: Option<Arc<Catalog>>, defer_stats: bool },
+    SshInitial,
     LineStats,
     Watch(RefreshScope),
     LocalPoll,
@@ -29,7 +30,7 @@ impl Refresh {
             || match self {
                 Self::Watch(scope) => after.iter().any(|change| scope.affects(change)),
                 Self::Activate { .. } => true,
-                Self::LocalPoll | Self::SshPoll | Self::LineStats => false,
+                Self::LocalPoll | Self::SshInitial | Self::SshPoll | Self::LineStats => false,
             }
     }
 
@@ -37,7 +38,7 @@ impl Refresh {
         match self {
             Self::Watch(scope) => scope.affects(change),
             Self::Activate { .. } | Self::LocalPoll | Self::SshPoll => true,
-            Self::LineStats => false,
+            Self::SshInitial | Self::LineStats => false,
         }
     }
 }
@@ -51,17 +52,22 @@ impl Workspace {
     }
 
     pub(super) fn watch_active(&mut self, cx: &Context<Self>) {
-        self.watch = self.tabs.get(self.active).and_then(|tab| {
-            let repo = tab.loaded()?.tree.repo.clone();
+        let interval = self.settings.ssh_refresh_interval();
+        self.watch = self.tabs.get_mut(self.active).and_then(|project| {
+            let history = project.history_preload.clone();
+            let tab = project.loaded_mut()?;
+            let repo = tab.tree.repo.clone();
             if repo.is_local() {
-                let history = tab.history_preload.clone();
                 return Some(cx.spawn(async move |this, cx| {
                     let _ = watch(this, cx, repo, history).await;
                 }));
             }
-            let interval = self.settings.ssh_refresh_interval()?;
+            let initial = tab.ssh_initial_refresh();
+            if initial.is_none() && interval.is_none() {
+                return None;
+            }
             Some(cx.spawn(async move |this, cx| {
-                let _ = poll_worktree(this, cx, repo, interval).await;
+                let _ = watch_ssh(this, cx, repo, initial, interval).await;
             }))
         });
     }
@@ -90,11 +96,8 @@ async fn watch(
     })?;
     // Also catch changes made while this tab was inactive or the watch was starting.
     reload(&this, cx, &repo, Refresh::Activate { preloaded: cached, defer_stats }).await?;
-    if defer_stats
-        && this
-            .read_with(cx, |this, _| this.tab().is_some_and(|tab| tab.refresh_error.is_none()))?
-    {
-        reload(&this, cx, &repo, Refresh::LineStats).await?;
+    if defer_stats {
+        load_line_stats(&this, cx, &repo).await?;
     }
     if let Some(load) = history {
         this.update(cx, |this, _| {
@@ -107,6 +110,34 @@ async fn watch(
     }
     while let Some(refresh) = next_refresh(watch.as_ref(), &executor).await {
         reload(&this, cx, &repo, refresh).await?;
+    }
+    Ok(())
+}
+
+async fn load_line_stats(
+    this: &WeakEntity<Workspace>,
+    cx: &mut AsyncApp,
+    repo: &Repository,
+) -> Result<()> {
+    if this.read_with(cx, |this, _| this.tab().is_some_and(|tab| tab.refresh_error.is_none()))? {
+        reload(this, cx, repo, Refresh::LineStats).await?;
+    }
+    Ok(())
+}
+
+async fn watch_ssh(
+    this: WeakEntity<Workspace>,
+    cx: &mut AsyncApp,
+    repo: Repository,
+    initial: Option<Refresh>,
+    interval: Option<Duration>,
+) -> Result<()> {
+    if let Some(refresh) = initial {
+        reload(&this, cx, &repo, refresh).await?;
+        load_line_stats(&this, cx, &repo).await?;
+    }
+    if let Some(interval) = interval {
+        poll_worktree(this, cx, repo, interval).await?;
     }
     Ok(())
 }
@@ -222,8 +253,10 @@ impl Catalog {
                     if *defer_stats { Repository::status_paths } else { Repository::status };
                 Self::load_with_status(repo, self.filter.clone(), cached, read_status)
             }
+            Refresh::SshInitial => self.load_ssh_history(repo),
             Refresh::LineStats => Ok(self.with_status(repo.status_stats((*self.status).clone()))),
             Refresh::LocalPoll => Self::load(repo, self.filter.clone(), Some(self)),
+            Refresh::SshPoll if !self.history_loaded => Self::load(repo, self.filter.clone(), None),
             Refresh::Watch(RefreshScope::Repository) => {
                 let mut catalog = Self::load(repo, self.filter.clone(), None)?;
                 if catalog.head == self.head
@@ -240,6 +273,15 @@ impl Catalog {
 }
 
 impl Tab {
+    fn ssh_initial_refresh(&mut self) -> Option<Refresh> {
+        let fresh = std::mem::take(&mut self.fresh_ssh_status);
+        (!self.tree.catalog.history_loaded).then_some(if fresh {
+            Refresh::SshInitial
+        } else {
+            Refresh::Activate { preloaded: None, defer_stats: true }
+        })
+    }
+
     fn set_refresh_error(&mut self, message: String) -> bool {
         if self.refresh_error.as_ref() == Some(&message) {
             return false;

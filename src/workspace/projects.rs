@@ -310,7 +310,8 @@ impl Tab {
         cx.observe(&message, |_, _, cx| cx.notify()).detach();
         let summary = Summary::new(&tree);
         Self {
-            provisional_page: tree.repo.is_local(),
+            provisional_page: tree.repo.is_local() || !tree.catalog.history_loaded,
+            fresh_ssh_status: !tree.repo.is_local() && tree.catalog.status_pending,
             tree,
             ci: Default::default(),
             summary,

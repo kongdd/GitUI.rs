@@ -127,7 +127,7 @@ fn real_ssh_git_round_trip() {
     let remote = check_worktree(&ssh, &home);
     let label = remote.ssh_label().unwrap();
     let address = label.parse::<SshLocation>().unwrap();
-    let SshVisit::Repository(reopened) = ssh.visit(&address.path).unwrap() else {
+    let SshVisit::Repository(reopened, _) = ssh.visit(&address.path).unwrap() else {
         panic!("expected the encoded URL to open the worktree")
     };
     assert!(reopened.same_location(&remote));

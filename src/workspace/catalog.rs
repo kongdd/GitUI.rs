@@ -4,6 +4,7 @@ use anyhow::Result;
 use gitui_rs::git::{
     CommitMode, CommitSummary, PendingStats, RefGroup, Reference, Repository, Status, SyncTargets,
     history::{HistoryFilter, HistoryOperation},
+    ssh::LoadPhase,
 };
 use gitui_rs::history_graph::HistoryGraph;
 
@@ -45,7 +46,16 @@ impl Catalog {
         previous: Option<&Self>,
         read_status: fn(&Repository) -> Result<Status>,
     ) -> Result<Self> {
-        let mut catalog = Self::load_metadata(repo, filter, read_status)?;
+        let mut catalog = if repo.is_local() {
+            std::thread::scope(|scope| {
+                let worker = scope.spawn(|| read_status(repo));
+                Self::load_metadata(repo, filter, || {
+                    worker.join().expect("status worker panicked").map(Arc::new)
+                })
+            })?
+        } else {
+            Self::load_metadata(repo, filter, || read_status(repo).map(Arc::new))?
+        };
         // A tab switch must rescan the worktree, but usually the history has not moved.
         if let Some(cached) = previous.filter(|cached| {
             cached.history_loaded
@@ -71,20 +81,13 @@ impl Catalog {
     fn load_metadata(
         repo: &Repository,
         mut filter: HistoryFilter,
-        read_status: fn(&Repository) -> Result<Status>,
+        read_status: impl FnOnce() -> Result<Arc<Status>>,
     ) -> Result<Self> {
-        let (status, locations, operation, author, sync) = std::thread::scope(|scope| {
-            let worker = repo.is_local().then(|| scope.spawn(|| read_status(repo)));
-            let locations = repo.locations()?;
-            let operation = repo.history_operation()?;
-            let author = repo.author_identity().ok();
-            let sync = repo.sync_targets()?;
-            let status = match worker {
-                Some(worker) => worker.join().expect("status worker panicked")?,
-                None => read_status(repo)?,
-            };
-            Ok::<_, anyhow::Error>((status, locations, operation, author, sync))
-        })?;
+        let locations = repo.locations()?;
+        let operation = repo.history_operation()?;
+        let author = repo.author_identity().ok();
+        let sync = repo.sync_targets()?;
+        let status = read_status()?;
         if filter
             .through_tag
             .as_deref()
@@ -105,12 +108,13 @@ impl Catalog {
         })
     }
 
-    fn new(status: Status, filter: HistoryFilter) -> Self {
+    pub(super) fn new(status: impl Into<Arc<Status>>, filter: HistoryFilter) -> Self {
+        let status = status.into();
         Self {
             graph: Arc::new(HistoryGraph::new(&[], None)),
             pending_stats: status.pending_stats(),
             status_pending: true,
-            status: Arc::new(status),
+            status,
             locations: Arc::default(),
             commits: Arc::default(),
             commit_count: None,
@@ -134,6 +138,13 @@ impl Catalog {
             catalog.set_commits(repo, vec![commit])?;
         }
         Ok(catalog)
+    }
+
+    pub(super) fn load_ssh_history(&self, repo: &Repository) -> Result<Self> {
+        LoadPhase::History.measure(|| {
+            Self::load_metadata(repo, self.filter.clone(), || Ok(self.status.clone()))?
+                .load_history(repo)
+        })
     }
 
     fn load_history(mut self, repo: &Repository) -> Result<Self> {

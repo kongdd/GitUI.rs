@@ -6,8 +6,7 @@ use gitui_rs::{git::Repository, settings::Settings};
 use gpui::{AsyncApp, BackgroundExecutor, Context, WeakEntity};
 
 use super::{
-    Catalog, PendingPage, Preload, Project, ProjectTab, Workspace, Worktree,
-    open::{load_project, open_saved},
+    Catalog, PendingPage, Preload, Project, ProjectTab, Workspace, Worktree, open::open_saved,
 };
 
 fn preload<T: Clone + Send + 'static>(
@@ -29,8 +28,7 @@ impl ProjectTab {
             PendingPage::Loading(load) => Some(load.clone()),
             PendingPage::Empty => {
                 let location = self.location.clone();
-                let load =
-                    preload(executor, move || load_project(open_saved(&location)?, &settings));
+                let load = preload(executor, move || open_saved(&location, &settings));
                 *page = PendingPage::Loading(load.clone());
                 Some(load)
             }

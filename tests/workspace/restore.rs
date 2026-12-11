@@ -39,12 +39,13 @@ fn unreachable_active_ssh_tab_is_kept_when_restoring_a_local_tab() {
         .save(&session)
         .unwrap();
 
-    let restored = restore_projects(Some(&session), Vec::new(), &Default::default(), |location| {
-        if location == &remote {
-            anyhow::bail!("SSH is offline");
-        }
-        open_saved(location)
-    });
+    let restored =
+        restore_projects(Some(&session), Vec::new(), &Default::default(), |location, settings| {
+            if location == &remote {
+                anyhow::bail!("SSH is offline");
+            }
+            open_saved(location, settings)
+        });
     assert_eq!(restored.locations, projects);
     assert!(restored.loaded.is_some());
     assert_eq!(restored.active, 0);

@@ -188,7 +188,7 @@ fn offers_to_publish_ssh_worktrees_without_remotes() {
     let root = temp.path().canonicalize().unwrap();
     git(&root, &["init"]);
     let ssh = mock_ssh(&root, "");
-    let SshVisit::Repository(repo) = ssh.visit(&root).unwrap() else {
+    let SshVisit::Repository(repo, _) = ssh.visit(&root).unwrap() else {
         panic!("expected a worktree")
     };
     assert_eq!(repo.github_target().unwrap(), GitHubTarget::Publish);
@@ -229,7 +229,7 @@ fn reads_commit_checks_for_the_ssh_worktree_using_local_gh() {
     git(&root, &["config", "branch.main.remote", "origin"]);
     git(&root, &["config", "branch.main.merge", "refs/heads/release"]);
     let ssh = mock_ssh(&root, "");
-    let SshVisit::Repository(repo) = ssh.visit(&root).unwrap() else {
+    let SshVisit::Repository(repo, _) = ssh.visit(&root).unwrap() else {
         panic!("expected a worktree")
     };
     assert!(repo.sync_targets().unwrap().allows(SyncAction::Fetch));
@@ -294,7 +294,7 @@ fn lists_changes_even_when_line_statistics_fail() {
     }
     git(&worktree, &["add", "--", "staged.txt"]);
     let ssh = mock_ssh(&home, r#"case "$command" in *--numstat*) exit 72 ;; esac"#);
-    let SshVisit::Repository(repo) = ssh.visit(&worktree).unwrap() else {
+    let SshVisit::Repository(repo, _) = ssh.visit(&worktree).unwrap() else {
         panic!("expected a worktree")
     };
     let status = repo.status().unwrap();
@@ -365,10 +365,14 @@ fn check_worktree(ssh: &Connection, home: &Path) -> Repository {
     assert_eq!(directory.path, home);
     assert_eq!(directory.children, [home.join(".hidden"), worktree.clone()]);
     assert!(matches!(ssh.visit(Path::new("~/.hidden")).unwrap(), SshVisit::Directory(_)));
-    let SshVisit::Repository(repo) = directory.visit(&nested).unwrap() else {
+    let SshVisit::Repository(repo, initial) = directory.visit(&nested).unwrap() else {
         panic!("expected a worktree")
     };
     assert_eq!(repo.root(), worktree);
+    assert_eq!(initial.branch, "main");
+    assert_eq!(initial.changes.len(), 4);
+    assert!(initial.changes.iter().any(|c| c.file.path == Path::new(MULTILINE)));
+    assert!(initial.changes.iter().all(|c| c.file.stats.is_none()));
     assert!(!repo.same_location(&Repository::open(&worktree).unwrap()));
     let status = repo.status().unwrap();
     assert_eq!(status.branch, "main");

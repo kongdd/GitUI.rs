@@ -47,6 +47,43 @@ pub(super) fn commit_round_trip(repo: &Repository) {
 }
 
 #[test]
+fn reads_ssh_branch_and_paths_in_one_request() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    let ssh = mock_ssh(&root, r#"printf 'request: %s\n' "$command" >>"${0%/*}/requests""#);
+    fs::write(root.join("pending\nfile"), "change").unwrap();
+    let SshVisit::Repository(repo, initial) = ssh.visit(&root).unwrap() else {
+        panic!("expected a repository");
+    };
+    let log = fs::read_to_string(root.join("requests")).unwrap();
+    assert_eq!(log.lines().filter(|line| line.starts_with("request: ")).count(), 1);
+    assert_eq!(log.matches("'status'").count(), 1);
+    assert_eq!(initial.local_branch(), Some("main"));
+    assert!(initial.changes.iter().any(|c| c.file.path == Path::new("pending\nfile")));
+    let requests = root.join("requests");
+    let status = |expected| {
+        fs::write(&requests, "").unwrap();
+        let status = repo.status_paths().unwrap();
+        assert_eq!(status.local_branch(), expected);
+        let log = fs::read_to_string(&requests).unwrap();
+        let [request] = log.lines().collect::<Vec<_>>().try_into().unwrap();
+        assert!(request.contains("'status'") && request.contains("'--no-ahead-behind'"));
+        assert!(status.changes.iter().any(|c| c.file.path == Path::new("pending\nfile")));
+    };
+    status(Some("main")); // Unborn.
+    configure_author(&root);
+    git(&root, &["commit", "--allow-empty", "-qm", "Initial"]);
+    git(&root, &["remote", "add", "origin", root.to_str().unwrap()]);
+    git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&root, &["branch", "--set-upstream-to", "origin/main"]);
+    git(&root, &["commit", "--allow-empty", "-qm", "Ahead of origin"]);
+    status(Some("main"));
+    git(&root, &["switch", "--detach"]);
+    status(None);
+}
+
+#[test]
 fn stages_unstages_and_commits_over_ssh() {
     let (_temp, repo) = worktree();
     commit_round_trip(&repo);

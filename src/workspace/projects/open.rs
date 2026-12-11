@@ -5,7 +5,7 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use gitui_rs::{
-    git::{Repository, ssh::SshClone},
+    git::{Repository, Status, ssh::SshClone},
     session::ProjectLocation,
     settings::Settings,
 };
@@ -35,7 +35,9 @@ impl Workspace {
             window,
             cx,
             move |this, parent, window, cx| {
-                this.open_project(window, cx, move || source.into_parent(&parent));
+                this.open_project(window, cx, move |settings| {
+                    load_project(source.into_parent(&parent)?, settings)
+                });
             },
         );
     }
@@ -69,13 +71,13 @@ impl Workspace {
         &mut self,
         window: &Window,
         cx: &mut Context<Self>,
-        repository: impl FnOnce() -> Result<Repository> + Send + 'static,
+        load: impl FnOnce(&Settings) -> Result<Worktree> + Send + 'static,
     ) {
         let settings = self.settings.clone();
         self.run(
             window,
             cx,
-            move || load_project(repository()?, &settings),
+            move || load(&settings),
             |this, tree, window, cx| {
                 let index = this.insert_tab(tree, window, cx);
                 this.show_opened(index, window, cx);
@@ -195,6 +197,7 @@ impl Workspace {
     pub(in crate::workspace) fn open_resolved_ssh(
         &mut self,
         repo: Repository,
+        status: Status,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -203,7 +206,9 @@ impl Workspace {
         {
             self.focus_open_tab(index, window, cx);
         } else {
-            self.open_project(window, cx, move || Ok(repo));
+            self.open_project(window, cx, move |settings| {
+                Ok(ssh_first_page(repo, status, settings))
+            });
         }
     }
 }
@@ -212,11 +217,18 @@ pub(super) fn open_local(path: &Path) -> Result<Repository> {
     Repository::open(path).with_context(|| format!("Could not open {}", path.display()))
 }
 
-pub(super) fn open_saved(location: &ProjectLocation) -> Result<Repository> {
+fn ssh_first_page(repo: Repository, status: Status, settings: &Settings) -> Worktree {
+    let catalog = Catalog::new(status, settings.history_filter(&repo));
+    Worktree::from_catalog(repo, catalog)
+}
+
+pub(super) fn open_saved(location: &ProjectLocation, settings: &Settings) -> Result<Worktree> {
     match location {
-        ProjectLocation::Local(path) => open_local(path),
+        ProjectLocation::Local(path) => load_project(open_local(path)?, settings),
         ProjectLocation::Ssh { ssh } => {
-            ssh.open_repository().with_context(|| format!("Could not reopen {ssh}"))
+            let (repo, status) =
+                ssh.open_repository().with_context(|| format!("Could not reopen {ssh}"))?;
+            Ok(ssh_first_page(repo, status, settings))
         }
     }
 }
@@ -224,12 +236,9 @@ pub(super) fn open_saved(location: &ProjectLocation) -> Result<Repository> {
 pub(super) fn load_project(repo: Repository, settings: &Settings) -> Result<Worktree> {
     let filter = settings.history_filter(&repo);
     let root = repo.root().to_owned();
-    if repo.is_local() {
-        Catalog::load_initial(&repo, filter).map(|catalog| Worktree::from_catalog(repo, catalog))
-    } else {
-        Worktree::load(repo, filter)
-    }
-    .with_context(|| format!("Could not load {}", root.display()))
+    Catalog::load_initial(&repo, filter)
+        .map(|catalog| Worktree::from_catalog(repo, catalog))
+        .with_context(|| format!("Could not load {}", root.display()))
 }
 
 #[derive(Default)]
