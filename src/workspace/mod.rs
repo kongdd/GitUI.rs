@@ -18,6 +18,9 @@ mod worktree;
 pub(crate) use projects::Startup;
 
 #[cfg(test)]
+#[path = "../../tests/workspace/removal.rs"]
+mod removal_tests;
+#[cfg(test)]
 #[path = "../../tests/workspace/flows.rs"]
 mod tests;
 
@@ -29,7 +32,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-use gitui_rs::git::{Change, CommitMode, DiscardPlan, RemovalAction};
+use gitui_rs::git::{Change, CommitMode, RemovalAction, RemovalPlan, Repository};
 use gitui_rs::repository_app::RepositoryApp;
 use gitui_rs::session::ProjectLocation;
 use gitui_rs::settings::Settings;
@@ -68,7 +71,7 @@ pub struct Workspace {
     tab_focus: FocusHandle,
     error_focus: FocusHandle,
     error_panel: Option<ErrorPanel>,
-    removal: RemovalConfirmation<Update>,
+    removal: RemovalConfirmation<(RemovalAction, RemovalPlan)>,
     busy: bool,
     index_edit_files: Option<usize>,
     pending_stage: Option<PendingStage>,
@@ -114,8 +117,6 @@ struct HunkTarget {
 
 enum Update {
     Refresh,
-    Discard(DiscardPlan),
-    Delete(Vec<Change>),
     Commit(CommitMode, SharedString),
 }
 
@@ -339,8 +340,6 @@ impl Workspace {
         let force_ci = matches!(action, Update::Refresh);
         let command = match &action {
             Update::Refresh => "Refresh repository",
-            Update::Discard(_) => "Discard changes",
-            Update::Delete(_) => "Delete untracked files",
             Update::Commit(CommitMode::Normal, _) => "git commit",
             Update::Commit(CommitMode::Amend, _) => "git commit --amend",
             Update::Commit(CommitMode::NoVerify, _) => "git commit --no-verify",
@@ -349,8 +348,6 @@ impl Workspace {
         self.replace(window, cx, command, clear_message, force_ci, move || {
             match action {
                 Update::Refresh => {}
-                Update::Discard(plan) => plan.apply(trash::put)?,
-                Update::Delete(files) => repo.delete_untracked(&files, trash::put)?,
                 Update::Commit(mode, message) => repo.commit_with_mode(mode, &message)?,
             }
             Worktree::load(repo, filter).context("Refresh failed; use ⌘R to reload.")
@@ -367,39 +364,72 @@ impl Workspace {
         if self.busy || tab.tree.page != Page::Working {
             return;
         }
-        if let Some(plan) = self.removal.take(selection) {
-            self.update(plan, window, cx);
+        if let Some((action, plan)) = self.removal.take(selection) {
+            let command = match action {
+                RemovalAction::Discard => "Discard changes",
+                RemovalAction::Delete => "Delete untracked files",
+            };
+            self.mutate_worktree(command, window, cx, move |_| plan.apply(trash::put));
             return;
         }
         let Some((action, files)) = selection.removal(&tab.tree.catalog.status.changes) else {
             cx.notify();
             return;
         };
-        match action {
-            RemovalAction::Delete => {
-                self.removal.arm(selection, Update::Delete(files));
-                cx.notify();
-            }
-            RemovalAction::Discard => {
-                let repo = tab.tree.repo.clone();
-                let tab_id = tab.message.entity_id();
-                self.run(
-                    window,
-                    cx,
-                    move || Ok((repo.prepare_discard(&files)?, files)),
-                    move |this, (plan, files), _, _| {
-                        if this.tab().is_some_and(|tab| {
-                            tab.message.entity_id() == tab_id
-                                && tab.tree.page == Page::Working
-                                && selection.files(&tab.tree.catalog.status.changes) == files
-                        }) {
-                            this.removal.complete(selection, Update::Discard(plan));
-                        }
-                    },
-                );
-                self.removal.prepare(selection);
-            }
-        }
+        let repo = tab.tree.repo.clone();
+        let tab_id = tab.message.entity_id();
+        self.run(
+            window,
+            cx,
+            move || Ok((repo.prepare_removal(action, &files)?, files)),
+            move |this, (plan, files), _, _| {
+                if this.tab().is_some_and(|tab| {
+                    tab.message.entity_id() == tab_id
+                        && tab.tree.page == Page::Working
+                        && selection.files(&tab.tree.catalog.status.changes) == files
+                }) {
+                    this.removal.complete(selection, (action, plan));
+                }
+            },
+        );
+        self.removal.prepare(selection);
+    }
+
+    fn mutate_worktree(
+        &mut self,
+        command: &'static str,
+        window: &Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&Repository) -> Result<()> + Send + 'static,
+    ) {
+        let Some(tab) = self.tab() else { return };
+        let tab_id = tab.message.entity_id();
+        let repo = tab.tree.repo.clone();
+        let filter = tab.tree.catalog.filter.clone();
+        self.run_command(
+            command,
+            window,
+            cx,
+            move || {
+                let outcome = work(&repo);
+                let tree =
+                    Worktree::load(repo, filter).context("Refresh failed; press ⌘R to retry.");
+                Ok((outcome, tree))
+            },
+            move |this, (outcome, tree), window, cx| {
+                let error = match (outcome, tree) {
+                    (outcome, Ok(tree)) => {
+                        this.replace_tree(tree).refresh_error = None;
+                        outcome.err()
+                    }
+                    (Ok(()), Err(error)) => Some(error),
+                    (Err(error), Err(refresh)) => Some(error.context(format!("{refresh:#}"))),
+                };
+                if let Some(error) = error {
+                    this.command_failed(tab_id, Command::Other(command), error, window, cx);
+                }
+            },
+        );
     }
 
     fn replace_tree(&mut self, tree: Worktree) -> &mut Tab {

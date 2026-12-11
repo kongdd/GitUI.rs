@@ -7,10 +7,11 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 
-use super::{Area, Change, Repository};
+use super::{Area, Change, RemovalAction, Repository};
 
-pub struct DiscardPlan {
+pub struct RemovalPlan {
     repo: Repository,
+    action: RemovalAction,
     changes: Vec<Change>,
     files: Vec<(PathBuf, FileState)>,
 }
@@ -52,29 +53,55 @@ fn local_file_state(root: &Path, relative: &Path) -> Result<FileState> {
 }
 
 impl Repository {
-    pub fn prepare_discard(&self, changes: &[Change]) -> Result<DiscardPlan> {
-        Ok(DiscardPlan {
+    pub fn prepare_discard(&self, changes: &[Change]) -> Result<RemovalPlan> {
+        self.prepare_removal(RemovalAction::Discard, changes)
+    }
+
+    pub fn prepare_delete(&self, changes: &[Change]) -> Result<RemovalPlan> {
+        self.prepare_removal(RemovalAction::Delete, changes)
+    }
+
+    pub fn prepare_removal(
+        &self,
+        action: RemovalAction,
+        changes: &[Change],
+    ) -> Result<RemovalPlan> {
+        Ok(RemovalPlan {
             repo: self.clone(),
+            action,
             changes: changes.to_vec(),
-            files: self.discard_files(changes)?,
+            files: self.removal_files(action, changes)?,
         })
     }
 
-    fn discard_files(&self, changes: &[Change]) -> Result<Vec<(PathBuf, FileState)>> {
+    fn removal_files(
+        &self,
+        action: RemovalAction,
+        changes: &[Change],
+    ) -> Result<Vec<(PathBuf, FileState)>> {
         ensure!(!changes.is_empty(), "No files selected");
-        let working = self.paths_in(Area::Working)?;
+        let area = match action {
+            RemovalAction::Discard => Area::Working,
+            RemovalAction::Delete => Area::Untracked,
+        };
+        let current = self.paths_in(area)?;
         let mut files = Vec::with_capacity(changes.len());
         for change in changes {
             let path = &change.file.path;
             ensure!(
-                change.area == Area::Working && working.get(path) == Some(&change.file.old_path),
-                "{} is not an unstaged tracked file. Refresh and try again.",
+                change.area == area && current.get(path) == Some(&change.file.old_path),
+                "{} changed. Refresh and try again.",
                 path.display()
             );
             for path in change.file.paths() {
                 let state = self
                     .file_state(path)
                     .with_context(|| format!("Inspecting {}", path.display()))?;
+                ensure!(
+                    action != RemovalAction::Delete || state != FileState::Missing,
+                    "{} is missing. Refresh and try again.",
+                    path.display()
+                );
                 files.push((path.to_owned(), state));
             }
         }
@@ -89,28 +116,48 @@ impl Repository {
     }
 }
 
-impl DiscardPlan {
+impl RemovalPlan {
     pub fn apply(self, trash: impl Fn(&Path) -> Result<()>) -> Result<()> {
         ensure!(
-            self.repo.discard_files(&self.changes)? == self.files,
+            self.repo.removal_files(self.action, &self.changes)? == self.files,
             "Files changed. Refresh and try again."
         );
-        for (index, (path, state)) in self.files.into_iter().enumerate() {
-            // Earlier files may have taken time to move to Trash and restore.
-            if index != 0 {
-                ensure!(
-                    self.repo.file_state(&path)? == state,
-                    "{} changed. Refresh and try again.",
-                    path.display()
-                );
+        for (index, (path, state)) in self.files.iter().enumerate() {
+            if let Err(error) = self.apply_file(path, state, &trash) {
+                if index == 0 {
+                    return Err(error);
+                }
+                let completed = self.files[..index]
+                    .iter()
+                    .map(|(path, _)| format!("{path:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(error)
+                    .context(format!("Completed {index} before failure: {completed}"));
             }
-            match state {
-                FileState::Missing => {}
-                FileState::Remote(state) => self.repo.trash_remote_file(&path, &state)?,
-                _ => trash(&self.repo.root().join(&path))
-                    .with_context(|| format!("Moving {} to Trash", path.display()))?,
-            }
-            // Without --force, a save that recreates the path wins. The displaced file is in Trash.
+        }
+        Ok(())
+    }
+
+    fn apply_file(
+        &self,
+        path: &Path,
+        state: &FileState,
+        trash: &impl Fn(&Path) -> Result<()>,
+    ) -> Result<()> {
+        ensure!(
+            self.repo.file_state(path)? == *state,
+            "{} changed. Refresh and try again.",
+            path.display()
+        );
+        match state {
+            FileState::Missing => {}
+            FileState::Remote(state) => self.repo.trash_remote_file(path, state)?,
+            _ => trash(&self.repo.root().join(path))
+                .with_context(|| format!("Moving {} to Trash", path.display()))?,
+        }
+        if self.action == RemovalAction::Discard {
+            // Without --force, a save that recreates the path wins.
             self.repo
                 .run([
                     "checkout-index".as_ref(),

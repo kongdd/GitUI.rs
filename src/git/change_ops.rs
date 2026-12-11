@@ -33,46 +33,7 @@ impl Repository {
         changes: &[Change],
         trash: impl Fn(&Path) -> Result<()>,
     ) -> Result<()> {
-        ensure!(!changes.is_empty(), "No files selected");
-        let untracked = self.paths_in(Area::Untracked)?;
-        let mut paths = Vec::with_capacity(changes.len());
-        for change in changes {
-            let path = &change.file.path;
-            ensure!(
-                change.area == Area::Untracked && untracked.contains_key(path),
-                "{} is no longer untracked. Refresh and try again.",
-                path.display()
-            );
-            paths.push(path.as_path());
-        }
-        if !self.is_local() {
-            let states = paths
-                .iter()
-                .map(|path| {
-                    self.remote_file_state(path)?.context("Files changed. Refresh and try again.")
-                })
-                .collect::<Result<Vec<_>>>()?;
-            for (path, state) in paths.into_iter().zip(states) {
-                self.trash_remote_file(path, &state)?;
-            }
-            return Ok(());
-        }
-
-        let paths = paths
-            .into_iter()
-            .map(|path| {
-                let path = self.root().join(path);
-                let metadata = path
-                    .symlink_metadata()
-                    .with_context(|| format!("Inspecting {}", path.display()))?;
-                ensure!(!metadata.is_dir(), "Refusing to delete a directory: {}", path.display());
-                Ok(path)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        for path in paths {
-            trash(&path).with_context(|| format!("Could not move {} to Trash", path.display()))?;
-        }
-        Ok(())
+        self.prepare_delete(changes)?.apply(trash)
     }
 
     pub(super) fn paths_in(&self, area: Area) -> Result<HashMap<PathBuf, Option<PathBuf>>> {

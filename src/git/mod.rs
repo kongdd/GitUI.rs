@@ -21,7 +21,7 @@ mod worktree_files;
 
 pub use contents::ChangeSide;
 pub use diff::{ChangedFile, HunkAction, LineStats};
-pub use discard::DiscardPlan;
+pub use discard::RemovalPlan;
 pub use history::read::{CommitSummary, RefGroup, Reference};
 pub use status::{
     Area, Change, ChangeGroup, ChangeStats, IndexAction, PendingStats, RemovalAction, Status,
