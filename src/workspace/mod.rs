@@ -316,6 +316,18 @@ impl Workspace {
         self.run(window, cx, move || app.open(&repo), |_, (), _, _| {});
     }
 
+    #[cfg(target_os = "macos")]
+    fn focus_herdr(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree() else { return };
+        let repo = tree.repo.clone();
+        self.run(
+            window,
+            cx,
+            move || gitui_rs::repository_app::herdr::focus(&repo),
+            |_, (), _, _| {},
+        );
+    }
+
     fn toggle_diff_layout(&mut self, cx: &mut Context<Self>) {
         let Some(tab) = self.tab_mut() else { return };
         tab.split_diff = !tab.split_diff;

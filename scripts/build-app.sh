@@ -19,6 +19,7 @@ build_app() {
     cp target/release/gitui "$app/Contents/MacOS/gitui-rs"
     cp target/release/gitui-launcher target/release/herdr-gitui "$app/Contents/MacOS/"
     cp assets/Info.plist "$app/Contents/"
+    cp assets/icons/herdr.LICENSE "$app/Contents/Resources/"
     # Keep both legacy launcher paths working, including saved Herdr layouts.
     ln -sfn gitui-launcher "$app/Contents/MacOS/gitui"
     ln -sfn ../MacOS/gitui-launcher "$app/Contents/Resources/gitui"

@@ -5,7 +5,7 @@
 
 用 Rust + GPUI 构建的 macOS / Windows Git 客户端。三栏显示位置、提交历史和详情。支持查看文件 Diff、按文件暂存／取消暂存和提交。冲突仅提示，不在应用内解决。
 
-在 Herdr App 的 Changes 面板打开仓库，见 [herdr-gitui 插件及安装说明](herdr/README.md)。
+macOS 上，点击工具栏 GitHub 右侧的 Herdr 按钮，可回到当前仓库在 Herdr App 中已有的 Space 和标签页，支持本地及 SSH 仓库。从 Herdr 的 Changes 面板打开仓库，见 [herdr-gitui 插件及安装说明](herdr/README.md)。
 在 VS Code 按 **Cmd+Shift+G**（macOS）或 **Ctrl+Shift+G**（Windows）打开当前项目，见 [GitUI 扩展及安装说明](vscode/README.md)。
 
 ```sh

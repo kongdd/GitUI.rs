@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::git::Repository;
 
 #[cfg(target_os = "macos")]
+pub mod herdr;
+#[cfg(target_os = "macos")]
 pub mod macos;
 mod review;
 mod ssh;
