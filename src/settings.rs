@@ -48,12 +48,12 @@ impl Default for Settings {
 #[serde(rename_all = "snake_case")]
 pub enum CiScope {
     Off,
-    #[default]
     Hours24,
     Days3,
     Days7,
     Commits5,
     Commits10,
+    #[default]
     Commits20,
 }
 

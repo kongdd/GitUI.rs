@@ -23,7 +23,8 @@ fn selects_current_branch_commits_by_committer_date_or_count() {
     git(path, None, &["init", "-b", "main"]);
     let now = 1_760_000_000;
     let mut ids = Vec::new();
-    for age in [4 * 86_400, 3 * 86_400, 2 * 86_400, 86_401, 86_400, 60] {
+    let older_ages = (8..=22).rev().map(|days| days * 86_400);
+    for age in older_ages.chain([4 * 86_400, 3 * 86_400, 2 * 86_400, 86_401, 86_400, 60]) {
         git(
             path,
             Some(now - age),
@@ -66,7 +67,8 @@ fn selects_current_branch_commits_by_committer_date_or_count() {
         (CiScope::Days3, 5),
         (CiScope::Days7, 6),
         (CiScope::Commits5, 5),
-        (CiScope::Commits10, 6),
+        (CiScope::Commits10, 10),
+        (CiScope::default(), 20),
     ] {
         let commits = branch_commits(&repo, scope, now).unwrap();
         assert_eq!(

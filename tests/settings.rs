@@ -41,11 +41,12 @@ fn remembers_application_order_and_placement_even_when_all_are_removed() {
 }
 
 #[test]
-fn remembers_ci_scope_and_defaults_older_settings_to_24_hours() {
+fn remembers_ci_scope_and_defaults_to_twenty_commits() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
+    assert_eq!(Settings::load(&path).unwrap().ci_scope, CiScope::Commits20);
     std::fs::write(&path, "{}").unwrap();
-    assert_eq!(Settings::load(&path).unwrap().ci_scope, CiScope::Hours24);
+    assert_eq!(Settings::load(&path).unwrap().ci_scope, CiScope::Commits20);
 
     for ci_scope in CiScope::ALL {
         Settings { ci_scope, ..Settings::default() }.save(&path).unwrap();
