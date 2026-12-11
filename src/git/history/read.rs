@@ -139,6 +139,7 @@ file=$(git rev-parse --path-format=absolute --git-path shallow && printf .) || e
 file=${file%??}
 if [ -e "$file" ]; then cat <"$file"; fi
 "#,
+                None,
             );
         }
         let path = git_output_path(&self.run([

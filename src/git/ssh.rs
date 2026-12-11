@@ -21,6 +21,7 @@ use wait_timeout::ChildExt;
 use super::{
     GIT_OPTIONS, Repository, Status, finish, git_command, git_os_str, git_path,
     status::{branch_status_args, parse_branch_status},
+    stdin_file,
 };
 
 #[cfg(unix)]
@@ -421,7 +422,7 @@ for file in .github/workflows/* .github/workflows/.[!.]* .github/workflows/..?*;
     esac
 done
 "#;
-        Ok(!self.worktree_output(root, &[], script)?.is_empty())
+        Ok(!self.worktree_output(root, &[], script, None)?.is_empty())
     }
 
     pub(super) fn git_with(
@@ -494,8 +495,12 @@ GITUI_REBASE_TODO="$todo" git "$@" </dev/null
         root: &Path,
         args: &[&OsStr],
         script: &str,
+        input: Option<&[u8]>,
     ) -> Result<Vec<u8>> {
         let mut command = self.worktree_command(root, args, script)?;
+        if let Some(input) = input {
+            command.stdin(stdin_file(input)?);
+        }
         finish(ssh_output(&mut command, SSH_TIMEOUT)?, false)
     }
 

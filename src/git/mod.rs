@@ -1,6 +1,7 @@
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
+    io::{Seek, Write},
     path::{Path, PathBuf},
     process::{Command, Output},
 };
@@ -184,6 +185,13 @@ impl Repository {
         }
         command.output().context("Could not run Git")
     }
+}
+
+fn stdin_file(contents: &[u8]) -> Result<File> {
+    let mut file = tempfile::tempfile()?;
+    file.write_all(contents)?;
+    file.rewind()?;
+    Ok(file)
 }
 
 fn git_os_str(bytes: &[u8]) -> Result<&OsStr> {

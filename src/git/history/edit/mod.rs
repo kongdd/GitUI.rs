@@ -4,14 +4,14 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::OsStr,
     fmt::Write as _,
-    io::{Seek, Write as _},
+    io::Write as _,
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use tempfile::NamedTempFile;
 
 use super::{BranchSearch, CommitAction};
-use crate::git::{CommitSummary, Repository, Status, finish, git_output_path, text};
+use crate::git::{CommitSummary, Repository, Status, finish, git_output_path, stdin_file, text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryOperation {
@@ -268,6 +268,7 @@ for name do
     if [ -e "$dir/$name" ]; then printf other; break; fi
 done
 "#,
+                None,
             )?;
             return Ok(match state.as_slice() {
                 b"rebase" => Some(HistoryOperation::Rebase),
@@ -359,7 +360,8 @@ done
         let editor = ("GIT_EDITOR", OsStr::new("true"));
         let sequence_editor = ("GIT_SEQUENCE_EDITOR", OsStr::new(REBASE_EDITOR));
         let output = if let Some(ssh) = &self.ssh {
-            ssh.rebase(self.root(), &args, payload(todo.as_bytes())?, &[editor, sequence_editor])?
+            let input = stdin_file(todo.as_bytes())?;
+            ssh.rebase(self.root(), &args, input, &[editor, sequence_editor])?
         } else {
             let mut file = NamedTempFile::new()?;
             file.write_all(todo.as_bytes())?;
@@ -379,11 +381,4 @@ done
         finish(self.output_with(args, None, &[("GIT_EDITOR", OsStr::new("true"))])?, false)?;
         Ok(())
     }
-}
-
-fn payload(contents: &[u8]) -> Result<std::fs::File> {
-    let mut file = tempfile::tempfile()?;
-    file.write_all(contents)?;
-    file.rewind()?;
-    Ok(file)
 }

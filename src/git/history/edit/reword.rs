@@ -2,8 +2,7 @@ use std::{collections::HashMap, ffi::OsStr};
 
 use anyhow::{Context, Result, bail, ensure};
 
-use super::payload;
-use crate::git::{Repository, finish, git_os_str, text};
+use crate::git::{Repository, finish, git_os_str, stdin_file, text};
 
 impl Repository {
     // Reuse every tree verbatim. Updating the branch to the new tip needs no index or checkout.
@@ -66,7 +65,7 @@ impl Repository {
         let parents = std::str::from_utf8(parents)?;
         let parents =
             parents.split_ascii_whitespace().map(|id| rewritten.get(id).map_or(id, String::as_str));
-        let file = payload(message.unwrap_or(original))?;
+        let file = stdin_file(message.unwrap_or(original))?;
         let args = ["-c", "i18n.commitEncoding=UTF-8", "commit-tree"]
             .map(OsStr::new)
             .into_iter()

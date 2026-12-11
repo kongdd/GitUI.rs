@@ -71,16 +71,16 @@ impl Repository {
         let count = limit.saturating_add(1).to_string();
         let ssh = self.ssh.as_ref()?;
         let args = [path.as_os_str(), OsStr::new(&count)];
-        let bytes = ssh.worktree_output(self.root(), &args, READ_COMMAND).ok()?;
+        let bytes = ssh.worktree_output(self.root(), &args, READ_COMMAND, None).ok()?;
         (bytes.len() as u64 <= limit).then_some(bytes)
     }
 
     fn remote_trash_command(&self, args: &[&OsStr]) -> Result<Vec<u8>> {
         let ssh = self.ssh.as_ref().context("Expected an SSH working tree")?;
-        let args = [self.root().as_os_str(), OsStr::new(TRASH_COMMAND)]
-            .into_iter()
+        let args = std::iter::once(self.root().as_os_str())
             .chain(args.iter().copied())
             .collect::<Vec<_>>();
+        // Keep the helper out of the command packet: macOS's mux socket can hit its buffer limit.
         ssh.worktree_output(
             self.root(),
             &args,
@@ -88,8 +88,9 @@ impl Repository {
 [ "$PWD" = "$1" ] || { echo 'Remote working directory moved.' >&2; exit 1; }
 shift
 command -v python3 >/dev/null || { echo 'Remote GitUI Trash requires python3.' >&2; exit 1; }
-exec python3 -I -c "$@"
+exec python3 -I - "$@"
 "#,
+            Some(TRASH_COMMAND.as_bytes()),
         )
     }
 }

@@ -7,7 +7,19 @@ use crate::git::{
 fn worktree() -> (tempfile::TempDir, Repository) {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().canonicalize().unwrap();
-    let repo = check_worktree(&mock_ssh(&home, ""), &home);
+    let ssh = mock_ssh(
+        &home,
+        r#"
+case "$command" in
+    *'Remote GitUI Trash requires python3.'*)
+        if [ "$(printf '%s' "$command" | wc -c)" -ge 8192 ]; then
+            echo 'SSH Trash command exceeded the macOS mux buffer' >&2
+            exit 255
+        fi ;;
+esac
+"#,
+    );
+    let repo = check_worktree(&ssh, &home);
     configure_author(repo.root());
     (temp, repo)
 }
