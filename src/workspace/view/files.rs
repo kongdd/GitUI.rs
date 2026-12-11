@@ -36,6 +36,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let (file, change) = tree.file(index);
+        self.request_previews([index], cx);
         let scroll_id = change.map_or_else(
             || ("focused-file", index).into(),
             |change| {
@@ -173,10 +174,8 @@ impl Workspace {
         index: usize,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let preview = tree.previews.get(index)?;
-        self.request_preview(index, cx);
-        Some(match preview {
-            Preview::Loading => notice("Loading diff…").into_any_element(),
+        Some(match tree.previews.get(index)? {
+            Preview::Loading => return None,
             Preview::Ready(Ok(FilePreview::Image { before, after, deleted, patch })) => column()
                 .child(
                     row()

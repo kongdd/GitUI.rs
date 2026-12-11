@@ -22,6 +22,18 @@ swift tests/manual/tab_open_latency.swift '目标仓库名'
 
 两项耗时分别从按下、松开算到松手后首次读到新标题。若按住时已激活，松开到读数的间隔不是激活耗时。标题也不代表历史、CI 等后台任务已完成。探针只读，需要屏幕录制权限，无需 Orca；目标名称可省略。比较版本时保持同一仓库和缓存状态。
 
+## Changes 展开与折叠性能
+
+在空闲 Mac 上单独运行 release 基准，无需屏幕录制权限：
+
+```sh
+cargo test --locked --release --bin gitui changes_latency_budget -- --ignored --nocapture --test-threads=1
+```
+
+固定 100 个本地变更、1200×720 窗口和顶部 80 行 Rust diff。预热后各测 30 次：松开鼠标到 CPU 完成首个反映操作结果的布局和绘制。折叠和缓存展开的 P95 ≤ 16.7 ms，未命中 diff 缓存的展开 P95 ≤ 100 ms；超出即失败。
+
+使用 CoreText 排版，不计 GPU 合成、显示器刷新或 SSH 耗时。它是本地回归门槛，不是所有机器上的端到端保证，也不在普通 CI 中运行。
+
 ## 原生触控板事件
 
 ```sh

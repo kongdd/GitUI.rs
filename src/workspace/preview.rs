@@ -196,30 +196,14 @@ impl Tab {
             });
         }));
     }
-}
 
-impl Workspace {
-    pub(super) fn request_preview(&self, index: usize, cx: &mut Context<Self>) {
-        if self.busy || !self.tab().is_some_and(|tab| tab.needs_preview(index)) {
+    fn load_preview(&mut self, index: usize, cx: &mut Context<Workspace>) {
+        if !self.needs_preview(index) {
             return;
         }
-        let workspace = cx.weak_entity();
-        cx.defer(move |cx| {
-            let _ = workspace.update(cx, |this, cx| this.load_preview(index, cx));
-        });
-    }
-
-    fn load_preview(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        let Some(tab) = self.tab_mut() else { return };
-        if !tab.needs_preview(index) {
-            return;
-        }
-        let load = tab.tree.preview_job(index);
+        let load = self.tree.preview_job(index);
         let task = cx.background_executor().spawn(async move { load() });
-        let id = tab.message.entity_id();
+        let id = self.message.entity_id();
         let job = cx.spawn(async move |this, cx| {
             let content = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -230,6 +214,37 @@ impl Workspace {
                 }
             });
         });
-        tab.preview_jobs.insert(index, job);
+        self.preview_jobs.insert(index, job);
+    }
+}
+
+impl Workspace {
+    pub(super) fn request_previews(
+        &self,
+        indices: impl IntoIterator<Item = usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tab().filter(|_| !self.busy) else { return };
+        let indices: Vec<_> = indices
+            .into_iter()
+            .filter(|&index| tab.needs_preview(index))
+            .take(MAX_JOBS - tab.preview_jobs.len())
+            .collect();
+        if indices.is_empty() {
+            return;
+        }
+        let id = tab.message.entity_id();
+        let workspace = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = workspace.update(cx, |this, cx| {
+                if !this.busy
+                    && let Some(tab) = this.tab_mut().filter(|tab| tab.message.entity_id() == id)
+                {
+                    for index in indices {
+                        tab.load_preview(index, cx);
+                    }
+                }
+            });
+        });
     }
 }

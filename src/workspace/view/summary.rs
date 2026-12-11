@@ -129,6 +129,20 @@ impl Summary {
         }
     }
 
+    fn visible_files(&self) -> impl Iterator<Item = usize> + '_ {
+        let viewport = self.state.viewport_bounds();
+        let first = self.state.logical_scroll_top().item_ix;
+        (first..self.rows.len())
+            .map_while(|row| Some((row, self.state.bounds_for_item(row)?)))
+            .take_while(move |(_, item)| {
+                viewport.size.height > px(0.) && item.top() < viewport.bottom()
+            })
+            .filter_map(move |(row, item)| match self.rows[row] {
+                Row::File(index) if item.bottom() > viewport.top() => Some(index),
+                _ => None,
+            })
+    }
+
     fn pinned_file(
         &self,
         bounds: Bounds<Pixels>,
@@ -209,7 +223,14 @@ impl Workspace {
         let line_count_width = summary.line_count_width(window);
         let workspace = cx.weak_entity();
         let pinned = sticky_layer(move |bounds, cx| {
-            workspace.update(cx, |this, cx| this.pinned_header(bounds, compact, cx)).ok()?
+            workspace
+                .update(cx, |this, cx| {
+                    // Measurement also visits off-screen rows; use the laid-out viewport.
+                    let tab = this.tab()?;
+                    this.request_previews(tab.summary.visible_files(), cx);
+                    this.pinned_header(bounds, compact, cx)
+                })
+                .ok()?
         });
         let workspace = cx.weak_entity();
         let files = list(summary.state.clone(), move |index, _, cx| {

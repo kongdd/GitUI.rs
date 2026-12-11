@@ -55,7 +55,7 @@ impl Worktree {
             catalog,
             page,
             commit_files: files.into(),
-            previews: Previews::default(),
+            previews: Previews::with_fold_cache(|preview| matches!(preview, FilePreview::Text(_))),
             detail_file: None,
         }
     }

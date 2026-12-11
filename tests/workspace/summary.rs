@@ -1,3 +1,7 @@
+#[cfg(target_os = "macos")]
+#[path = "changes_latency.rs"]
+mod latency;
+
 use std::{fs, sync::Arc};
 
 use gitui_rs::{
@@ -40,6 +44,53 @@ fn copies_commit_title_and_multiline_description_in_order() {
         app.read_from_clipboard().and_then(|item| item.text()).as_deref(),
         Some("Title\nFirst\nLast\u{2060}.")
     );
+}
+
+#[test]
+fn viewport_previews_skip_overdraw_until_scrolled_into_view() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    for index in 0..80 {
+        fs::write(repo.join(format!("{index:02}.txt")), "new file\n").unwrap();
+    }
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    app.run_until_parked();
+    window.draw();
+
+    let below = inspect(&window, |this, _| {
+        let summary = &this.tab().unwrap().summary;
+        (0..summary.file_rows.len())
+            .find(|&index| {
+                summary.state.item_is_below_viewport(summary.file_row(index)) == Some(true)
+            })
+            .expect("a measured file just outside the viewport")
+    });
+    update(&mut window, |this, _, cx| {
+        this.select_file(0, None, cx);
+        this.select_file(below, None, cx);
+    });
+    window.draw();
+    app.run_until_parked();
+
+    update(&mut window, |this, _, cx| {
+        let tab = this.tab().unwrap();
+        assert!(matches!(tab.tree.previews.get(0), Some(Preview::Ready(Ok(_)))));
+        assert!(matches!(tab.tree.previews.get(below), Some(Preview::Loading)));
+        tab.summary
+            .scroll_to(ListOffset { item_ix: tab.summary.file_row(below), offset_in_item: px(0.) });
+        cx.notify();
+    });
+    window.draw();
+    app.run_until_parked();
+    update(&mut window, |this, _, cx| {
+        assert!(matches!(this.tree().unwrap().previews.get(below), Some(Preview::Ready(Ok(_)))));
+        this.select_file(below, None, cx);
+        assert!(this.tree().unwrap().previews.get(below).is_none());
+        this.select_file(below, None, cx);
+        let tab = this.tab().unwrap();
+        assert!(matches!(tab.tree.previews.get(below), Some(Preview::Ready(Ok(_)))));
+        assert!(!tab.tree.previews.needs_load(below));
+    });
 }
 
 fn first_hunk(tab: &Tab) -> Arc<HunkTarget> {

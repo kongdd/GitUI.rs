@@ -390,7 +390,7 @@ impl Tab {
         }
         if page == Page::Working {
             tree.commit_files = Arc::default();
-            tree.previews = Default::default();
+            tree.previews.reset();
             tree.detail_file = None;
             self.preview_jobs.clear();
             self.commit_stats_job.take();

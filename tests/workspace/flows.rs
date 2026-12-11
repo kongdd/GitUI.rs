@@ -58,10 +58,21 @@ pub(super) fn commit_file(repo: &Path, content: &str, message: &str) {
 }
 
 pub(super) fn open_workspace(config: &Path, paths: Vec<PathBuf>) -> (TestApp, TestAppWindow<Root>) {
-    let mut app = TestApp::with_text_system_and_assets(
-        Arc::new(gpui::NoopTextSystem::new()),
-        Arc::new(gpui_kit_assets::Assets),
-    );
+    open_workspace_with_app(
+        TestApp::with_text_system_and_assets(
+            Arc::new(gpui::NoopTextSystem::new()),
+            Arc::new(gpui_kit_assets::Assets),
+        ),
+        config,
+        paths,
+    )
+}
+
+pub(super) fn open_workspace_with_app(
+    mut app: TestApp,
+    config: &Path,
+    paths: Vec<PathBuf>,
+) -> (TestApp, TestAppWindow<Root>) {
     app.update(crate::init_ui);
     let window = app.open_window(|window, cx| {
         let view = cx.new(|cx| {

@@ -14,11 +14,13 @@ pub struct Previews<T> {
     all: bool,
     exceptions: HashSet<usize>,
     ready: HashMap<usize, Cached<T>>,
+    keep_folded: fn(&T) -> bool,
 }
 
 struct Cached<T> {
     patch: Arc<Result<T>>,
     stale: bool,
+    keep_folded: bool,
 }
 
 impl<T> Clone for Previews<T> {
@@ -26,21 +28,32 @@ impl<T> Clone for Previews<T> {
         let ready = self
             .ready
             .iter()
-            .map(|(&index, cached)| {
-                (index, Cached { patch: cached.patch.clone(), stale: cached.stale })
-            })
+            .map(|(&index, cached)| (index, Cached { patch: cached.patch.clone(), ..*cached }))
             .collect();
-        Self { all: self.all, exceptions: self.exceptions.clone(), ready }
+        Self {
+            all: self.all,
+            exceptions: self.exceptions.clone(),
+            ready,
+            keep_folded: self.keep_folded,
+        }
     }
 }
 
 impl<T> Default for Previews<T> {
     fn default() -> Self {
-        Self { all: false, exceptions: HashSet::new(), ready: HashMap::new() }
+        Self::with_fold_cache(|_| true)
     }
 }
 
 impl<T> Previews<T> {
+    pub fn with_fold_cache(keep_folded: fn(&T) -> bool) -> Self {
+        Self { all: false, exceptions: HashSet::new(), ready: HashMap::new(), keep_folded }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::with_fold_cache(self.keep_folded);
+    }
+
     pub fn is_expanded(&self, index: usize) -> bool {
         self.all ^ self.exceptions.contains(&index)
     }
@@ -67,7 +80,9 @@ impl<T> Previews<T> {
         if !self.exceptions.insert(index) {
             self.exceptions.remove(&index);
         }
-        if !self.is_expanded(index) {
+        if !self.is_expanded(index)
+            && self.ready.get(&index).is_some_and(|cached| !cached.keep_folded)
+        {
             self.ready.remove(&index);
         }
     }
@@ -81,7 +96,7 @@ impl<T> Previews<T> {
         self.all = count > 0 && !self.all_expanded(count);
         self.exceptions.clear();
         if !self.all {
-            self.ready.clear();
+            self.ready.retain(|_, cached| cached.keep_folded);
         }
     }
 
@@ -116,7 +131,7 @@ impl<T> Previews<T> {
     pub fn invalidate(&mut self, dirty: impl Fn(usize) -> bool) -> bool {
         let mut reload = false;
         for (&index, cached) in &mut self.ready {
-            if dirty(index) {
+            if !cached.stale && dirty(index) {
                 cached.stale = true;
                 reload = true;
             }
@@ -129,14 +144,17 @@ impl<T> Previews<T> {
     where
         T: PartialEq,
     {
-        if !self.is_expanded(index) {
+        let expanded = self.is_expanded(index);
+        let keep_folded = patch.as_ref().is_ok_and(self.keep_folded);
+        if !expanded && !keep_folded {
             return false;
         }
-        let changed = !matches!(
-            (self.ready.get(&index).map(|cached| cached.patch.as_ref()), &patch),
-            (Some(Ok(old)), Ok(new)) if old == new
-        );
-        self.ready.insert(index, Cached { patch: Arc::new(patch), stale: false });
+        let changed = expanded
+            && !matches!(
+                (self.ready.get(&index).map(|cached| cached.patch.as_ref()), &patch),
+                (Some(Ok(old)), Ok(new)) if old == new
+            );
+        self.ready.insert(index, Cached { patch: Arc::new(patch), stale: false, keep_folded });
         changed
     }
 }
