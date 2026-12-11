@@ -30,6 +30,8 @@ jobs:
         run: |
           cargo fmt --all --check
           cargo llvm-cov --workspace --lcov --output-path lcov.info
+      - name: Test SSH writes through OpenSSH
+        run: cargo test --locked --lib real_ssh_git_round_trip -- --ignored
       - name: Upload coverage
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: codecov/codecov-action@v6
@@ -54,6 +56,13 @@ jobs:
         with: { name: herdr-gitui-macOS-arm64, path: package/aarch64, if-no-files-found: error }
       - uses: actions/upload-artifact@v4
         with: { name: herdr-gitui-macOS-x64, path: package/x86_64, if-no-files-found: error }
+
+  linux-ssh-trash:
+    name: Test SSH Trash helper (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 -I tests/git/ssh/trash.py src/git/ssh/trash.py
 
   windows:
     name: Test (Windows x64)

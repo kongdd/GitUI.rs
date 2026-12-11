@@ -183,14 +183,18 @@ fn edits_earlier_commits_and_controls_rebases_over_ssh() {
 #[test]
 fn fetches_pulls_and_pushes_from_the_remote_worktree() {
     let (temp, repo) = worktree();
-    let bare = temp.path().join("upstream.git");
+    sync_round_trip(&repo, temp.path());
+}
+
+pub(super) fn sync_round_trip(repo: &Repository, directory: &Path) {
+    let bare = directory.join("upstream.git");
     fs::create_dir(&bare).unwrap();
     git(&bare, &["init", "--bare", "--initial-branch=main"]);
     git(repo.root(), &["remote", "add", "origin", bare.to_str().unwrap()]);
     git(repo.root(), &["push", "--set-upstream", "origin", "main"]);
     let targets = repo.sync_targets().unwrap();
     assert_eq!(targets.upstream_label().as_deref(), Some("origin/main"));
-    commit_round_trip(&repo);
+    commit_round_trip(repo);
     repo.sync(SyncAction::Push, &targets).unwrap();
     let head = repo.head_id().unwrap();
     git(repo.root(), &["reset", "--hard", "HEAD^"]);
