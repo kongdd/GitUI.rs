@@ -110,5 +110,6 @@ fn real_ssh_git_round_trip() {
     assert_eq!(commits[0].id(), remote.recent_commits().unwrap()[0].id());
 
     write::configure_author(remote.root());
+    write::trash_round_trip(&remote);
     write::sync_round_trip(&remote, &dir);
 }

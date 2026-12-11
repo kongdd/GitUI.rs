@@ -28,6 +28,7 @@ pub use status::{
 };
 pub use sync::{SyncAction, SyncTargets};
 pub use watch::{RefreshScope, Watch};
+pub use worktree_files::RemoteTrashEntry;
 
 #[derive(Clone)]
 pub struct Repository {

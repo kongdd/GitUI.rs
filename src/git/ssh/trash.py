@@ -1,5 +1,7 @@
 import hashlib
+import heapq
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -8,6 +10,7 @@ from contextlib import ExitStack, contextmanager, suppress
 
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 CHANGED = "File changed. Refresh and try again."
+ITEM = re.compile(rb"item\.[A-Za-z0-9]{8,32}")  # Includes backups from older builds.
 
 
 @contextmanager
@@ -70,13 +73,12 @@ def inspect(parts):
 
 
 @contextmanager
-def trash_dir():
+def trash_dir(create=False):
     git_dir = subprocess.check_output(["git", "rev-parse", "--absolute-git-dir"])[:-1]
     with opened(git_dir, DIRECTORY) as git:
-        try:
-            os.mkdir(b"gitui-trash", 0o700, dir_fd=git)
-        except FileExistsError:
-            pass
+        if create:
+            with suppress(FileExistsError):
+                os.mkdir(b"gitui-trash", 0o700, dir_fd=git)
         with opened(b"gitui-trash", DIRECTORY, git) as trash:
             info = os.fstat(trash)
             if info.st_uid != os.geteuid() or info.st_mode & 0o077:
@@ -116,7 +118,7 @@ def move_checked(parts, path, expected, parent, item, recovery):
 
 
 def trash_file(parts, path, expected):
-    with parent_dir(parts) as parent, trash_dir() as trash:
+    with parent_dir(parts) as parent, trash_dir(create=True) as trash:
         item = b"item." + uuid.uuid4().hex.encode("ascii")
         os.mkdir(item, 0o700, dir_fd=trash)
         with opened(item, DIRECTORY, trash) as dest:
@@ -131,16 +133,76 @@ def trash_file(parts, path, expected):
                     os.rmdir(item, dir_fd=trash)
 
 
-def main():
-    action, arg, *rest = sys.argv[1:]
-    path = os.fsencode(arg)
+def path_parts(path):
     parts = path.split(b"/")
-    if any(part in (b"", b".", b"..") for part in parts):
+    if any(part in (b"", b".", b"..", b".git") for part in parts):
         raise OSError("Invalid working tree path.")
-    if action == "state":
-        print(inspect(parts), end="")
+    return parts
+
+
+def backup_path(item):
+    info = os.stat(b"file", dir_fd=item, follow_symlinks=False)
+    if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+        raise OSError("Not a recoverable Trash file.")
+    with opened(b"path", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, item) as fd:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 65536:
+            raise OSError("Invalid Trash metadata.")
+        with open(fd, "rb", closefd=False) as saved:
+            path = saved.read(65537)
+    path_parts(path)
+    return path
+
+
+def backup_items(trash):
+    for name in map(os.fsencode, os.listdir(trash)):
+        if ITEM.fullmatch(name):
+            with suppress(OSError):
+                with opened(name, DIRECTORY, trash) as item:
+                    yield os.fstat(item).st_mtime_ns, name, backup_path(item)
+
+
+def list_backups():
+    with suppress(FileNotFoundError), trash_dir() as trash:
+        for _, name, path in heapq.nlargest(50, backup_items(trash)):
+            sys.stdout.buffer.write(name + b"\0" + path + b"\0")
+
+
+def restore_backup(name, path):
+    if not ITEM.fullmatch(name):
+        raise OSError("Invalid Trash entry.")
+    parts = path_parts(path)
+    with trash_dir() as trash, opened(name, DIRECTORY, trash) as item, parent_dir(parts) as parent:
+        if backup_path(item) != path:
+            raise OSError("Trash entry changed. Reopen SSH Trash and try again.")
+        try:
+            os.link(b"file", parts[-1], src_dir_fd=item, dst_dir_fd=parent, follow_symlinks=False)
+        except FileExistsError as error:
+            raise OSError("Destination already exists. Move it aside before restoring.") from error
+        # If the parent moved, leave the backup intact for another recovery attempt.
+        with parent_dir(parts) as current:
+            if not os.path.samestat(os.fstat(parent), os.fstat(current)):
+                raise OSError("Destination directory moved. Backup kept in GitUI Trash.")
+        os.unlink(b"file", dir_fd=item)
+        os.unlink(b"path", dir_fd=item)
+        os.rmdir(name, dir_fd=trash)
+
+
+def main():
+    action, *args = sys.argv[1:]
+    if action == "list":
+        list_backups()
+    elif action == "restore":
+        restore_backup(*map(os.fsencode, args))
     else:
-        trash_file(parts, path, rest[0])
+        path = os.fsencode(args[0])
+        parts = path_parts(path)
+        if action == "state":
+            print(inspect(parts), end="")
+        elif action == "trash":
+            trash_file(parts, path, args[1])
+        else:
+            raise OSError("Unknown Trash operation.")
 
 
 if __name__ == "__main__":

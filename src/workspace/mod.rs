@@ -8,6 +8,7 @@ mod open_dialog;
 mod preferences;
 mod preview;
 mod projects;
+mod ssh_trash;
 mod stage;
 mod sync;
 mod trash;

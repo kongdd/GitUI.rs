@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 helper = runpy.run_path(sys.argv.pop(1))
 inspect, trash_file = helper["inspect"], helper["trash_file"]
+restore_backup = helper["restore_backup"]
 
 
 class TrashTest(unittest.TestCase):
@@ -54,6 +55,35 @@ class TrashTest(unittest.TestCase):
         self.assertEqual(self.path.read_text(), "latest edit")
         (backup,) = self.trash.glob("*/file")
         self.assertEqual(backup.read_text(), "later edit")
+
+    def test_restore_symlink_preserves_the_link_and_refuses_collisions(self):
+        self.path.unlink()
+        self.path.symlink_to("unresolved")
+        path = b"tracked/file"
+        trash_file(self.parts, path, inspect(self.parts))
+        (item,) = self.trash.iterdir()
+        name = os.fsencode(item.name)
+
+        self.path.write_text("do not overwrite")
+        with self.assertRaisesRegex(OSError, "Destination already exists"):
+            restore_backup(name, path)
+        self.assertEqual(self.path.read_text(), "do not overwrite")
+        self.path.unlink()
+        restore_backup(name, path)
+        self.assertEqual(os.readlink(self.path), "unresolved")
+        self.assertEqual(list(self.trash.iterdir()), [])
+
+    def test_restore_refuses_symlink_parent(self):
+        path = b"tracked/file"
+        trash_file(self.parts, path, self.expected)
+        (item,) = self.trash.iterdir()
+        self.path.parent.rmdir()
+        Path("other").mkdir()
+        self.path.parent.symlink_to("other")
+        with self.assertRaises(OSError):
+            restore_backup(os.fsencode(item.name), path)
+        self.assertFalse(Path("other/file").exists())
+        self.assertEqual((item / "file").read_text(), "confirmed")
 
     def test_parent_swap_does_not_follow_the_new_symlink(self):
         Path("other").mkdir()

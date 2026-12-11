@@ -1,6 +1,6 @@
 use std::{
     ffi::{OsStr, OsString},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result};
@@ -10,7 +10,46 @@ use super::{Repository, git_os_str};
 const READ_COMMAND: &str = include_str!("ssh/worktree.sh");
 const TRASH_COMMAND: &str = include_str!("ssh/trash.py");
 
+pub struct RemoteTrashEntry {
+    id: OsString,
+    path: PathBuf,
+}
+
+impl RemoteTrashEntry {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn id(&self) -> &OsStr {
+        &self.id
+    }
+}
+
 impl Repository {
+    pub fn remote_trash_entries(&self) -> Result<Vec<RemoteTrashEntry>> {
+        let output = self.remote_trash_command(&[OsStr::new("list")])?;
+        if output.is_empty() {
+            return Ok(Vec::new());
+        }
+        let data = output.strip_suffix(b"\0").context("Invalid SSH Trash listing")?;
+        let mut fields = data.split(|&byte| byte == 0);
+        let mut entries = Vec::new();
+        while let Some(id) = fields.next() {
+            let path = fields.next().context("Invalid SSH Trash entry")?;
+            entries.push(RemoteTrashEntry {
+                id: git_os_str(id)?.to_owned(),
+                path: PathBuf::from(git_os_str(path)?),
+            });
+        }
+        Ok(entries)
+    }
+
+    pub fn restore_remote_trash(&self, entry: &RemoteTrashEntry) -> Result<()> {
+        self.remote_trash_command(&[OsStr::new("restore"), entry.id(), entry.path().as_os_str()])
+            .with_context(|| format!("Restoring {} from SSH Trash", entry.path().display()))?;
+        Ok(())
+    }
+
     pub(super) fn remote_file_state(&self, path: &Path) -> Result<Option<OsString>> {
         let state = self
             .remote_trash_command(&[OsStr::new("state"), path.as_os_str()])

@@ -119,34 +119,53 @@ fn remote_trash_handles_path_replacements_during_move() {
 #[test]
 fn discards_and_deletes_to_remote_trash_without_overwriting_new_edits() {
     let (_temp, repo) = worktree();
-    let working = change(&repo, Area::Working);
-    let untracked = change(&repo, Area::Untracked);
+    trash_round_trip(&repo);
+}
+
+pub(super) fn trash_round_trip(repo: &Repository) {
+    assert!(repo.remote_trash_entries().unwrap().is_empty());
+    let working = change(repo, Area::Working);
+    let untracked = repo
+        .changes()
+        .unwrap()
+        .into_iter()
+        .find(|change| {
+            change.area == Area::Untracked && change.file.path.to_string_lossy().contains('\n')
+        })
+        .unwrap();
     let path = repo.root().join(&working.file.path);
     let plan = repo.prepare_discard(std::slice::from_ref(&working)).unwrap();
     fs::write(&path, "new edit\n").unwrap();
     let local_trash = |_: &Path| panic!("remote path passed to local Trash");
     assert!(plan.apply(local_trash).is_err());
     assert_eq!(fs::read(&path).unwrap(), b"new edit\n");
-    repo.prepare_discard(&[working.clone()]).unwrap().apply(local_trash).unwrap();
+    repo.prepare_discard(std::slice::from_ref(&working)).unwrap().apply(local_trash).unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"before\n");
     let deleted = repo.root().join(&untracked.file.path);
     let contents = fs::read(&deleted).unwrap();
-    repo.delete_untracked(std::slice::from_ref(&untracked), local_trash).unwrap();
+    let delete = || repo.prepare_delete(std::slice::from_ref(&untracked)).unwrap();
+    let stale = delete();
+    fs::write(&deleted, "later save\n").unwrap();
+    assert!(stale.apply(local_trash).is_err());
+    assert_eq!(fs::read(&deleted).unwrap(), b"later save\n");
+    fs::write(&deleted, &contents).unwrap();
+    delete().apply(local_trash).unwrap();
     assert!(!deleted.exists());
-    let backup = |change: &Change| {
-        fs::read_dir(repo.root().join(".git/gitui-trash"))
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.path())
-            .find(|entry| {
-                fs::read(entry.join("path")).unwrap()
-                    == change.file.path.as_os_str().as_encoded_bytes()
-            })
-            .map(|entry| fs::read(entry.join("file")).unwrap())
-            .unwrap()
-    };
-    assert_eq!(backup(&working), b"new edit\n");
-    assert_eq!(backup(&untracked), contents);
+
+    let entries = repo.remote_trash_entries().unwrap();
+    assert_eq!(entries.len(), 2);
+    let entry =
+        |change: &Change| entries.iter().find(|entry| entry.path() == change.file.path).unwrap();
+    repo.restore_remote_trash(entry(&untracked)).unwrap();
+    assert_eq!(fs::read(&deleted).unwrap(), contents);
+    assert!(repo.restore_remote_trash(entry(&working)).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"before\n");
+    assert_eq!(repo.remote_trash_entries().unwrap().len(), 1);
+    fs::remove_file(&path).unwrap();
+    repo.restore_remote_trash(entry(&working)).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"new edit\n");
+    assert!(repo.remote_trash_entries().unwrap().is_empty());
+    fs::write(path, "after\n").unwrap();
 }
 
 #[test]

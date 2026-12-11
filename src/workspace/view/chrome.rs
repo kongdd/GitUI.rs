@@ -302,7 +302,17 @@ impl Workspace {
                     .when_some(self.toolbar_status(), |bar, status| {
                         bar.child(div().min_w_0().text_ellipsis().child(status))
                     })
-                    .when(!tree.repo.is_local(), |bar| bar.child("SSH"))
+                    .when(!tree.repo.is_local(), |bar| {
+                        bar.child(
+                            Button::new("ssh-trash")
+                                .label("SSH Trash")
+                                .small()
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_ssh_trash(window, cx);
+                                })),
+                        )
+                    })
                     .child(self.sync_button(SyncAction::Pull, &tree.catalog.sync, cx))
                     .child(self.sync_button(SyncAction::Push, &tree.catalog.sync, cx)),
             )

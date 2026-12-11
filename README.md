@@ -59,7 +59,7 @@ SIGN_IDENTITY=<证书指纹> ./scripts/deploy-app.sh --no-trial
 
 macOS 工具栏可打开已有的 GitHub 仓库，也可在 VS Code（需安装 Remote - SSH）或 Zed 中打开 SSH 工作树。
 
-删除或丢弃整个文件需在远端安装 Python 3。原文件保存在远端 Git 目录的 `gitui-trash/item.*/` 中（`path` 为原相对路径，`file` 为原文件）。发布到 GitHub 用本机 `gh` 创建仓库，首次推送需要远端已配置 HTTPS 凭据。
+删除或丢弃整个文件需在远端安装 Python 3。工具栏 **SSH Trash** 可恢复最近 50 项，不会覆盖现有文件；恢复前请先移开同名文件。更早的备份可在远端 Git 目录的 `gitui-trash/item.*/` 中手动找回（`path` 为原相对路径，`file` 为原文件）。发布到 GitHub 用本机 `gh` 创建仓库，首次推送需要远端已配置 HTTPS 凭据。
 
 仅提供 Git 传输的地址（如 `git@github.com:org/repo.git`）选「Clone to Local…」。标准 SSH URL 支持 `%20` 等路径转义，`ssh://host:/…` 和 `ssh://host:~/…` 则按原样读取路径。SSH 使用系统配置和密钥，不弹出认证对话框；首次连接请先在终端确认主机指纹，并确保密钥可用。
 
