@@ -207,6 +207,7 @@ impl Tab {
             }
         }
         tree.previews.remap(&rows);
+        tree.file_selection.remap(&rows);
         tree.detail_file = tree.detail_file.and_then(|old| {
             rows.iter().position(|&row| row == Some(old)).or_else(|| {
                 let path = &before.changes[old].file.path;

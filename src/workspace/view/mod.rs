@@ -17,7 +17,7 @@ pub(super) use summary::Summary;
 pub(super) use tab_drag::TabDrag;
 pub use tab_drag::WorkspaceWindow;
 
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 use gitui_rs::git::LineStats;
 use gitui_rs::ui::{ChangeSelection, FileDirection, Sidebar};
@@ -29,6 +29,8 @@ use gpui_component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
 };
+
+use gpui_interactions::{TextMotion, TextNavigation, copy_selection};
 
 use super::{Page, Update, Workspace, Worktree};
 use crate::{NextFile, PreviousFile};
@@ -67,7 +69,7 @@ impl Render for Workspace {
                 ))
             })
             .key_context("GitUI")
-            .on_action(diff::copy_selection)
+            .on_action(copy_selection)
             .capture_any_mouse_up(cx.listener(Self::finish_resize))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_resize))
             .on_action(cx.listener(|this, _: &PreviousFile, window, cx| {
@@ -115,18 +117,7 @@ impl Render for Workspace {
 }
 
 impl Workspace {
-    fn focus_selection(
-        &mut self,
-        event: &gpui::MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if gpui_base::TextSelection::is_selectable_at(event.position, window, cx) {
-            self.focus.focus(window, cx);
-        }
-    }
-
-    fn detail(&self, tree: &Worktree, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn detail(&self, tree: &Worktree, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let viewport = window.viewport_size().width.into();
         let locations = if self.settings.show_locations {
             self.sidebar_width(Sidebar::Locations, viewport)
@@ -136,7 +127,7 @@ impl Workspace {
         let compact = viewport - locations - self.sidebar_width(Sidebar::Commits, viewport) < 520.;
         column().flex_1().min_w_0().min_h_0().child(self.detail_tabs(tree, cx)).child(
             match tree.detail_file {
-                Some(index) => self.focused_file(tree, index, cx).into_any_element(),
+                Some(index) => self.focused_file(tree, index, window, cx).into_any_element(),
                 None => column()
                     .flex_1()
                     .min_h_0()
@@ -191,6 +182,13 @@ fn chip(label: impl Into<SharedString>) -> Div {
         .text_size(CHIP_FONT_SIZE)
         .line_height(px(16.))
         .child(label.into())
+}
+
+fn bind_text(view: Stateful<Div>, navigation: &Rc<TextNavigation>) -> Stateful<Div> {
+    navigation
+        .bind(view)
+        .on_action(navigation.on_motion::<PreviousFile>(TextMotion::Left))
+        .on_action(navigation.on_motion::<NextFile>(TextMotion::Right))
 }
 
 fn scroll(id: impl Into<ElementId>) -> Stateful<Div> {

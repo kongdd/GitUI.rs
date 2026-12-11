@@ -114,12 +114,12 @@ fn open_in_item(
     })
 }
 
-pub(super) fn editor_item(editor: ReviewEditor) -> PopupMenuItem {
-    let (name, icon) = match editor {
-        ReviewEditor::VsCode => ("Open in VS Code", &VSCODE),
-        ReviewEditor::Zed => ("Open in Zed", &ZED),
+pub(super) fn editor_icon(editor: ReviewEditor) -> Div {
+    let asset = match editor {
+        ReviewEditor::VsCode => &VSCODE,
+        ReviewEditor::Zed => &ZED,
     };
-    icon_item(name.into(), Some(Arc::clone(icon)))
+    app_icon(Some(Arc::clone(asset)), 16., false)
 }
 
 fn icon_item(name: SharedString, asset: Option<Arc<Image>>) -> PopupMenuItem {

@@ -73,8 +73,23 @@ const BRANCH: &str = outline!(
 pub(in crate::workspace) struct WorkspaceHeader(WeakEntity<Workspace>);
 
 impl WorkspaceHeader {
-    pub(in crate::workspace) fn new(owner: &Entity<Workspace>, cx: &mut Context<Self>) -> Self {
+    pub(in crate::workspace) fn new(
+        owner: &Entity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(owner, |_, _, cx| cx.notify()).detach();
+        let mut width = window.viewport_size().width;
+        cx.observe_window_bounds(window, move |header, window, cx| {
+            let new_width = window.viewport_size().width;
+            if new_width < std::mem::replace(&mut width, new_width)
+                && let Some(owner) = header.0.upgrade()
+            {
+                let workspace = owner.read(cx);
+                workspace.tab_scroll.scroll_to_item(workspace.active);
+            }
+        })
+        .detach();
         Self(owner.downgrade())
     }
 

@@ -10,8 +10,8 @@ use gitui_rs::{
     repository_app::ReviewTarget,
 };
 use gpui::{
-    AnyElement, Context, Div, ElementId, FontWeight, HighlightStyle, MouseButton, ObjectFit,
-    RenderImage, Stateful, StyledText, div, img, prelude::*, px, rgb,
+    AnyElement, Context, Div, ElementId, Focusable, FontWeight, HighlightStyle, ObjectFit,
+    RenderImage, ScrollHandle, Stateful, StyledText, Window, div, img, prelude::*, px, rgb,
 };
 use gpui_component::{
     ActiveTheme,
@@ -33,6 +33,7 @@ impl Workspace {
         &self,
         tree: &Worktree,
         index: usize,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let (file, change) = tree.file(index);
@@ -44,23 +45,29 @@ impl Workspace {
                 ElementId::NamedChild(Arc::new(path), change.area.title().into())
             },
         );
+        let scroll_handle = window
+            .use_keyed_state(scroll_id.clone(), cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
+        let preview = self.patch_preview(tree, index, Some(&scroll_handle), window, cx);
         column()
             .flex_1()
             .min_h_0()
             .child(self.file_header(tree, index, None, cx))
-            .child(scroll(scroll_id).children(self.patch_preview(tree, index, cx)))
+            .child(scroll(scroll_id).track_scroll(&scroll_handle).children(preview))
     }
 
     pub(super) fn file(
         &self,
         tree: &Worktree,
         index: usize,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         column()
             .id(("file", index))
             .child(self.file_header(tree, index, None, cx))
-            .children(self.patch_preview(tree, index, cx))
+            .children(self.patch_preview(tree, index, None, window, cx))
     }
 
     pub(super) fn file_header(
@@ -108,9 +115,9 @@ impl Workspace {
                             .role(gpui::Role::Button)
                             .aria_expanded(expanded)
                             .cursor_pointer()
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.select_file(index, pin, cx)),
-                            )
+                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                                this.select_file(index, pin, event.modifiers(), cx);
+                            }))
                     })
                     .child(
                         disclosure(expanded, 0x758da0).when(!collapsible, |icon| icon.invisible()),
@@ -125,6 +132,8 @@ impl Workspace {
         &self,
         tree: &Worktree,
         index: usize,
+        scroll: Option<&ScrollHandle>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         Some(match tree.previews.get(index)? {
@@ -147,11 +156,11 @@ impl Workspace {
                         )),
                 )
                 .when_some(patch.as_ref(), |view, patch| {
-                    view.child(self.text_preview(tree, index, patch, cx))
+                    view.child(self.text_preview(tree, index, patch, scroll, window, cx))
                 })
                 .into_any_element(),
             Preview::Ready(Ok(FilePreview::Text(patch))) => {
-                self.text_preview(tree, index, patch, cx)
+                self.text_preview(tree, index, patch, scroll, window, cx)
             }
             Preview::Ready(Err(error)) => notice(error.to_string()).into_any_element(),
         })
@@ -162,12 +171,16 @@ impl Workspace {
         tree: &Worktree,
         index: usize,
         patch: &Patch,
-        cx: &Context<Self>,
+        scroll: Option<&ScrollHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         if patch.text().is_empty() {
             return notice("No textual changes").into_any_element();
         }
         let tab = self.tab().unwrap();
+        let navigation = diff::navigation(patch, tab.split_diff, scroll.cloned(), window, cx);
+        let cx = &*cx;
         let tab_id = tab.message.entity_id();
         let (file, change) = tree.file(index);
         let editable = change
@@ -209,10 +222,13 @@ impl Workspace {
             pending,
             controls.as_ref().map(|controls| controls as _),
             &pressed,
+            &navigation,
         )
-        .on_mouse_down(MouseButton::Left, cx.listener(Self::focus_selection))
-        .context_menu(move |popup, _, _| match pressed.take() {
-            Some(location) => menu.build(popup, location, busy),
+        .context_menu(move |popup, _, cx| match pressed.take() {
+            Some(location) => {
+                navigation.preserve_for_menu(&popup.focus_handle(cx));
+                menu.build(popup, location, busy)
+            }
             None => popup,
         })
         .into_any_element()

@@ -8,7 +8,10 @@ use gitui_rs::{
     git::{Area, HunkAction},
     patch::Preview,
 };
-use gpui::{App, ListOffset, MouseButton, MouseMoveEvent, point, px, rgb};
+use gpui::{
+    App, ListOffset, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point,
+    px, rgb,
+};
 use tempfile::tempdir;
 
 use crate::workspace::{
@@ -17,10 +20,10 @@ use crate::workspace::{
 };
 
 #[test]
-fn copies_commit_title_and_multiline_description_in_order() {
+fn commit_details_support_caret_navigation_and_multiline_copy() {
     let dir = tempdir().unwrap();
     let repo = repository(&dir.path().join("repo"));
-    commit_file(&repo, "file", "Title\n\nFirst\nLast\u{2060}.");
+    commit_file(&repo, "file", "Title\n\nFirst\n\nLast\u{2060}.");
     let (app, mut window) = open_workspace(dir.path(), vec![repo]);
     app.run_until_parked();
     update(&mut window, |this, window, cx| this.navigate(super::Page::Commit(0), window, cx));
@@ -28,7 +31,7 @@ fn copies_commit_title_and_multiline_description_in_order() {
     window.draw();
     let bounds =
         inspect(&window, |this, _| this.tab().unwrap().summary.state.bounds_for_item(0).unwrap());
-    let start = point(bounds.left() + px(20.), bounds.bottom() - px(68.));
+    let start = point(bounds.left() + px(20.), bounds.bottom() - px(87.));
     let end = point(start.x + px(70.), bounds.bottom() - px(24.));
     window.simulate_mouse_down(start, MouseButton::Left);
     window.simulate_event(MouseMoveEvent {
@@ -42,7 +45,82 @@ fn copies_commit_title_and_multiline_description_in_order() {
     window.simulate_keystroke(copy);
     assert_eq!(
         app.read_from_clipboard().and_then(|item| item.text()).as_deref(),
-        Some("Title\nFirst\nLast\u{2060}.")
+        Some("Title\nFirst\n\nLast\u{2060}.")
+    );
+
+    window.simulate_click(start, MouseButton::Left);
+    let mut step = |key| {
+        window.simulate_keystroke(key);
+        let [caret] = fills(&mut window, rgb(gpui_interactions::CARET_COLOR).into())[..] else {
+            panic!("missing commit caret after {key}");
+        };
+        caret
+    };
+    let title = step("home");
+    assert!(step("right").left() > title.left());
+    assert_eq!(step("left"), title);
+    assert!(step("end").left() > title.left());
+    assert_eq!(step("home"), title);
+    let first = step("down");
+    let blank = step("down");
+    let last = step("down");
+    assert!(title.top() < first.top() && first.top() < blank.top() && blank.top() < last.top());
+    assert_eq!(step("up"), blank);
+    assert_eq!(step("up"), first);
+    assert_eq!(step("up"), title);
+
+    let selection_color = app.read(|cx| gpui_base::Theme::global(cx).tokens.colors.selection);
+    let mut select_and_copy = |keys: &[&str], expected: &str| {
+        for key in keys {
+            window.simulate_keystroke(key);
+            window.draw();
+        }
+        assert!(!fills(&mut window, selection_color).is_empty(), "no selection after {keys:?}");
+        window.simulate_keystroke(copy);
+        assert_eq!(
+            app.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+            Some(expected)
+        );
+    };
+    select_and_copy(&["shift-right", "shift-right"], "Ti");
+    select_and_copy(&["shift-left"], "T");
+    select_and_copy(&["shift-end"], "Title");
+    select_and_copy(&["end", "shift-home"], "Title");
+    select_and_copy(
+        &["home", "shift-down", "shift-down", "shift-down", "shift-end"],
+        "Title\nFirst\n\nLast\u{2060}.",
+    );
+    select_and_copy(&["shift-up"], "Title\nFirst\n");
+    if app.read(|cx| cx.platform_info().is_mac()) {
+        select_and_copy(&["left", "down", "right", "cmd-shift-up"], "Title\nF");
+        select_and_copy(&["cmd-shift-down"], "irst\n\nLast\u{2060}.");
+    }
+    window.simulate_keystroke("left");
+    assert!(fills(&mut window, selection_color).is_empty());
+    assert!(inspect(&window, |this, _| this.tree().unwrap().detail_file.is_none()));
+
+    window.simulate_click(start, MouseButton::Left);
+    window.draw();
+    window.simulate_keystroke("home");
+    window.draw();
+    window.simulate_keystroke("shift-down");
+    let [highlight] = fills(&mut window, selection_color)[..] else {
+        panic!("a selection ending at the next line's start should only highlight the title");
+    };
+    assert_eq!(highlight.top(), title.top());
+    window.simulate_keystroke(copy);
+    assert_eq!(app.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("Title\n"));
+
+    window.simulate_keystroke("shift-down");
+    window.draw();
+    window.simulate_keystroke("shift-down");
+    let highlights = fills(&mut window, selection_color);
+    assert!(highlights.iter().any(|bounds| bounds.top() == blank.top()));
+    assert!(!highlights.iter().any(|bounds| bounds.top() == last.top()));
+    window.simulate_keystroke(copy);
+    assert_eq!(
+        app.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some("Title\nFirst\n\n")
     );
 }
 
@@ -79,6 +157,65 @@ fn file_headers_match_across_pages_and_only_list_rows_collapse() {
         layouts[0]
     });
     assert_eq!(layout[0], layout[1]);
+}
+
+#[test]
+fn file_click_modifiers_replace_or_add_a_visual_range() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "base\n", "Base");
+    fs::write(repo.join("file.txt"), "updated\n").unwrap();
+    for path in ["b.txt", "c.txt", "d.txt"] {
+        fs::write(repo.join(path), "untracked\n").unwrap();
+    }
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    app.run_until_parked();
+    let files = inspect(&window, |this, _| {
+        let tab = this.tab().unwrap();
+        let mut files: Vec<_> = (0..tab.tree.file_count()).collect();
+        files.sort_by_key(|&index| tab.summary.file_row(index));
+        files
+    });
+    assert_eq!(files.len(), 4);
+    let plain = Modifiers::default();
+    let shift = Modifiers { shift: true, ..plain };
+    let additive = if app.read(|cx| cx.platform_info().is_mac()) {
+        Modifiers { platform: true, ..shift }
+    } else {
+        Modifiers { control: true, ..shift }
+    };
+    let mut click = |file: usize, modifiers, expected: &[usize]| {
+        window.draw();
+        let position = inspect(&window, |this, _| {
+            let summary = &this.tab().unwrap().summary;
+            let bounds = summary.state.bounds_for_item(summary.file_row(files[file])).unwrap();
+            point(bounds.left() + px(15.), bounds.top() + px(18.))
+        });
+        window.simulate_event(MouseDownEvent {
+            position,
+            modifiers,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        });
+        window.simulate_event(MouseUpEvent {
+            position,
+            modifiers,
+            button: MouseButton::Left,
+            click_count: 1,
+        });
+        app.run_until_parked();
+        let expanded = inspect(&window, |this, _| {
+            let previews = &this.tree().unwrap().previews;
+            (0..files.len()).filter(|&i| previews.is_expanded(files[i])).collect::<Vec<_>>()
+        });
+        assert_eq!(expanded, expected);
+    };
+    click(0, plain, &[0]);
+    click(2, plain, &[0, 2]);
+    click(3, shift, &[2, 3]);
+    click(0, additive, &[0, 1, 2, 3]);
+    click(1, shift, &[1, 2]);
 }
 
 #[test]
@@ -139,8 +276,8 @@ fn viewport_previews_skip_overdraw_until_scrolled_into_view() {
             .expect("a measured file just outside the viewport")
     });
     update(&mut window, |this, _, cx| {
-        this.select_file(0, None, cx);
-        this.select_file(below, None, cx);
+        this.select_file(0, None, Modifiers::default(), cx);
+        this.select_file(below, None, Modifiers::default(), cx);
     });
     window.draw();
     app.run_until_parked();
@@ -157,9 +294,9 @@ fn viewport_previews_skip_overdraw_until_scrolled_into_view() {
     app.run_until_parked();
     update(&mut window, |this, _, cx| {
         assert!(matches!(this.tree().unwrap().previews.get(below), Some(Preview::Ready(Ok(_)))));
-        this.select_file(below, None, cx);
+        this.select_file(below, None, Modifiers::default(), cx);
         assert!(this.tree().unwrap().previews.get(below).is_none());
-        this.select_file(below, None, cx);
+        this.select_file(below, None, Modifiers::default(), cx);
         let tab = this.tab().unwrap();
         assert!(matches!(tab.tree.previews.get(below), Some(Preview::Ready(Ok(_)))));
         assert!(!tab.tree.previews.needs_load(below));
@@ -317,7 +454,7 @@ fn image_preview_releases_textures_on_replacement_and_collapse() {
         assert!(window.has_image_atlas_entry(&second));
     });
 
-    update(&mut window, |this, _, cx| this.select_file(0, None, cx));
+    update(&mut window, |this, _, cx| this.select_file(0, None, Modifiers::default(), cx));
     window.update(|_, window, _| assert!(!window.has_image_atlas_entry(&second)));
 }
 

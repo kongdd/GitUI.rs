@@ -3,6 +3,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use gitui_rs::git::{Change, ChangedFile, LineStats, Repository, history::HistoryFilter};
 use gitui_rs::patch::Previews;
+use gpui_interactions::RangeSelection;
 
 use super::{
     catalog::Catalog,
@@ -22,6 +23,7 @@ pub(super) struct Worktree {
     pub(super) page: Page,
     pub(super) commit_files: Arc<[ChangedFile]>,
     pub(super) previews: Previews<CachedPreview>,
+    pub(super) file_selection: RangeSelection,
     pub(super) detail_file: Option<usize>,
 }
 
@@ -56,6 +58,7 @@ impl Worktree {
             page,
             commit_files: files.into(),
             previews: Previews::with_fold_cache(|preview| matches!(preview, FilePreview::Text(_))),
+            file_selection: RangeSelection::default(),
             detail_file: None,
         }
     }

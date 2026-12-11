@@ -87,6 +87,19 @@ impl<T> Previews<T> {
         }
     }
 
+    pub fn expand_selection(&mut self, indices: impl IntoIterator<Item = usize>, additive: bool) {
+        if additive {
+            for index in indices {
+                self.expand(index);
+            }
+        } else {
+            self.all = false;
+            self.exceptions = indices.into_iter().collect();
+            self.ready
+                .retain(|index, cached| cached.keep_folded || self.exceptions.contains(index));
+        }
+    }
+
     pub fn all_expanded(&self, count: usize) -> bool {
         count > 0
             && if self.all { self.exceptions.is_empty() } else { self.exceptions.len() == count }

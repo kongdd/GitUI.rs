@@ -17,7 +17,7 @@ name = "herdr-gitui"
 path = "cli/herdr-installer.rs"
 
 [workspace]
-members = ["crates/craft-license"]
+members = ["crates/craft-license", "crates/gpui-interactions"]
 
 [features]
 trial = ["dep:craft-license", "objc2-app-kit/NSAlert", "objc2-app-kit/NSApplication", "windows-sys/Win32_UI_WindowsAndMessaging"]
@@ -31,6 +31,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 gpui = { package = "gpui-pre", version = "=0.3.16" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "runtime_shaders"] }
 gpui-base = "0.13"
+gpui-interactions = { path = "crates/gpui-interactions" }
 gpui_component = { package = "gpui-component", version = "0.13" }
 gpui-kit-assets = "0.13"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }

@@ -38,10 +38,11 @@ use gitui_rs::session::ProjectLocation;
 use gitui_rs::settings::Settings;
 use gitui_rs::ui::{ChangeSelection, FileDirection, RemovalConfirmation, step_detail_file};
 use gpui::{
-    AppContext, Context, Entity, EntityId, FocusHandle, Image, ScrollHandle, SharedString, Task,
-    Window, WindowHandle,
+    AppContext, Context, Entity, EntityId, FocusHandle, Image, Modifiers, ScrollHandle,
+    SharedString, Task, Window, WindowHandle,
 };
 use gpui_component::input::TextareaState;
+use gpui_interactions::SelectionChange;
 
 use catalog::Catalog;
 use errors::{Command, ErrorPanel, Failure};
@@ -138,7 +139,7 @@ impl Workspace {
             watch: None,
             ci_job: None,
             tab_scroll: ScrollHandle::new(),
-            header: cx.new(|cx| WorkspaceHeader::new(&owner, cx)),
+            header: cx.new(|cx| WorkspaceHeader::new(&owner, window, cx)),
             tab_drag: cx.new(|_| TabDrag::new(owner.downgrade())),
             #[cfg(test)]
             render_count: 0,
@@ -270,14 +271,34 @@ impl Workspace {
         cx.notify();
     }
 
-    fn select_file(&mut self, index: usize, pin: Option<gpui::Pixels>, cx: &mut Context<Self>) {
+    fn select_file(
+        &mut self,
+        index: usize,
+        pin: Option<gpui::Pixels>,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.tab_mut() else { return };
         tab.provisional_page = false;
         if let Some(top) = pin {
             tab.summary.align_file(index, top);
         }
-        tab.tree.previews.toggle(index);
-        tab.summary.remeasure_file(index);
+        let change = tab.tree.file_selection.click(
+            index,
+            modifiers.shift,
+            modifiers.secondary(cx),
+            |file| tab.summary.file_row(file),
+        );
+        match change {
+            SelectionChange::Toggle => {
+                tab.tree.previews.toggle(index);
+                tab.summary.remeasure_file(index);
+            }
+            SelectionChange::Range { positions, additive } => {
+                tab.tree.previews.expand_selection(tab.summary.files_in(positions), additive);
+                tab.summary.remeasure();
+            }
+        }
         cx.notify();
     }
 

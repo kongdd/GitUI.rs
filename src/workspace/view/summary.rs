@@ -2,6 +2,8 @@
 #[path = "../../../tests/workspace/summary.rs"]
 mod tests;
 
+use std::ops::RangeInclusive;
+
 use gitui_rs::{git::ChangeGroup, ui::pinned_file_top};
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Canvas, Context, Div, ListAlignment, ListOffset,
@@ -164,8 +166,18 @@ impl Summary {
         None
     }
 
-    pub(super) fn file_row(&self, index: usize) -> usize {
+    pub(in crate::workspace) fn file_row(&self, index: usize) -> usize {
         self.file_rows[index]
+    }
+
+    pub(in crate::workspace) fn files_in(
+        &self,
+        rows: RangeInclusive<usize>,
+    ) -> impl Iterator<Item = usize> + '_ {
+        self.rows[rows].iter().filter_map(|row| match row {
+            Row::File(index) => Some(*index),
+            _ => None,
+        })
     }
 
     pub(in crate::workspace) fn align_file(&self, index: usize, y: Pixels) {
@@ -226,9 +238,9 @@ impl Workspace {
                 .ok()?
         });
         let workspace = cx.weak_entity();
-        let files = list(summary.state.clone(), move |index, _, cx| {
+        let files = list(summary.state.clone(), move |index, window, cx| {
             workspace
-                .update(cx, |this, cx| this.summary_row(index, compact, cx))
+                .update(cx, |this, cx| this.summary_row(index, compact, window, cx))
                 .unwrap_or_else(|_| div().into_any_element())
         })
         .flex_1()
@@ -285,17 +297,23 @@ impl Workspace {
         }
     }
 
-    fn summary_row(&self, index: usize, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn summary_row(
+        &self,
+        index: usize,
+        compact: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let tab = self.tab().unwrap();
         let tree = &tab.tree;
         match tab.summary.rows[index] {
-            Row::Commit(index) => commit_header(&tree.catalog.commits[index], tree)
-                .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::focus_selection))
-                .into_any_element(),
+            Row::Commit(index) => {
+                commit_header(&tree.catalog.commits[index], tree, window, cx).into_any_element()
+            }
             Row::ChangedFiles | Row::Group(_) => {
                 div().h(px(tab.summary.rows[index].sticky_height(compact))).into_any_element()
             }
-            Row::File(index) => div().child(self.file(tree, index, cx)).into_any_element(),
+            Row::File(index) => div().child(self.file(tree, index, window, cx)).into_any_element(),
         }
     }
 }

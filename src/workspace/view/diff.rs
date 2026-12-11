@@ -6,12 +6,12 @@ use std::{cell::Cell, ops::Range, rc::Rc};
 
 use gitui_rs::patch::{self, Kind, Line, Patch, ReviewLocation, SplitRow, Token, VISIBLE_LINES};
 use gpui::{
-    App, ClipboardItem, Div, FontStyle, FontWeight, HighlightStyle, Pixels, Stateful,
+    App, Div, FontStyle, FontWeight, HighlightStyle, Pixels, ScrollHandle, Stateful,
     UnderlineStyle, Window, combine_highlights, div, prelude::*, px, rgb,
 };
-use gpui_base::{SelectableText, TextSelection, input::Copy};
+use gpui_interactions::{SelectableLine, TextNavigation};
 
-use super::{BORDER, PAPER, column, notice, row};
+use super::{BORDER, PAPER, bind_text, column, notice, row};
 
 const LINE_HEIGHT: f32 = 15.;
 const NOTE_HEIGHT: f32 = 14.;
@@ -19,11 +19,6 @@ const HUNK_HEIGHT: f32 = 21.;
 const GUTTER_PADDING: f32 = 4.;
 const DIGIT_WIDTH: f32 = 7.; // Rounded up for 11 px Menlo.
 const GUTTER: u32 = 0xf1f3f4;
-// gpui-base drops whitespace-only selection items before joining rows.
-const BLANK_MARK: char = '\u{2063}';
-const SPACE_GUARD: char = '\u{2060}';
-const COPY_MARKS: [char; 2] = [BLANK_MARK, SPACE_GUARD];
-const BLANK_CELL: char = '\u{a0}';
 
 type Controls<'a> = &'a dyn Fn(usize, &str) -> Stateful<Div>;
 
@@ -38,53 +33,12 @@ impl<'a> HunkControls<'a> {
     }
 }
 
-pub(super) fn copy_selection(_: &Copy, window: &mut Window, cx: &mut App) {
-    let mut text = TextSelection::selected_text(window, cx);
-    if text.is_empty() {
-        cx.propagate();
-        return;
-    }
-    if text.contains(COPY_MARKS) {
-        text = restore_blank_rows(&text);
-        if text.is_empty() {
-            text.push('\n');
-        }
-    }
-    cx.write_to_clipboard(ClipboardItem::new_string(text));
-}
-
-fn restore_blank_rows(text: &str) -> String {
-    let mut restored = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if !COPY_MARKS.contains(&ch) || chars.next_if_eq(&ch).is_some() {
-            restored.push(ch);
-        } else if ch == BLANK_MARK {
-            chars.next_if_eq(&BLANK_CELL);
-        }
-    }
-    restored
-}
-
-// The workspace copy handler decodes these invisible markers in every selected run.
-pub(super) fn escape_copy_marks(text: String) -> String {
-    if !text.contains(COPY_MARKS) {
-        return text;
-    }
-    let mut escaped = String::with_capacity(text.len());
-    for ch in text.chars() {
-        escaped.push(ch);
-        if COPY_MARKS.contains(&ch) {
-            escaped.push(ch);
-        }
-    }
-    escaped
-}
-
 #[derive(Clone, Copy)]
 struct PatchView<'a> {
     patch: &'a Patch,
     pressed: &'a Rc<Cell<Option<ReviewLocation>>>,
+    navigation: &'a Rc<TextNavigation>,
+    pane: usize,
     first_line: u64,
 }
 
@@ -97,20 +51,43 @@ impl PatchView<'_> {
         row.on_mouse_down(gpui::MouseButton::Right, move |_, _, _| pressed.set(Some(location)))
     }
 
-    fn selectable(self, index: usize, mut text: String) -> SelectableText {
-        let order = self.first_line + index as u64;
-        if text.is_empty() {
-            // Give the selection painter one cell without adding a copied space.
-            text.extend([BLANK_MARK, BLANK_CELL]);
-        } else if text.trim().is_empty() {
-            // A cross-line drag may include just one edge of this row.
-            text.insert(0, SPACE_GUARD);
-            text.push(SPACE_GUARD);
-        } else {
-            text = escape_copy_marks(text);
-        }
-        SelectableText::new(("diff-line", order), text).document_order(order)
+    fn selectable(self, index: usize, text: String) -> SelectableLine {
+        SelectableLine::new(
+            self.navigation.clone(),
+            self.pane,
+            self.first_line + index as u64,
+            text,
+        )
     }
+
+    fn highlighted(
+        self,
+        index: usize,
+        text: &str,
+        highlights: impl Iterator<Item = (Range<usize>, HighlightStyle)>,
+    ) -> SelectableLine {
+        SelectableLine::highlighted(
+            self.navigation.clone(),
+            self.pane,
+            self.first_line + index as u64,
+            text.to_owned(),
+            4,
+            highlights,
+        )
+    }
+}
+
+pub(super) fn navigation(
+    patch: &Patch,
+    split: bool,
+    scroll: Option<ScrollHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Rc<TextNavigation> {
+    let kind = if split { "split-cursor" } else { "unified-cursor" };
+    // Key by preview snapshot instead of the reusable file row index.
+    let key = (kind, patch.text().as_ptr() as usize);
+    TextNavigation::new(key, if split { 2 } else { 0 }, scroll, window, cx)
 }
 
 pub(super) fn view(
@@ -120,28 +97,27 @@ pub(super) fn view(
     pending: Option<&str>,
     render: Option<Controls<'_>>,
     pressed: &Rc<Cell<Option<ReviewLocation>>>,
+    navigation: &Rc<TextNavigation>,
 ) -> Stateful<Div> {
     let mut lines = patch.lines();
     let visible: Vec<_> = lines.by_ref().take(VISIBLE_LINES).collect();
     // Leave two ranges per file so a drag inside one split pane stays in that pane.
-    let source =
-        PatchView { patch, first_line: file_row as u64 * 2 * VISIBLE_LINES as u64, pressed };
-    let omitted = lines.next();
-    // A truncated hunk may contain edits that the user cannot see.
-    let cutoff = if omitted.as_ref().is_some_and(|line| !is_hunk_header(line)) {
-        visible.iter().rposition(is_hunk_header).unwrap_or(visible.len())
-    } else {
-        visible.len()
+    let source = PatchView {
+        patch,
+        first_line: file_row as u64 * 2 * VISIBLE_LINES as u64,
+        pressed,
+        navigation,
+        pane: 0,
     };
-    let controls = HunkControls { render, cutoff };
+    let omitted = lines.next();
+    let controls = HunkControls { render, cutoff: hunk_cutoff(&visible, omitted.as_ref()) };
     let hidden = pending.and_then(|header| hidden_hunk(&visible, header)).unwrap_or_default();
     let body = if split {
         split_view(source, &visible, controls, &hidden)
     } else {
         unified_view(source, &visible, controls, &hidden)
     };
-    column()
-        .id(("patch", file_row))
+    bind_text(column().id(("patch", file_row)), navigation)
         .when(visible.last().is_some_and(|line| patch.is_binary_summary(line)), |view| {
             view.pb(px(5.))
         })
@@ -152,6 +128,15 @@ pub(super) fn view(
         .text_color(rgb(0x303030))
         .child(body)
         .when(omitted.is_some(), |body| body.child(notice("Preview truncated")))
+}
+
+fn hunk_cutoff(visible: &[Line<'_>], omitted: Option<&Line<'_>>) -> usize {
+    // A truncated hunk may contain edits that the user cannot see.
+    if omitted.is_some_and(|line| !is_hunk_header(line)) {
+        visible.iter().rposition(is_hunk_header).unwrap_or(visible.len())
+    } else {
+        visible.len()
+    }
 }
 
 // Keep source indices intact so the remaining rows can reuse their syntax highlights.
@@ -258,7 +243,7 @@ fn split_view(
         .children(panes.map(|(id, old, max)| {
             let gutter_width = gutter_width(max.unwrap_or(0));
             let first_line = source.first_line + if old { 0 } else { VISIBLE_LINES as u64 };
-            let source = PatchView { first_line, ..source };
+            let source = PatchView { first_line, pane: usize::from(!old), ..source };
             let gutters = [old.then_some(gutter_width), (!old).then_some(gutter_width)];
             let cells = rows.iter().map(|(row, height)| match *row {
                 SplitRow::Note(index) => {
@@ -279,6 +264,7 @@ fn split_view(
             column()
                 .id(id)
                 .overflow_x_scroll()
+                .track_scroll(source.navigation.pane_scroll(source.pane))
                 .flex_1()
                 .min_w_0()
                 .child(column().min_w_full().flex_shrink_0().children(cells))
@@ -354,7 +340,7 @@ fn code(
     spans: &[Range<usize>],
     highlight: u32,
     context: bool,
-) -> SelectableText {
+) -> SelectableLine {
     let colors = tokens.iter().map(|token| {
         let style = HighlightStyle {
             font_style: token.italic.then_some(FontStyle::Italic),
@@ -367,36 +353,13 @@ fn code(
         };
         (token.range.clone(), style)
     });
-    let styled = source.selectable(index, text.replace('\t', "    "));
     if spans.is_empty() {
-        return styled.highlights(display_highlights(text, colors));
+        return source.highlighted(index, text, colors);
     }
     let changed =
         HighlightStyle { background_color: Some(rgb(highlight).into()), ..Default::default() };
     let spans = spans.iter().cloned().map(|span| (span, changed));
-    styled.highlights(display_highlights(text, combine_highlights(colors, spans)))
-}
-
-fn display_highlights<'a>(
-    text: &'a str,
-    highlights: impl Iterator<Item = (Range<usize>, HighlightStyle)> + 'a,
-) -> impl Iterator<Item = (Range<usize>, HighlightStyle)> + 'a {
-    let mut last = 0;
-    let mut extra =
-        if !text.is_empty() && text.trim().is_empty() { SPACE_GUARD.len_utf8() } else { 0 };
-    let mut offset = move |end| {
-        extra += text[last..end]
-            .chars()
-            .map(|ch| match ch {
-                '\t' => 3,
-                BLANK_MARK | SPACE_GUARD => ch.len_utf8(),
-                _ => 0,
-            })
-            .sum::<usize>();
-        last = end;
-        end + extra
-    };
-    highlights.map(move |(range, style)| (offset(range.start)..offset(range.end), style))
+    source.highlighted(index, text, combine_highlights(colors, spans))
 }
 
 fn note(gutter_width: Pixels, height: f32) -> Div {

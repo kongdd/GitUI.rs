@@ -5,10 +5,11 @@ use gitui_rs::{
     patch::ReviewLocation,
     repository_app::{ReviewEditor, ReviewTarget},
 };
-use gpui::{ClipboardItem, WeakEntity};
+use gpui::{ClipboardItem, IntoElement, WeakEntity};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gpui_interactions::compact_menu_item;
 
-use super::{Workspace, apps::editor_item};
+use super::{Workspace, apps::editor_icon};
 
 pub(super) struct ReviewMenu {
     pub workspace: WeakEntity<Workspace>,
@@ -25,21 +26,24 @@ impl ReviewMenu {
     ) -> PopupMenu {
         let file = &self.file;
         if let Some(target) = self.target.as_ref().filter(|target| target.is_available()) {
-            for editor in [ReviewEditor::VsCode, ReviewEditor::Zed] {
+            for (editor, label) in
+                [(ReviewEditor::VsCode, "Open in VS Code"), (ReviewEditor::Zed, "Open in Zed")]
+            {
                 let workspace = self.workspace.clone();
                 let target = target.clone();
-                menu =
-                    menu.item(editor_item(editor).disabled(busy).on_click(move |_, window, cx| {
-                        let target = target.clone();
-                        let _ = workspace.update(cx, |this, cx| {
-                            this.run(
-                                window,
-                                cx,
-                                move || target.open(editor, location.editor_line),
-                                |_, (), _, _| {},
-                            );
-                        });
-                    }));
+                let item =
+                    compact_menu_item(label, move || Some(editor_icon(editor).into_any_element()));
+                menu = menu.item(item.disabled(busy).on_click(move |_, window, cx| {
+                    let target = target.clone();
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.run(
+                            window,
+                            cx,
+                            move || target.open(editor, location.editor_line),
+                            |_, (), _, _| {},
+                        );
+                    });
+                }));
             }
             menu = menu.separator();
         }
@@ -63,7 +67,7 @@ fn address(path: &Path, start: usize, end: usize) -> String {
 }
 
 fn copy_item(label: &'static str, address: String) -> PopupMenuItem {
-    PopupMenuItem::new(label).on_click(move |_, _, cx| {
+    compact_menu_item(label, || None).on_click(move |_, _, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(address.clone()));
     })
 }

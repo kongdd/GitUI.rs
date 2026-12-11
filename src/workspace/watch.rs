@@ -409,6 +409,7 @@ impl Tab {
             || rows.iter().enumerate().any(|(index, &old)| old != Some(index));
         if remapped {
             tree.previews.remap(&rows);
+            tree.file_selection.remap(&rows);
             tree.detail_file =
                 tree.detail_file.and_then(|old| rows.iter().position(|&row| row == Some(old)));
         }
@@ -433,6 +434,7 @@ impl Tab {
         if page == Page::Working {
             tree.commit_files = Arc::default();
             tree.previews.reset();
+            tree.file_selection = Default::default();
             tree.detail_file = None;
             self.preview_jobs.clear();
             self.commit_stats_job.take();

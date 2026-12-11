@@ -25,7 +25,7 @@ use gpui::{
     Action, App, AppContext, Bounds, Context, Entity, Focusable, Modifiers, MouseButton,
     MouseMoveEvent, Pixels, Point, TestApp, TestAppWindow, Window, point, px, rgb, size,
 };
-use gpui_component::{Root, WindowExt};
+use gpui_component::{ActiveTheme, Root, WindowExt};
 use tempfile::tempdir;
 
 use super::{
@@ -1482,6 +1482,54 @@ fn drag_tab(
 }
 
 #[test]
+fn commit_message_caret_and_navigation_work_in_the_title_and_description() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    window.update(|_, window, _| window.activate_window());
+    app.run_until_parked();
+    update(&mut window, |this, window, cx| {
+        this.tab().unwrap().message.update(cx, |message, cx| {
+            message.set_value("Title\n\nDescription", window, cx);
+        });
+    });
+    window.draw();
+    let input = inspect(&window, |this, cx| this.tab().unwrap().message.read(cx).input_bounds());
+    window.simulate_click(input.origin + point(px(2.), px(6.)), MouseButton::Left);
+    window.draw();
+    window.update(|root, window, cx| {
+        let this = view(root, cx).read(cx);
+        let message = this.tab().unwrap().message.read(cx);
+        assert!(message.focus_handle(cx).is_focused(window));
+        assert!(!gpui_base::Theme::global(cx).cursor_blink.is_steady());
+        let mask = input.scale(window.scale_factor());
+        assert!(window.painted_quads().iter().any(|quad| {
+            quad.background.as_solid() == Some(cx.theme().caret)
+                && mask.contains(&quad.bounds.center())
+        }));
+    });
+    for (key, line, column) in [
+        ("home", 0, 0),
+        ("right", 0, 1),
+        ("end", 0, 5),
+        ("down", 1, 0),
+        ("down", 2, 5),
+        ("home", 2, 0),
+        ("end", 2, 11),
+        ("left", 2, 10),
+        ("up", 1, 0),
+    ] {
+        window.simulate_keystroke(key);
+        window.draw();
+        inspect(&window, |this, cx| {
+            let cursor = this.tab().unwrap().message.read(cx).cursor_position();
+            assert_eq!((cursor.line, cursor.character), (line, column), "{key}");
+            assert!(this.tree().unwrap().detail_file.is_none());
+        });
+    }
+}
+
+#[test]
 fn arrow_keys_follow_focus_between_repository_tabs_and_files() {
     let dir = tempdir().unwrap();
     let repos = ["first", "second", "third"].map(|name| repository(&dir.path().join(name)));
@@ -1505,6 +1553,40 @@ fn arrow_keys_follow_focus_between_repository_tabs_and_files() {
 
     dispatch(&mut window, CloseRepository);
     inspect(&window, |this, _| assert_eq!(this.tabs.len(), 2));
+}
+
+#[test]
+fn active_repository_tab_stays_visible_when_window_narrows() {
+    let dir = tempdir().unwrap();
+    let repos = (0..10).map(|i| repository(&dir.path().join(format!("repo-{i}")))).collect();
+    let (app, mut window) = open_workspace(dir.path(), repos);
+    app.run_until_parked();
+
+    let assert_visible = |window: &mut TestAppWindow<Root>, index| {
+        window.draw();
+        inspect(window, |this, _| {
+            assert_eq!(this.active, index);
+            let viewport = this.tab_scroll.bounds();
+            let tab = this.tab_scroll.bounds_for_item(index).unwrap() + this.tab_scroll.offset();
+            assert!(
+                tab.left() >= viewport.left() && tab.right() <= viewport.right(),
+                "tab {index} at {tab:?} is clipped by {viewport:?}"
+            );
+        });
+    };
+    for width in [1200., 400.] {
+        window.update(|_, window, cx| {
+            window.resize(size(px(width), px(720.)));
+            window.bounds_changed(cx);
+        });
+        assert_visible(&mut window, 9);
+    }
+
+    for index in [0, 9] {
+        update(&mut window, |this, window, cx| this.switch_tab(index, window, cx));
+        app.run_until_parked();
+        assert_visible(&mut window, index);
+    }
 }
 
 #[test]

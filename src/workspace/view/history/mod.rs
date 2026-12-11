@@ -9,18 +9,20 @@ use gitui_rs::{
     git::{CommitSummary, github::actions::CiStatus},
     ui::history_time,
 };
-use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
-
-use gpui_base::SelectableText;
+use gpui::{
+    AnyElement, App, Context, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px,
+    rgb,
+};
 use gpui_component::{
     Icon, IconName, Sizable,
     button::{Button, ButtonCustomVariant, ButtonVariants},
     menu::{ContextMenuExt, PopupMenuItem},
 };
+use gpui_interactions::{SelectableLine, TextNavigation};
 
 use super::{
     HISTORY_ROW_HEIGHT, HOVER, MUTED, PANE_TOP_INSET, PAPER, Page, SELECTED, Sidebar, Workspace,
-    Worktree, change_stats, chip, column, row, scroll,
+    Worktree, bind_text, change_stats, chip, column, row, scroll,
 };
 use crate::workspace::{ci::CiBadge, history::HistoryTarget};
 
@@ -185,12 +187,13 @@ impl Workspace {
     }
 }
 
-pub(super) fn commit_header(commit: &CommitSummary, tree: &Worktree) -> Div {
+pub(super) fn commit_header(
+    commit: &CommitSummary,
+    tree: &Worktree,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
     let hash = |value: &str| div().font_family("Menlo").text_size(px(11.)).child(value.to_owned());
-    let selectable = |id: &'static str, text: &str, order| {
-        SelectableText::new(id, super::diff::escape_copy_marks(text.to_owned()))
-            .document_order(order)
-    };
     let author = format!("{} <{}>", commit.author, commit.author_email);
     let parents = if commit.parents.is_empty() { "—".into() } else { commit.parents.join("\n") };
     column()
@@ -210,28 +213,34 @@ pub(super) fn commit_header(commit: &CommitSummary, tree: &Worktree) -> Div {
             "Stats",
             change_stats(tree.file_count(), tree.commit_totals(), " changed"),
         ))
+        .child(commit_message(commit, window, cx))
+}
+
+fn commit_message(commit: &CommitSummary, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    let id = SharedString::from(commit.id().to_owned());
+    let navigation = TextNavigation::new(id.clone(), 0, None, window, cx);
+    let line =
+        |order, text: &str| SelectableLine::new(navigation.clone(), 0, order, text.to_owned());
+    bind_text(column().id(id), &navigation)
+        .cursor_text()
+        .my_2()
+        .p_2()
+        .gap_1()
         .child(
-            column()
-                .id(SharedString::from(commit.id().to_owned()))
-                .cursor_text()
-                .my_2()
-                .p_2()
-                .gap_1()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(15.))
-                        .line_height(px(20.))
-                        .child(selectable("subject", &commit.subject, 0)),
-                )
-                .when(!commit.body.is_empty(), |message| {
-                    message.child(div().text_size(px(13.)).child(selectable(
-                        "body",
-                        &commit.body,
-                        1,
-                    )))
-                }),
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(15.))
+                .line_height(px(20.))
+                .child(line(0, &commit.subject)),
         )
+        .when(!commit.body.is_empty(), |message| {
+            let body = commit.body.split('\n').enumerate();
+            message.child(
+                column()
+                    .text_size(px(13.))
+                    .children(body.map(|(index, text)| line(index as u64 + 1, text))),
+            )
+        })
 }
 
 fn commit_field(label: &'static str, value: impl IntoElement) -> Div {
