@@ -333,24 +333,25 @@ fn review_editor_requires_worktree_line_numbers() {
     fs::remove_file(root.join("deleted.txt")).unwrap();
 
     let repo = Repository::open(&root).unwrap();
-    let tree = Worktree::load(repo.clone(), Default::default()).unwrap();
-    let changes = &tree.catalog.status.changes;
+    let changes = repo.status().unwrap().changes;
     for (path, area, expected) in [
-        ("file.txt", Area::Working, Some(root.as_path())),
-        ("new.txt", Area::Untracked, Some(root.as_path())),
-        ("file.txt", Area::Staged, None),
-        ("deleted.txt", Area::Working, None),
+        ("file.txt", Area::Working, true),
+        ("new.txt", Area::Untracked, true),
+        ("file.txt", Area::Staged, false),
+        ("deleted.txt", Area::Working, false),
     ] {
         let change = changes
             .iter()
             .find(|change| change.area == area && change.file.path == Path::new(path))
             .unwrap();
-        assert_eq!(tree.review_editor_root(Some(change)), expected);
+        let target = gitui_rs::repository_app::ReviewTarget::for_change(&repo, change);
+        assert_eq!(target.is_some(), expected);
+        if let Some(target) = target {
+            assert_eq!(target.is_available(), cfg!(any(target_os = "macos", windows)));
+            fs::remove_file(root.join(path)).unwrap();
+            assert!(!target.is_available());
+        }
     }
-
-    let files = repo.commit_files(&tree.catalog.commits[0]).unwrap();
-    let history = Worktree::new(repo, tree.catalog.clone(), Page::Commit(0), files);
-    assert_eq!(history.review_editor_root(history.file(0).1), None);
 }
 
 #[test]

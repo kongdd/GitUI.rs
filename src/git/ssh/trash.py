@@ -174,7 +174,7 @@ def restore_backup(name, path):
     parts = path_parts(path)
     with trash_dir() as trash, opened(name, DIRECTORY, trash) as item, parent_dir(parts) as parent:
         if backup_path(item) != path:
-            raise OSError("Trash entry changed. Reopen SSH Trash and try again.")
+            raise OSError("Trash entry changed. Refresh the listing and try again.")
         try:
             os.link(b"file", parts[-1], src_dir_fd=item, dst_dir_fd=parent, follow_symlinks=False)
         except FileExistsError as error:

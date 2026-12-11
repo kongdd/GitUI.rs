@@ -13,9 +13,7 @@ pub mod macos;
 mod review;
 mod ssh;
 
-pub use review::ReviewEditor;
-
-use ssh::SshEditor;
+pub use review::{ReviewEditor, ReviewTarget};
 
 pub const VSCODE_BUNDLE_ID: &str = "com.microsoft.VSCode";
 pub const ZED_BUNDLE_ID: &str = "dev.zed.Zed";
@@ -51,7 +49,7 @@ impl RepositoryApp {
         let editor = self
             .ssh_editor()
             .with_context(|| format!("{} does not support SSH worktrees", self.name))?;
-        let url = editor.url(host, repo.root())?;
+        let url = editor.ssh_url(host, repo.root())?;
         let mut command = self.launch_command();
         command.args(["-u", &url]);
         Ok(command)
@@ -67,10 +65,10 @@ impl RepositoryApp {
         command
     }
 
-    fn ssh_editor(&self) -> Option<SshEditor> {
+    fn ssh_editor(&self) -> Option<ReviewEditor> {
         match self.bundle_id.as_str() {
-            VSCODE_BUNDLE_ID => Some(SshEditor::VsCode),
-            ZED_BUNDLE_ID => Some(SshEditor::Zed),
+            VSCODE_BUNDLE_ID => Some(ReviewEditor::VsCode),
+            ZED_BUNDLE_ID => Some(ReviewEditor::Zed),
             _ => None,
         }
     }

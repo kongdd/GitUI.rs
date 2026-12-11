@@ -5,6 +5,8 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
+use crate::git::{Area, Change, Repository};
+
 #[cfg(windows)]
 mod windows;
 
@@ -12,6 +14,42 @@ mod windows;
 pub enum ReviewEditor {
     VsCode,
     Zed,
+}
+
+#[derive(Clone)]
+pub struct ReviewTarget {
+    repo: Repository,
+    file: PathBuf,
+}
+
+impl ReviewTarget {
+    pub fn for_change(repo: &Repository, change: &Change) -> Option<Self> {
+        // Only these diffs have new-side line numbers in the worktree.
+        (matches!(change.area, Area::Working | Area::Untracked) && change.file.code != 'D')
+            .then(|| Self { repo: repo.clone(), file: change.file.path.clone() })
+    }
+
+    pub fn is_available(&self) -> bool {
+        cfg!(any(target_os = "macos", windows))
+            && if self.repo.is_local() {
+                self.repo.root().join(&self.file).is_file()
+            } else {
+                super::ssh::file_path(self.repo.root(), &self.file).is_ok()
+            }
+    }
+
+    pub fn open(&self, editor: ReviewEditor, line: usize) -> Result<()> {
+        let root = self.repo.root();
+        let Some(host) = self.repo.ssh_host() else {
+            return editor.open_file(root, &self.file, line);
+        };
+        let args = editor.ssh_review_args(host, root, &self.file, line)?;
+        let commands = editor.commands(&editor.installations()?)?;
+        editor.run(commands.into_iter().zip(args).map(|(mut command, args)| {
+            command.args(args);
+            command
+        }))
+    }
 }
 
 impl ReviewEditor {
@@ -34,11 +72,7 @@ impl ReviewEditor {
         let root = std::path::absolute(root)?;
         #[cfg(windows)]
         let root = windows::editor_path(root);
-        let [mut project, mut file] = installations
-            .iter()
-            .filter(|dir| dir.is_absolute())
-            .find_map(|dir| self.cli_commands(dir))
-            .with_context(|| format!("Could not locate the {self:?} CLI"))?;
+        let [mut project, mut file] = self.commands(installations)?;
         project.arg(&root);
         let mut location = root.join(relative_file).into_os_string();
         location.push(format!(":{line}:1"));
@@ -48,6 +82,14 @@ impl ReviewEditor {
         }
         .arg(location);
         Ok([project, file])
+    }
+
+    fn commands(self, installations: &[PathBuf]) -> Result<[Command; 2]> {
+        installations
+            .iter()
+            .filter(|dir| dir.is_absolute())
+            .find_map(|dir| self.cli_commands(dir))
+            .with_context(|| format!("Could not locate the {self:?} CLI"))
     }
 
     #[cfg(not(windows))]
@@ -77,6 +119,10 @@ impl ReviewEditor {
     pub fn open_file(self, root: &Path, relative_file: &Path, line: usize) -> Result<()> {
         let commands = self.open_commands(&self.installations()?, root, relative_file, line)?;
         ensure!(root.join(relative_file).is_file(), "File not found: {}", relative_file.display());
+        self.run(commands)
+    }
+
+    fn run(self, commands: impl IntoIterator<Item = Command>) -> Result<()> {
         for mut command in commands {
             let output = command.output().with_context(|| format!("Could not launch {self:?}"))?;
             ensure!(

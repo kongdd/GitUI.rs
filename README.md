@@ -17,7 +17,7 @@ cargo test
 
 提交历史右键 **Edit** 可修改提交、合并、换序或丢弃。**⌘单击** 多选，**⇧单击** 选择范围。当前分支可达的提交（含合并提交）都可修改消息，不影响其他分支、工作区或暂存区。其他改写仅支持线性历史，需先提交或 stash 改动。所有改写都不会自动推送。修改提交内容时，编辑并暂存文件后点 **Continue Rebase**，或点 **Abort Rebase** 还原。
 
-Diff 自动高亮源码。统一视图自动折行，Markdown 保留标记与完整链接。右击差异块标题或代码行，可复制相对地址（如 `src/main.rs:12-18` 或 `src/main.rs:15`）。在 macOS 和 Windows 上，本地仓库的未暂存和未跟踪文件还可用 VS Code 或 Zed 打开并跳到对应行。
+Diff 自动高亮源码。统一视图自动折行，Markdown 保留标记与完整链接。右击差异块标题或代码行，可复制相对地址（如 `src/main.rs:12-18` 或 `src/main.rs:15`）。在 macOS 和 Windows 上，本地和 SSH 仓库的未暂存、未跟踪文件均可用 VS Code 或 Zed 打开并跳到对应行；VS Code 远程跳转需要 Remote - SSH。
 
 整文件 **Discard / Discard All** 需点两次。确认时若任一文件内容已变，本次操作取消。恢复暂存区版本前，原文件会移入废纸篓；此后若编辑器重新创建了同名文件，GitUI 不会强制覆盖。
 
@@ -59,7 +59,7 @@ SIGN_IDENTITY=<证书指纹> ./scripts/deploy-app.sh --no-trial
 
 macOS 工具栏可打开已有的 GitHub 仓库，也可在 VS Code（需安装 Remote - SSH）或 Zed 中打开 SSH 工作树。
 
-删除或丢弃整个文件需在远端安装 Python 3。工具栏 **SSH Trash** 可恢复最近 50 项，不会覆盖现有文件；恢复前请先移开同名文件。更早的备份可在远端 Git 目录的 `gitui-trash/item.*/` 中手动找回（`path` 为原相对路径，`file` 为原文件）。发布到 GitHub 用本机 `gh` 创建仓库，首次推送需要远端已配置 HTTPS 凭据。
+删除或丢弃整个文件需在远端安装 Python 3。原文件备份在远端 Git 目录的 `gitui-trash/item.*/` 中，可手动找回（`path` 为原相对路径，`file` 为原文件）。发布到 GitHub 用本机 `gh` 创建仓库，首次推送需要远端已配置 HTTPS 凭据。
 
 仅提供 Git 传输的地址（如 `git@github.com:org/repo.git`）选「Clone to Local…」。标准 SSH URL 支持 `%20` 等路径转义，`ssh://host:/…` 和 `ssh://host:~/…` 则按原样读取路径。SSH 使用系统配置和密钥，不弹出认证对话框；首次连接请先在终端确认主机指纹，并确保密钥可用。
 

@@ -1,7 +1,7 @@
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 use anyhow::Result;
-use gitui_rs::git::{Area, Change, ChangedFile, LineStats, Repository, history::HistoryFilter};
+use gitui_rs::git::{Change, ChangedFile, LineStats, Repository, history::HistoryFilter};
 use gitui_rs::patch::Previews;
 
 use super::{
@@ -79,15 +79,6 @@ impl Worktree {
             }
             Page::Commit(_) => (&self.commit_files[index], None),
         }
-    }
-
-    pub(super) fn review_editor_root(&self, change: Option<&Change>) -> Option<&Path> {
-        let change = change?;
-        // Only these diffs use the working file for their new-side line numbers.
-        (self.repo.is_local()
-            && matches!(change.area, Area::Working | Area::Untracked)
-            && change.file.code != 'D')
-            .then(|| self.repo.root())
     }
 
     pub(super) fn preview_job(

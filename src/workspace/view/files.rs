@@ -7,6 +7,7 @@ use std::sync::Arc;
 use gitui_rs::{
     git::{ChangedFile, HunkAction},
     patch::{Patch, Preview, path_change_spans},
+    repository_app::ReviewTarget,
 };
 use gpui::{
     AnyElement, Context, Div, ElementId, FontWeight, HighlightStyle, MouseButton, ObjectFit,
@@ -196,11 +197,7 @@ impl Workspace {
         });
         let menu = super::review_menu::ReviewMenu {
             workspace: cx.weak_entity(),
-            editor_root: if cfg!(any(target_os = "macos", windows)) {
-                tree.review_editor_root(change).map(ToOwned::to_owned)
-            } else {
-                None
-            },
+            target: change.and_then(|change| ReviewTarget::for_change(&tree.repo, change)),
             file: file.clone(),
         };
         let busy = self.busy;

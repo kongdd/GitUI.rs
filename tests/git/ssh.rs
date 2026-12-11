@@ -139,6 +139,33 @@ fn ssh_editor_commands_open_remote_urls_not_local_paths() {
     assert!(terminal.repository_command(&repo).is_err());
 }
 
+#[test]
+fn ssh_review_offers_only_worktree_files_without_checking_a_local_path() {
+    use crate::{
+        git::{Area, Change, ChangedFile},
+        repository_app::ReviewTarget,
+    };
+
+    let location: SshLocation = "ssh://lab/repo".parse().unwrap();
+    let repo =
+        Repository { root: location.path, ssh: Some(Connection::new(location.host).unwrap()) };
+    for (area, code, expected) in [
+        (Area::Working, 'M', true),
+        (Area::Untracked, '?', true),
+        (Area::Working, 'D', false),
+        (Area::Staged, 'M', false),
+        (Area::Conflicted, 'U', false),
+    ] {
+        let file =
+            ChangedFile { path: "remote-only.txt".into(), old_path: None, code, stats: None };
+        let target = ReviewTarget::for_change(&repo, &Change { area, file });
+        assert_eq!(target.is_some(), expected);
+        if let Some(target) = target {
+            assert_eq!(target.is_available(), cfg!(any(target_os = "macos", windows)));
+        }
+    }
+}
+
 #[cfg(unix)]
 fn git(path: &Path, args: &[&str]) {
     let output = Command::new("git").current_dir(path).args(args).output().unwrap();

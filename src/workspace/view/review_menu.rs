@@ -1,6 +1,10 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use gitui_rs::{git::ChangedFile, patch::ReviewLocation, repository_app::ReviewEditor};
+use gitui_rs::{
+    git::ChangedFile,
+    patch::ReviewLocation,
+    repository_app::{ReviewEditor, ReviewTarget},
+};
 use gpui::{ClipboardItem, WeakEntity};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 
@@ -8,7 +12,7 @@ use super::{Workspace, apps::editor_item};
 
 pub(super) struct ReviewMenu {
     pub workspace: WeakEntity<Workspace>,
-    pub editor_root: Option<PathBuf>,
+    pub target: Option<ReviewTarget>,
     pub file: ChangedFile,
 }
 
@@ -20,19 +24,18 @@ impl ReviewMenu {
         busy: bool,
     ) -> PopupMenu {
         let file = &self.file;
-        if let Some(root) = self.editor_root.as_ref().filter(|root| root.join(&file.path).is_file())
-        {
+        if let Some(target) = self.target.as_ref().filter(|target| target.is_available()) {
             for editor in [ReviewEditor::VsCode, ReviewEditor::Zed] {
                 let workspace = self.workspace.clone();
-                let (root, path) = (root.clone(), file.path.clone());
+                let target = target.clone();
                 menu =
                     menu.item(editor_item(editor).disabled(busy).on_click(move |_, window, cx| {
-                        let (root, path) = (root.clone(), path.clone());
+                        let target = target.clone();
                         let _ = workspace.update(cx, |this, cx| {
                             this.run(
                                 window,
                                 cx,
-                                move || editor.open_file(&root, &path, location.editor_line),
+                                move || target.open(editor, location.editor_line),
                                 |_, (), _, _| {},
                             );
                         });
