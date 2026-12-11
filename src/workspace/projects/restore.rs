@@ -3,12 +3,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gitui_rs::{session::Session, settings::Settings};
+use gitui_rs::{
+    git::Repository,
+    session::{ProjectLocation, Session},
+    settings::Settings,
+};
 use gpui::{Context, Window};
 
 use super::{
-    PendingPage, Project, Workspace, Worktree,
-    open::{load_project, open_local},
+    PendingPage, Workspace, Worktree,
+    open::{load_project, open_local, open_saved},
 };
 
 #[cfg(test)]
@@ -47,7 +51,8 @@ impl Startup {
         let load_settings = settings.clone();
         let load_session = session_path.clone();
         let work = move || {
-            let result = restore_projects(load_session.as_deref(), paths, &load_settings);
+            let result =
+                restore_projects(load_session.as_deref(), paths, &load_settings, open_saved);
             let _ = send.try_send(result);
         };
         (Self { settings_path, session_path, settings, error, restored }, work)
@@ -74,15 +79,13 @@ impl Workspace {
                 if let Some(warning) = restored.warning {
                     this.error = Some(warning);
                 }
-                for path in restored.paths {
-                    this.push_tab(Project::Pending { path, page: PendingPage::Empty });
+                for location in restored.locations {
+                    this.push_tab(location, PendingPage::Empty);
                 }
-                let mut active = 0;
-                if let Some((index, tree)) = restored.loaded {
-                    this.tabs[index].project = Project::load(tree, window, cx);
-                    active = index;
+                if let Some(tree) = restored.loaded {
+                    this.tabs[restored.active].load(tree, window, cx);
                 }
-                this.activate_tab(active, window, cx);
+                this.activate_tab(restored.active, window, cx);
                 this.preload_tabs(0, cx);
                 if restored.save {
                     this.save_session(cx);
@@ -93,8 +96,9 @@ impl Workspace {
 }
 
 pub(in crate::workspace) struct RestoredProjects {
-    paths: Vec<PathBuf>,
-    loaded: Option<(usize, Worktree)>,
+    locations: Vec<ProjectLocation>,
+    active: usize,
+    loaded: Option<Worktree>,
     warning: Option<String>,
     save: bool,
 }
@@ -103,25 +107,26 @@ fn restore_projects(
     session_path: Option<&Path>,
     requested: Vec<PathBuf>,
     settings: &Settings,
+    open: impl Fn(&ProjectLocation) -> anyhow::Result<Repository>,
 ) -> RestoredProjects {
     let (saved, mut warning) = match session_path.map(Session::load).transpose() {
         Ok(saved) => (saved.unwrap_or_default(), None),
         Err(error) => (Session::default(), Some(format!("Could not restore session: {error:#}"))),
     };
-    let mut paths = saved.projects;
+    let mut locations = saved.projects;
     let mut unique = HashSet::new();
-    paths.retain(|path| unique.insert(path.clone()));
+    locations.retain(|location| unique.insert(location.clone()));
     let saved_active =
-        saved.active.and_then(|active| paths.iter().position(|path| *path == active));
+        saved.active.and_then(|active| locations.iter().position(|location| *location == active));
     let mut preferred = Vec::new();
     for path in requested {
         match open_local(&path) {
             Ok(repo) => {
-                let index =
-                    paths.iter().position(|path| path == repo.root()).unwrap_or_else(|| {
-                        paths.push(repo.root().to_owned());
-                        paths.len() - 1
-                    });
+                let location = ProjectLocation::from(&repo);
+                let index = locations.iter().position(|l| *l == location).unwrap_or_else(|| {
+                    locations.push(location);
+                    locations.len() - 1
+                });
                 preferred.push((index, repo));
             }
             Err(error) => warning = Some(format!("{error:#}")),
@@ -129,8 +134,13 @@ fn restore_projects(
     }
     let added = !preferred.is_empty();
     let mut tried = HashSet::new();
-    // Stop at the first usable tab; the rest keep only their saved paths.
-    let fallback = saved_active.into_iter().chain((0..paths.len()).rev());
+    // Only the saved active SSH tab reconnects at startup.
+    let local_fallback = locations
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(index, location)| location.local_path().map(|_| index));
+    let fallback = saved_active.into_iter().chain(local_fallback);
     let loaded = preferred
         .into_iter()
         .rev()
@@ -139,7 +149,7 @@ fn restore_projects(
         .filter(|(index, _)| tried.insert(*index))
         .find_map(|(index, repo)| {
             let result = repo
-                .map_or_else(|| open_local(&paths[index]), Ok)
+                .map_or_else(|| open(&locations[index]), Ok)
                 .and_then(|repo| load_project(repo, settings));
             match result {
                 Ok(tree) => Some((index, tree)),
@@ -149,6 +159,8 @@ fn restore_projects(
                 }
             }
         });
-    let save = added || loaded.as_ref().is_some_and(|(index, _)| Some(*index) != saved_active);
-    RestoredProjects { paths, loaded, warning, save }
+    let loaded_index = loaded.as_ref().map(|(index, _)| *index);
+    let active = loaded_index.or(saved_active).unwrap_or(0);
+    let save = added || loaded_index.is_some_and(|index| Some(index) != saved_active);
+    RestoredProjects { locations, active, loaded: loaded.map(|(_, tree)| tree), warning, save }
 }

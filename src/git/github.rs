@@ -34,11 +34,7 @@ impl Repository {
     pub fn github_target(&self) -> Result<GitHubTarget> {
         let remotes = text(&self.run(["remote"])?);
         if remotes.is_empty() {
-            return Ok(if self.is_local() {
-                GitHubTarget::Publish
-            } else {
-                GitHubTarget::Unavailable
-            });
+            return Ok(GitHubTarget::Publish);
         }
         let ordered = remotes
             .lines()
@@ -103,7 +99,6 @@ impl GitHub {
     }
 
     pub fn publish(&self, repo: &Repository, name: &str, visibility: Visibility) -> Result<String> {
-        repo.local_root()?;
         ensure!(valid_name(name), "Invalid GitHub repository name.");
         ensure!(
             repo.github_target()? == GitHubTarget::Publish,
@@ -134,6 +129,20 @@ impl GitHub {
 
     fn push(&self, repo: &Repository, branch: &str) -> Result<()> {
         let branch = format!("refs/heads/{branch}");
+        let refspec = format!("{branch}:{branch}");
+        let args = [
+            "push",
+            "--no-mirror",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+            "--set-upstream",
+            "--",
+            "origin",
+            &refspec,
+        ];
+        if !repo.is_local() {
+            return repo.sync_command(args);
+        }
         let output = git_command(repo.root())
             .env("GITUI_GH", &self.gh)
             .env("GH_PROMPT_DISABLED", "1")
@@ -142,15 +151,8 @@ impl GitHub {
                 "credential.https://github.com.helper=",
                 "-c",
                 r#"credential.https://github.com.helper=!"$GITUI_GH" auth git-credential"#,
-                "push",
-                "--no-mirror",
-                "--no-follow-tags",
-                "--recurse-submodules=no",
-                "--set-upstream",
-                "--",
-                "origin",
-                &format!("{branch}:{branch}"),
             ])
+            .args(args)
             .output()
             .context("Could not run Git push")?;
         finish(output, false)?;

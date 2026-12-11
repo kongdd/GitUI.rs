@@ -62,13 +62,6 @@ impl SyncTargets {
 
 impl Repository {
     pub fn sync_targets(&self) -> Result<SyncTargets> {
-        if !self.is_local() {
-            return Ok(SyncTargets::default());
-        }
-        self.remote_targets()
-    }
-
-    pub(super) fn remote_targets(&self) -> Result<SyncTargets> {
         let remotes = self.remotes()?;
         let upstream = if remotes.is_empty() { None } else { self.upstream(&remotes)? };
         Ok(SyncTargets { remotes, upstream })
@@ -102,7 +95,6 @@ impl Repository {
     }
 
     pub fn sync(&self, action: SyncAction, expected: &SyncTargets) -> Result<()> {
-        self.local_root()?;
         let current = self.sync_targets()?;
         ensure!(
             current.allows(action),
@@ -139,7 +131,6 @@ impl Repository {
     }
 
     pub fn push_tag(&self, name: &str, remote: &str) -> Result<()> {
-        self.local_root()?;
         self.require_remote(remote)?;
         let reference = format!("refs/tags/{name}");
         self.run(["check-ref-format", &reference])?;
@@ -156,8 +147,11 @@ impl Repository {
         self.sync_command(options.into_iter().chain(flag).chain(["--", remote, refspec]))
     }
 
-    fn sync_command<'a>(&self, args: impl IntoIterator<Item = &'a str>) -> Result<()> {
-        let output = self.output(args)?;
+    pub(super) fn sync_command<'a>(&self, args: impl IntoIterator<Item = &'a str>) -> Result<()> {
+        let output = match &self.ssh {
+            Some(ssh) => ssh.git_sync(self.root(), args)?,
+            None => self.output(args)?,
+        };
         if output.status.success() {
             return Ok(());
         }

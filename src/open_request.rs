@@ -1,5 +1,6 @@
 use std::{ffi::OsString, path::PathBuf};
 
+use gitui_rs::git::ssh::cli_address;
 use percent_encoding::percent_decode_str;
 use url::Url;
 
@@ -26,8 +27,8 @@ impl OpenRequest {
     pub(crate) fn from_args(args: impl IntoIterator<Item = OsString>) -> Self {
         let mut request = Self::default();
         for arg in args {
-            if let Some(address) = arg.to_str().filter(|arg| arg.starts_with(SSH_SCHEME)) {
-                request.ssh.push(SshRequest::Direct(address.to_owned()));
+            if let Some(address) = cli_address(&arg) {
+                request.ssh.push(SshRequest::Direct(address.into_owned()));
             } else {
                 request.paths.push(arg.into());
             }

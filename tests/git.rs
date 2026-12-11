@@ -1101,10 +1101,9 @@ fn tag_menu_shows_only_actions_available_in_the_current_repository() {
     use TagAction::{Checkout, Copy, CreateBranch, Delete, DeleteRemote, Push};
 
     let remotes = ["origin".to_owned()];
-    assert_eq!(TagAction::menu(false, &remotes), [Copy]);
-    assert_eq!(TagAction::menu(true, &[]), [CreateBranch, Checkout, Delete, Copy]);
+    assert_eq!(TagAction::menu(&[]), [CreateBranch, Checkout, Delete, Copy]);
     assert_eq!(
-        TagAction::menu(true, &remotes),
+        TagAction::menu(&remotes),
         [
             CreateBranch,
             Checkout,

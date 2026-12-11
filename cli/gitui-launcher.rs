@@ -3,7 +3,8 @@
 //! ```sh
 //! gitui                             # Open the current directory
 //! gitui './my repo'                 # Open a local repository
-//! gitui 'ssh://user@host:/srv/repo' # Open a remote repository
+//! gitui 'mac:/srv/repo'             # Open a remote repository
+//! gitui 'ssh://user@mac:2222/srv/repo'
 //! ```
 
 use std::{
@@ -57,15 +58,15 @@ fn macos_app(launcher: &Path) -> Option<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn open_app(app: &Path, args: Vec<OsString>) -> io::Result<()> {
-    use gitui_rs::launcher_request;
+    use gitui_rs::{git::ssh::cli_address, launcher_request};
 
     let cwd = env::current_dir()?;
     let mut requests = Vec::new();
     let mut targets = Vec::new();
     for arg in args {
-        if let Some(address) = arg.to_str().filter(|arg| arg.starts_with("ssh://")) {
+        if let Some(address) = cli_address(&arg) {
             let home = env::home_dir().ok_or_else(|| io::Error::other("No user home directory"))?;
-            let (url, request) = launcher_request::create(&home, address)?;
+            let (url, request) = launcher_request::create(&home, &address)?;
             requests.push(request);
             targets.push(url.into());
         } else {

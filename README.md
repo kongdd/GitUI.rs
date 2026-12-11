@@ -51,13 +51,15 @@ SIGN_IDENTITY=<证书指纹> ./scripts/deploy-app.sh --no-trial
 本地开发使用 `--no-trial`，不检查试用期，也不修改已有记录。CI 发布启用 `--features trial`；手动打包发布版使用 `./scripts/build-app.sh --trial`。
 
 安装后，在终端运行 `gitui` 默认打开当前目录所属的仓库。也可指定 `gitui /path/to/repository`，支持相对路径和多个仓库标签。`gitui` 和 `herdr-gitui` 均安装在 `~/.local/bin`。
-通过 SSH 打开远端仓库：`gitui 'ssh://user@host:2222/path/to/repo'`。已打开的 SSH 仓库会直接切到对应标签页；新地址通过 `gitui` 命令连接时无需额外确认。路径中的特殊字符可用百分号编码，例如空格写作 `%20`、`%` 写作 `%25`。
+通过 SSH 打开远端仓库：`gitui mac:projects/app`（相对远端主目录）、`gitui mac:/srv/app`（绝对路径）或 `gitui mac:`（浏览主目录）。简写中的路径按原样读取；自定义端口可用 `gitui 'ssh://user@mac:2222/srv/app'`，URL 路径支持百分号编码。本地含冒号的目录用 `gitui ./name:part`。已打开的 SSH 仓库会直接切到对应标签页；新地址通过 `gitui` 命令连接时无需额外确认。
 
 ### 通过 SSH 打开仓库
 
-按 `⌘O` 选择本地目录，或输入 `ssh://host:/` 浏览远端根目录、`ssh://host:~` 浏览远端主目录。也可直接输入工作树地址，如 `ssh://host:~/projects/app` 或 `ssh://user@host:2222/srv/app`。SSH 标签页只读，支持查看状态、差异、历史及 GitHub Actions 结果（使用本机 `gh`），不会在重启后自动重连。当前 SSH 标签默认每 60 秒刷新工作区；可在 **Settings → SSH** 输入任意非负整数秒，设为 `0` 时仅手动刷新。按 `⌘R` 可完整刷新（含历史）。
+按 `⌘O` 选择本地目录，或输入 `ssh://host:/` 浏览远端根目录、`ssh://host:~` 浏览远端主目录。也可直接输入工作树地址，如 `ssh://host:~/projects/app` 或 `ssh://user@host:2222/srv/app`。SSH 标签页支持暂存（含差异块）、提交、编辑历史以及拉取和推送；Git 在远端运行，使用远端的身份、签名、钩子和凭据。GitHub Actions 结果仍用本机 `gh` 读取。标签页会保留在会话中；重启时重连上次选中的 SSH 仓库，其他标签在切换时连接。当前 SSH 标签默认每 60 秒刷新工作区；可在 **Settings → SSH** 输入任意非负整数秒，设为 `0` 时仅手动刷新。按 `⌘R` 可完整刷新（含历史）。
 
 macOS 工具栏可打开已有的 GitHub 仓库，也可在 VS Code（需安装 Remote - SSH）或 Zed 中打开 SSH 工作树。
+
+删除或丢弃整个文件需在远端安装 Python 3。原文件保存在远端 Git 目录的 `gitui-trash/item.*/` 中（`path` 为原相对路径，`file` 为原文件）。发布到 GitHub 用本机 `gh` 创建仓库，首次推送需要远端已配置 HTTPS 凭据。
 
 仅提供 Git 传输的地址（如 `git@github.com:org/repo.git`）选「Clone to Local…」。标准 SSH URL 支持 `%20` 等路径转义，`ssh://host:/…` 和 `ssh://host:~/…` 则按原样读取路径。SSH 使用系统配置和密钥，不弹出认证对话框；首次连接请先在终端确认主机指纹，并确保密钥可用。
 

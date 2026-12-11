@@ -108,4 +108,7 @@ fn real_ssh_git_round_trip() {
     let commits = cloned.recent_commits().unwrap();
     assert_eq!(commits.len(), 1);
     assert_eq!(commits[0].id(), remote.recent_commits().unwrap()[0].id());
+
+    write::configure_author(remote.root());
+    write::commit_round_trip(&remote);
 }

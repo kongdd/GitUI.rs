@@ -1,15 +1,17 @@
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use gitui_rs::git::{Repository, SyncAction};
+use gitui_rs::{
+    git::{Repository, SyncAction},
+    session::ProjectLocation,
+};
 use gpui::{Context, Window};
 
 use super::{Catalog, Command, Workspace, Worktree};
 
 impl Workspace {
     pub(super) fn push_in_progress(&self) -> bool {
-        self.tree()
-            .is_some_and(|tree| tree.repo.is_local() && self.pushes.contains(tree.repo.root()))
+        self.tabs.get(self.active).is_some_and(|tab| self.pushes.contains(&tab.location))
     }
 
     pub(super) fn toolbar_status(&self) -> Option<&'static str> {
@@ -104,8 +106,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let tab = self.tab().unwrap().message.entity_id();
-        let root = repo.root().to_owned();
-        self.pushes.insert(root.clone());
+        let location = ProjectLocation::from(&repo);
+        self.pushes.insert(location.clone());
         self.error_panel = None;
         self.error = None;
         self.sync_status = None;
@@ -113,13 +115,21 @@ impl Workspace {
 
         // Ref changes are picked up by the watcher without replacing the current page.
         let targets = catalog.sync.clone();
-        let push = cx.background_executor().spawn(async move { repo.sync(action, &targets) });
+        let push = cx.background_executor().spawn({
+            let repo = repo.clone();
+            async move { repo.sync(action, &targets) }
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = push.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.pushes.remove(&root);
+                this.pushes.remove(&location);
                 match result {
-                    Ok(()) => this.push_complete(tab, &catalog, cx),
+                    Ok(()) => {
+                        this.push_complete(tab, &catalog, cx);
+                        if !repo.is_local() {
+                            this.refresh_ssh_refs(repo, cx);
+                        }
+                    }
                     Err(error) => {
                         let command = Command::Sync(action, catalog.sync.clone());
                         this.command_failed(tab, command, error, window, cx);

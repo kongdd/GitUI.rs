@@ -43,6 +43,13 @@ impl Refresh {
 }
 
 impl Workspace {
+    pub(super) fn refresh_ssh_refs(&self, repo: Repository, cx: &Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let _ = reload(&this, cx, &repo, Refresh::Watch(RefreshScope::Repository)).await;
+        })
+        .detach();
+    }
+
     pub(super) fn watch_active(&mut self, cx: &Context<Self>) {
         self.watch = self.tabs.get(self.active).and_then(|tab| {
             let repo = tab.loaded()?.tree.repo.clone();

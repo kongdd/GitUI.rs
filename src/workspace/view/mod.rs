@@ -140,7 +140,7 @@ impl Workspace {
                 None => column()
                     .flex_1()
                     .min_h_0()
-                    .when(tree.page == Page::Working && tree.repo.is_local(), |detail| {
+                    .when(tree.page == Page::Working, |detail| {
                         detail.child(self.composer(tree, cx))
                     })
                     .child(self.summary(compact, window, cx))

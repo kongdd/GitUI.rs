@@ -3,12 +3,46 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use crate::storage;
+use crate::{
+    git::{Repository, ssh::SshLocation},
+    storage,
+};
+
+#[derive(Clone, Debug, Deserialize, Hash, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum ProjectLocation {
+    Local(PathBuf),
+    Ssh { ssh: SshLocation },
+}
+
+impl From<PathBuf> for ProjectLocation {
+    fn from(path: PathBuf) -> Self {
+        Self::Local(path)
+    }
+}
+
+impl From<&Repository> for ProjectLocation {
+    fn from(repo: &Repository) -> Self {
+        match SshLocation::from_repository(repo) {
+            Some(ssh) => Self::Ssh { ssh },
+            None => Self::Local(repo.root().to_owned()),
+        }
+    }
+}
+
+impl ProjectLocation {
+    pub fn local_path(&self) -> Option<&Path> {
+        match self {
+            Self::Local(path) => Some(path),
+            Self::Ssh { .. } => None,
+        }
+    }
+}
 
 #[derive(Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Session {
-    pub projects: Vec<PathBuf>,
-    pub active: Option<PathBuf>,
+    pub projects: Vec<ProjectLocation>,
+    pub active: Option<ProjectLocation>,
 }
 
 impl Session {

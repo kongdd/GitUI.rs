@@ -1,0 +1,201 @@
+use super::*;
+use crate::git::{
+    Change, ChangeSide, CommitMode, HunkAction,
+    history::{HistoryEdit, HistoryOperation, history_edits},
+};
+
+fn worktree() -> (tempfile::TempDir, Repository) {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let repo = check_worktree(&mock_ssh(&home, ""), &home);
+    configure_author(repo.root());
+    (temp, repo)
+}
+
+pub(super) fn configure_author(root: &Path) {
+    for (key, value) in [
+        ("user.name", "SSH Tester"),
+        ("user.email", "ssh@example.org"),
+        ("commit.gpgsign", "false"),
+        ("core.hooksPath", ".git/hooks"),
+    ] {
+        git(root, &["config", key, value]);
+    }
+}
+
+fn change(repo: &Repository, area: Area) -> Change {
+    repo.changes().unwrap().into_iter().find(|change| change.area == area).unwrap()
+}
+
+pub(super) fn commit_round_trip(repo: &Repository) {
+    let before = repo.head_id().unwrap().unwrap();
+    repo.change_index(&change(repo, Area::Staged)).unwrap();
+    assert!(repo.changes().unwrap().iter().all(|change| change.area != Area::Staged));
+    let files = repo.changes().unwrap();
+    assert_eq!(files.len(), 4);
+    repo.change_index_batch(&files).unwrap();
+    let diff = repo.staged_diff(4096).unwrap();
+    assert!(String::from_utf8_lossy(&diff).contains("+after"));
+    assert!(repo.staged_diff(1).is_err());
+    let message = "Remote's subject\n\nBody with $HOME and `literal text`.";
+    repo.commit(message).unwrap();
+    let head = repo.recent_commits().unwrap().remove(0);
+    assert_eq!(head.parents, [before]);
+    assert_eq!(repo.commit_message(head.id()).unwrap().trim_end(), message);
+    assert_eq!(repo.author_identity().unwrap(), "SSH Tester <ssh@example.org>");
+    assert!(repo.changes().unwrap().is_empty());
+}
+
+#[test]
+fn stages_unstages_and_commits_over_ssh() {
+    let (_temp, repo) = worktree();
+    commit_round_trip(&repo);
+}
+
+#[test]
+fn ssh_commits_use_remote_hooks_and_support_amend_and_no_verify() {
+    let (_temp, repo) = worktree();
+    let hooks = repo.root().join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("pre-commit");
+    fs::write(&hook, "#!/bin/sh\necho 'rejected by remote hook' >&2\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    let before = repo.head_id().unwrap();
+    assert!(repo.commit("rejected").unwrap_err().to_string().contains("rejected by remote hook"));
+    assert_eq!(repo.head_id().unwrap(), before);
+    assert_eq!(
+        repo.changes().unwrap().iter().filter(|change| change.area == Area::Staged).count(),
+        1
+    );
+    repo.commit_with_mode(CommitMode::NoVerify, "skips hook").unwrap();
+    repo.commit_with_mode(CommitMode::AmendNoVerify, "amends remotely").unwrap();
+    assert_eq!(repo.recent_commits().unwrap().len(), 2);
+    let commit = repo.recent_commits().unwrap().remove(0);
+    assert_eq!(repo.commit_message(commit.id()).unwrap().trim_end(), "amends remotely");
+}
+
+#[test]
+fn stages_diff_hunks_and_reads_bounded_file_contents_over_ssh() {
+    let (_temp, repo) = worktree();
+    let working = change(&repo, Area::Working);
+    assert_eq!(repo.change_contents(&working, ChangeSide::Before, 8).unwrap(), b"before\n");
+    assert_eq!(repo.change_contents(&working, ChangeSide::After, 6).unwrap(), b"after\n");
+    assert!(repo.change_contents(&working, ChangeSide::After, 5).is_none());
+    let patch = repo.diff(&working).unwrap();
+    let header = patch.lines().find(|line| line.starts_with("@@ ")).unwrap();
+    assert!(repo.can_edit_hunks(&working, &patch));
+    assert!(!repo.can_edit_hunks(&change(&repo, Area::Staged), &patch));
+    repo.edit_hunk(&working, &patch, header, HunkAction::Stage).unwrap();
+    assert!(
+        repo.changes()
+            .unwrap()
+            .iter()
+            .any(|c| c.file.path == working.file.path && c.area == Area::Staged)
+    );
+    assert!(repo.edit_hunk(&working, &patch, header, HunkAction::Discard).is_err());
+}
+
+#[test]
+fn capped_ssh_output_stops_an_unbounded_producer() {
+    let (_temp, repo) = worktree();
+    let ssh = repo.ssh.as_ref().unwrap();
+    let prefix = ssh.git_limited(repo.root(), ["-c", "alias.stream=!exec yes a", "stream"], 64);
+    assert_eq!(prefix.unwrap(), b"a\n".repeat(32));
+    assert!(ssh.git_limited(repo.root(), ["cat-file", "blob", "invalid-object"], 64).is_err());
+}
+
+#[test]
+fn remote_trash_handles_path_replacements_during_move() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = Command::new("python3")
+        .arg("-I")
+        .arg(root.join("tests/git/ssh/trash.py"))
+        .arg(root.join("src/git/ssh/trash.py"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn discards_and_deletes_to_remote_trash_without_overwriting_new_edits() {
+    let (_temp, repo) = worktree();
+    let working = change(&repo, Area::Working);
+    let untracked = change(&repo, Area::Untracked);
+    let path = repo.root().join(&working.file.path);
+    let plan = repo.prepare_discard(std::slice::from_ref(&working)).unwrap();
+    fs::write(&path, "new edit\n").unwrap();
+    let local_trash = |_: &Path| panic!("remote path passed to local Trash");
+    assert!(plan.apply(local_trash).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"new edit\n");
+    repo.prepare_discard(&[working.clone()]).unwrap().apply(local_trash).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"before\n");
+    let deleted = repo.root().join(&untracked.file.path);
+    let contents = fs::read(&deleted).unwrap();
+    repo.delete_untracked(std::slice::from_ref(&untracked), local_trash).unwrap();
+    assert!(!deleted.exists());
+    let backup = |change: &Change| {
+        fs::read_dir(repo.root().join(".git/gitui-trash"))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|entry| {
+                fs::read(entry.join("path")).unwrap()
+                    == change.file.path.as_os_str().as_encoded_bytes()
+            })
+            .map(|entry| fs::read(entry.join("file")).unwrap())
+            .unwrap()
+    };
+    assert_eq!(backup(&working), b"new edit\n");
+    assert_eq!(backup(&untracked), contents);
+}
+
+#[test]
+fn edits_earlier_commits_and_controls_rebases_over_ssh() {
+    let (_temp, repo) = worktree();
+    commit_round_trip(&repo);
+    let plan = |action: HistoryEdit| {
+        let commits = repo.recent_commits().unwrap();
+        let head = repo.head_id().unwrap();
+        let ancestors = repo.history_ancestors(&commits, head.as_deref(), None).unwrap();
+        history_edits(&commits, head.as_deref(), &ancestors, &repo.status().unwrap(), None, &[1])
+            .into_iter()
+            .find(|plan| plan.action() == action)
+            .unwrap()
+    };
+    repo.edit_history(&plan(HistoryEdit::Message), "Earlier's new message").unwrap();
+    let head = repo.head_id().unwrap();
+    let parent = repo.recent_commits().unwrap().remove(1);
+    assert_eq!(repo.commit_message(parent.id()).unwrap().trim_end(), "Earlier's new message");
+    let plan = plan(HistoryEdit::Contents);
+    for abort in [true, false] {
+        repo.edit_history(&plan, "").unwrap();
+        assert_eq!(repo.history_operation().unwrap(), Some(HistoryOperation::Rebase));
+        repo.finish_history_rebase(abort).unwrap();
+        assert_eq!(repo.history_operation().unwrap(), None);
+        if abort {
+            assert_eq!(repo.head_id().unwrap(), head);
+        }
+        assert_eq!(repo.recent_commits().unwrap().len(), 2);
+        assert!(repo.changes().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn fetches_pulls_and_pushes_from_the_remote_worktree() {
+    let (temp, repo) = worktree();
+    let bare = temp.path().join("upstream.git");
+    fs::create_dir(&bare).unwrap();
+    git(&bare, &["init", "--bare", "--initial-branch=main"]);
+    git(repo.root(), &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git(repo.root(), &["push", "--set-upstream", "origin", "main"]);
+    let targets = repo.sync_targets().unwrap();
+    assert_eq!(targets.upstream_label().as_deref(), Some("origin/main"));
+    commit_round_trip(&repo);
+    repo.sync(SyncAction::Push, &targets).unwrap();
+    let head = repo.head_id().unwrap();
+    git(repo.root(), &["reset", "--hard", "HEAD^"]);
+    assert_ne!(repo.head_id().unwrap(), head);
+    repo.sync(SyncAction::Fetch, &targets).unwrap();
+    repo.sync(SyncAction::Pull, &targets).unwrap();
+    assert_eq!(repo.head_id().unwrap(), head);
+}

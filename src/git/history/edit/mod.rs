@@ -2,21 +2,26 @@ mod reword;
 
 use std::{
     collections::{HashMap, HashSet},
+    ffi::OsStr,
     fmt::Write as _,
-    io::Write as _,
+    io::{Seek, Write as _},
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use tempfile::NamedTempFile;
 
 use super::{BranchSearch, CommitAction};
-use crate::git::{CommitSummary, Repository, Status, finish, git_command, git_output_path, text};
+use crate::git::{CommitSummary, Repository, Status, finish, git_output_path, text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryOperation {
     Rebase,
     Other,
 }
+
+const OTHER_OPERATION_MARKERS: &[&str] =
+    &["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "rebase-apply", "BISECT_START"];
+const REBASE_EDITOR: &str = "sh -c 'cat \"$GITUI_REBASE_TODO\" > \"$1\"' gitui";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryEdit {
@@ -247,29 +252,41 @@ impl Repository {
     }
 
     pub fn history_operation(&self) -> Result<Option<HistoryOperation>> {
-        if !self.is_local() {
-            return Ok(None);
+        if let Some(ssh) = &self.ssh {
+            let markers = OTHER_OPERATION_MARKERS.iter().map(OsStr::new).collect::<Vec<_>>();
+            let state = ssh.worktree_output(
+                self.root(),
+                &markers,
+                r#"
+dir=$(git rev-parse --absolute-git-dir && printf .) || exit
+dir=${dir%??}
+if [ -d "$dir/rebase-merge" ] || [ -f "$dir/rebase-apply/rebasing" ]; then
+    printf rebase
+    exit
+fi
+for name do
+    if [ -e "$dir/$name" ]; then printf other; break; fi
+done
+"#,
+            )?;
+            return Ok(match state.as_slice() {
+                b"rebase" => Some(HistoryOperation::Rebase),
+                b"other" => Some(HistoryOperation::Other),
+                _ => None,
+            });
         }
         let path = self.run(["rev-parse", "--absolute-git-dir"])?;
         let dir = git_output_path(&path)?;
         if dir.join("rebase-merge").is_dir() || dir.join("rebase-apply/rebasing").is_file() {
             return Ok(Some(HistoryOperation::Rebase));
         }
-        Ok([
-            "MERGE_HEAD",
-            "CHERRY_PICK_HEAD",
-            "REVERT_HEAD",
-            "sequencer",
-            "rebase-apply",
-            "BISECT_START",
-        ]
-        .iter()
-        .any(|name| dir.join(name).exists())
-        .then_some(HistoryOperation::Other))
+        Ok(OTHER_OPERATION_MARKERS
+            .iter()
+            .any(|name| dir.join(name).exists())
+            .then_some(HistoryOperation::Other))
     }
 
     pub fn edit_history(&self, plan: &EditPlan, message: &str) -> Result<()> {
-        self.local_root()?;
         self.verify_edit_target(plan)?;
         match &plan.rewrite {
             Rewrite::Message(id) if id == &plan.head => self.act_on_commit(
@@ -325,48 +342,48 @@ impl Repository {
     }
 
     fn rebase_history(&self, base: Option<&str>, steps: &[(Step, String)]) -> Result<()> {
-        let todo = payload(rebase_todo(steps).as_bytes())?;
-        let output = git_command(self.root())
-            .env("GIT_EDITOR", "true")
-            .env("GIT_SEQUENCE_EDITOR", "sh -c 'cat \"$GITUI_REBASE_TODO\" > \"$1\"' gitui")
-            .env("GITUI_REBASE_TODO", todo.path())
-            .args([
-                "rebase",
-                "--interactive",
-                "--no-fork-point",
-                "--no-rebase-merges",
-                "--no-update-refs",
-                "--no-autosquash",
-                "--no-autostash",
-                "--reapply-cherry-picks",
-                "--empty=keep",
-                "--reschedule-failed-exec",
-                base.unwrap_or("--root"),
-            ])
-            .output()
-            .context("Could not run Git")?;
+        let args = [
+            "rebase",
+            "--interactive",
+            "--no-fork-point",
+            "--no-rebase-merges",
+            "--no-update-refs",
+            "--no-autosquash",
+            "--no-autostash",
+            "--reapply-cherry-picks",
+            "--empty=keep",
+            "--reschedule-failed-exec",
+            base.unwrap_or("--root"),
+        ];
+        let todo = rebase_todo(steps);
+        let editor = ("GIT_EDITOR", OsStr::new("true"));
+        let sequence_editor = ("GIT_SEQUENCE_EDITOR", OsStr::new(REBASE_EDITOR));
+        let output = if let Some(ssh) = &self.ssh {
+            ssh.rebase(self.root(), &args, payload(todo.as_bytes())?, &[editor, sequence_editor])?
+        } else {
+            let mut file = NamedTempFile::new()?;
+            file.write_all(todo.as_bytes())?;
+            let env = [editor, sequence_editor, ("GITUI_REBASE_TODO", file.path().as_os_str())];
+            self.output_with(args, None, &env)?
+        };
         finish(output, false)?;
         Ok(())
     }
 
     pub fn finish_history_rebase(&self, abort: bool) -> Result<()> {
-        self.local_root()?;
         ensure!(
             self.history_operation()? == Some(HistoryOperation::Rebase),
             "No rebase in progress."
         );
-        let output = git_command(self.root())
-            .env("GIT_EDITOR", "true")
-            .args(["rebase", if abort { "--abort" } else { "--continue" }])
-            .output()
-            .context("Could not run Git")?;
-        finish(output, false)?;
+        let args = ["rebase", if abort { "--abort" } else { "--continue" }];
+        finish(self.output_with(args, None, &[("GIT_EDITOR", OsStr::new("true"))])?, false)?;
         Ok(())
     }
 }
 
-fn payload(contents: &[u8]) -> Result<NamedTempFile> {
-    let mut file = NamedTempFile::new()?;
+fn payload(contents: &[u8]) -> Result<std::fs::File> {
+    let mut file = tempfile::tempfile()?;
     file.write_all(contents)?;
+    file.rewind()?;
     Ok(file)
 }

@@ -42,11 +42,7 @@ impl HistoryMenu {
     ) -> PopupMenu {
         menu = menu.min_w(px(196.));
         if self.selected.len() > 1 {
-            return if self.target.repo.is_local() {
-                self.edit_submenu(menu, window, cx)
-            } else {
-                menu
-            };
+            return self.edit_submenu(menu, window, cx);
         }
         let branches = self.target.branches();
         let multiple_local = branches.iter().filter(|branch| !branch.remote).count() > 1;
@@ -60,15 +56,13 @@ impl HistoryMenu {
             (CommitAction::Copy, "Copy Commit Hash"),
         ] {
             let request = HistoryRequest::Commit(action);
-            if request.allowed(self.target.repo.is_local()) && self.shows(action) {
+            if self.shows(action) {
                 let enabled =
                     action.enabled(self.target.commit().id(), self.target.catalog.head.as_deref());
                 menu = menu.item(self.item(label, request).disabled(!enabled));
             }
         }
-        if self.target.repo.is_local() {
-            menu = self.commit_submenus(menu.separator(), window, cx);
-        }
+        menu = self.commit_submenus(menu.separator(), window, cx);
         let hidden = self.target.catalog.filter.has_hidden();
         if !branches.is_empty() || hidden {
             menu = menu.separator();
@@ -130,12 +124,10 @@ impl HistoryMenu {
         let catalog = &self.target.catalog;
         let name = &branch.name;
         for action in BranchAction::ALL {
-            let request = HistoryRequest::Branch(action, branch.clone());
-            if !request.allowed(self.target.repo.is_local())
-                || !branch.shows(action, catalog.has_remote_branches)
-            {
+            if !branch.shows(action, catalog.has_remote_branches) {
                 continue;
             }
+            let request = HistoryRequest::Branch(action, branch.clone());
             let label = match action {
                 BranchAction::Checkout => format!("Checkout {name}"),
                 BranchAction::Delete => format!("Delete {name}"),

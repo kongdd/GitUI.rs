@@ -130,8 +130,16 @@ impl Repository {
     }
 
     pub fn shallow_boundary(&self) -> Result<Vec<u8>> {
-        if !self.is_local() {
-            return Ok(Vec::new());
+        if let Some(ssh) = &self.ssh {
+            return ssh.worktree_output(
+                self.root(),
+                &[],
+                r#"
+file=$(git rev-parse --path-format=absolute --git-path shallow && printf .) || exit
+file=${file%??}
+if [ -e "$file" ]; then cat <"$file"; fi
+"#,
+            );
         }
         let path = git_output_path(&self.run([
             "rev-parse",

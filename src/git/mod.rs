@@ -1,5 +1,6 @@
 use std::{
     ffi::{OsStr, OsString},
+    fs::File,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
@@ -16,6 +17,7 @@ pub mod ssh;
 mod status;
 mod sync;
 mod watch;
+mod worktree_files;
 
 pub use contents::ChangeSide;
 pub use diff::{ChangedFile, HunkAction, LineStats};
@@ -85,10 +87,6 @@ impl Repository {
         self.ssh.as_ref().map(|ssh| &ssh.host)
     }
 
-    pub fn ssh_hostname(&self) -> Option<&str> {
-        self.ssh_host().map(|host| host.name.as_str())
-    }
-
     pub fn ssh_label(&self) -> Option<String> {
         self.ssh.as_ref().map(|ssh| ssh.label(&self.root))
     }
@@ -103,7 +101,7 @@ impl Repository {
     }
 
     fn local_root(&self) -> Result<&Path> {
-        ensure!(self.is_local(), "SSH worktrees are read-only in GitUI.");
+        ensure!(self.is_local(), "This operation requires a local working tree.");
         Ok(self.root())
     }
 
@@ -130,7 +128,6 @@ impl Repository {
     }
 
     pub fn commit_with_mode(&self, mode: CommitMode, message: &str) -> Result<()> {
-        self.local_root()?;
         let amend = mode.is_amend();
         let empty = message.trim().is_empty();
         ensure!(amend || !empty, "Enter a commit message.");
@@ -167,10 +164,24 @@ impl Repository {
     }
 
     fn output(&self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Result<Output> {
-        match &self.ssh {
-            Some(ssh) => ssh.git(&self.root, args),
-            None => command(&self.root, args),
+        self.output_with(args, None, &[])
+    }
+
+    fn output_with(
+        &self,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+        input: Option<File>,
+        env: &[(&str, &OsStr)],
+    ) -> Result<Output> {
+        if let Some(ssh) = &self.ssh {
+            return ssh.git_with(&self.root, args, input, env);
         }
+        let mut command = git_command(&self.root);
+        command.args(args).envs(env.iter().copied());
+        if let Some(input) = input {
+            command.stdin(input);
+        }
+        command.output().context("Could not run Git")
     }
 }
 

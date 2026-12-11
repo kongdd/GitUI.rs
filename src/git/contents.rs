@@ -26,35 +26,44 @@ impl Repository {
     ) -> Option<Vec<u8>> {
         use ChangeSide::{After, Before};
 
-        let root = self.local_root().ok()?;
         let path = side.path(&change.file);
         match (side, change.area, change.file.code) {
             (_, Area::Conflicted, _) | (Before, Area::Untracked, _) => None,
             (Before, _, 'A') | (After, _, 'D') => None,
-            (Before, Area::Staged, _) => read_blob(root, "HEAD:", path, limit),
+            (Before, Area::Staged, _) => self.read_blob("HEAD:", path, limit),
             (Before, Area::Working, _) | (After, Area::Staged, _) => {
-                read_blob(root, ":0:", path, limit)
+                self.read_blob(":0:", path, limit)
             }
-            (After, Area::Working | Area::Untracked, _) => read_worktree(root, path, limit),
+            (After, Area::Working | Area::Untracked, _) => {
+                if self.is_local() {
+                    read_worktree(self.root(), path, limit)
+                } else {
+                    self.read_remote_file(path, limit)
+                }
+            }
         }
     }
-}
 
-fn read_blob(root: &Path, source: &str, path: &Path, limit: u64) -> Option<Vec<u8>> {
-    let mut object = OsString::from(source);
-    object.push(path);
-    let mut git = git_command(root)
-        .args(["cat-file", "blob"])
-        .arg(object)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let bytes = read_limited(git.stdout.take().unwrap(), limit);
-    if bytes.is_none() {
-        let _ = git.kill();
+    fn read_blob(&self, source: &str, path: &Path, limit: u64) -> Option<Vec<u8>> {
+        let mut object = OsString::from(source);
+        object.push(path);
+        let args = ["cat-file".into(), "blob".into(), object];
+        if let Some(ssh) = &self.ssh {
+            let bytes = ssh.git_limited(self.root(), args, limit.saturating_add(1)).ok()?;
+            return (bytes.len() as u64 <= limit).then_some(bytes);
+        }
+        let mut git = git_command(self.root())
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let bytes = read_limited(git.stdout.take().unwrap(), limit);
+        if bytes.is_none() {
+            let _ = git.kill();
+        }
+        git.wait().ok()?.success().then_some(bytes).flatten()
     }
-    git.wait().ok()?.success().then_some(bytes).flatten()
 }
 
 fn read_worktree(root: &Path, path: &Path, limit: u64) -> Option<Vec<u8>> {

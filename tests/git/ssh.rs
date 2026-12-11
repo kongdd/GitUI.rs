@@ -10,6 +10,10 @@ use super::*;
 #[path = "ssh/loopback.rs"]
 mod loopback;
 
+#[cfg(unix)]
+#[path = "ssh/write.rs"]
+mod write;
+
 #[test]
 fn parses_directory_addresses_and_clone_sources_separately() {
     let root: SshLocation = "ssh://lab:/".parse().unwrap();
@@ -61,19 +65,32 @@ fn parses_directory_addresses_and_clone_sources_separately() {
 }
 
 #[test]
+fn cli_shorthand_preserves_literal_remote_paths() {
+    for (input, path) in [
+        ("mac:projects/app%20repo", "~/projects/app%20repo"),
+        ("mac:/srv/app repo", "/srv/app repo"),
+        ("mac:~/app", "~/app"),
+        ("mac:", "~"),
+    ] {
+        let url = cli_address(OsStr::new(input)).unwrap();
+        let location: SshLocation = url.parse().unwrap();
+        assert_eq!(location.hostname(), "mac");
+        assert_eq!(location.path(), Path::new(path));
+    }
+}
+
+#[test]
 fn repository_tabs_distinguish_ssh_hosts_from_local_repositories() {
     use crate::ui::repo_tab_name;
 
-    let mut repo = Repository { root: PathBuf::from("/projects/hello"), ssh: None };
-    assert_eq!(repo_tab_name(&repo), "hello");
+    assert_eq!(repo_tab_name(Path::new("/projects/hello"), None), "hello");
     for (address, name) in [
         ("ssh://dev@amd:2222/projects/hello", "amd:hello"),
         ("ssh://lab/projects/hello", "lab:hello"),
         ("ssh://[::1]/projects/hello", "[::1]:hello"),
     ] {
         let location: SshLocation = address.parse().unwrap();
-        repo.ssh = Some(Connection::new(location.host).unwrap());
-        assert_eq!(repo_tab_name(&repo), name);
+        assert_eq!(repo_tab_name(location.path(), Some(location.hostname())), name);
     }
 }
 
@@ -164,7 +181,7 @@ fn browses_and_reads_a_worktree_through_the_ssh_command_boundary() {
 
 #[test]
 #[cfg(unix)]
-fn opens_existing_github_remotes_but_does_not_offer_to_publish_ssh_worktrees() {
+fn offers_to_publish_ssh_worktrees_without_remotes() {
     use crate::git::github::GitHubTarget;
 
     let temp = tempfile::tempdir().unwrap();
@@ -174,7 +191,7 @@ fn opens_existing_github_remotes_but_does_not_offer_to_publish_ssh_worktrees() {
     let SshVisit::Repository(repo) = ssh.visit(&root).unwrap() else {
         panic!("expected a worktree")
     };
-    assert_eq!(repo.github_target().unwrap(), GitHubTarget::Unavailable);
+    assert_eq!(repo.github_target().unwrap(), GitHubTarget::Publish);
     git(&root, &["remote", "add", "origin", "git@github.com:owner/app.git"]);
     assert_eq!(
         repo.github_target().unwrap(),
@@ -215,7 +232,7 @@ fn reads_commit_checks_for_the_ssh_worktree_using_local_gh() {
     let SshVisit::Repository(repo) = ssh.visit(&root).unwrap() else {
         panic!("expected a worktree")
     };
-    assert!(!repo.sync_targets().unwrap().allows(SyncAction::Fetch));
+    assert!(repo.sync_targets().unwrap().allows(SyncAction::Fetch));
     let without_workflows = CiQuery::prepare_with_gh(&repo, CiScope::Commits5, 0, || {
         panic!("should not need gh without a workflow")
     });
@@ -367,7 +384,6 @@ fn check_worktree(ssh: &Connection, home: &Path) -> Repository {
         assert_eq!(change.area, area);
         assert_eq!(change.file.stats.unwrap().additions, 1);
         assert!(repo.diff(change).unwrap().contains(line));
-        assert!(repo.change_index(change).is_err());
     }
     let commits = repo.recent_commits().unwrap();
     assert_eq!(commits.len(), 1);
@@ -380,12 +396,11 @@ fn check_worktree(ssh: &Connection, home: &Path) -> Repository {
     }));
     assert_eq!(repo.commit_files(&commits[0]).unwrap().len(), 1);
     assert!(repo.commit_diff(&commits[0], Path::new(WORKING)).unwrap().contains("+before"));
-    assert!(repo.commit("no write").is_err());
     assert!(repo.finish_history_rebase(true).is_err());
     let targets = repo.sync_targets().unwrap();
     assert!(!targets.allows(SyncAction::Push));
     assert!(repo.sync(SyncAction::Push, &targets).is_err());
-    assert!(repo.status().unwrap() == status, "read-only operations changed the index");
+    assert!(repo.status().unwrap() == status, "reading changed the index");
     assert!(directory.visit(&home.join("missing")).is_err());
     repo
 }

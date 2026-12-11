@@ -123,9 +123,7 @@ impl Workspace {
         if self.busy || edit.changes().is_empty() {
             return;
         }
-        let Some(tab) =
-            self.tab_mut().filter(|tab| tab.tree.repo.is_local() && tab.tree.page == Page::Working)
-        else {
+        let Some(tab) = self.tab_mut().filter(|tab| tab.tree.page == Page::Working) else {
             return;
         };
         if let IndexEdit::Hunk(_, target) = &edit

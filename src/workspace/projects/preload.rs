@@ -7,7 +7,7 @@ use gpui::{AsyncApp, BackgroundExecutor, Context, WeakEntity};
 
 use super::{
     Catalog, PendingPage, Preload, Project, ProjectTab, Workspace, Worktree,
-    open::{load_project, open_local},
+    open::{load_project, open_saved},
 };
 
 fn preload<T: Clone + Send + 'static>(
@@ -23,13 +23,14 @@ impl ProjectTab {
         settings: Settings,
         executor: &BackgroundExecutor,
     ) -> Option<Preload<Worktree>> {
-        let Project::Pending { path, page } = &mut self.project else { return None };
+        let Project::Pending(page) = &mut self.project else { return None };
         match page {
             PendingPage::Ready(_) => None,
             PendingPage::Loading(load) => Some(load.clone()),
             PendingPage::Empty => {
-                let path = path.clone();
-                let load = preload(executor, move || load_project(open_local(&path)?, &settings));
+                let location = self.location.clone();
+                let load =
+                    preload(executor, move || load_project(open_saved(&location)?, &settings));
                 *page = PendingPage::Loading(load.clone());
                 Some(load)
             }
@@ -41,7 +42,7 @@ impl Workspace {
     pub(super) fn preload_tabs(&self, start: usize, cx: &mut Context<Self>) {
         let pending: Vec<_> = self.tabs[start..]
             .iter()
-            .filter(|tab| tab.loaded().is_none())
+            .filter(|tab| tab.loaded().is_none() && tab.local_path().is_some())
             .map(|tab| tab.id)
             .collect();
         if pending.is_empty() {
@@ -77,7 +78,7 @@ impl Workspace {
                 return; // The waiting click owns the result.
             }
             let Some(tab) = this.project_tab_mut(id) else { return };
-            if let Project::Pending { page, .. } = &mut tab.project
+            if let Project::Pending(page) = &mut tab.project
                 && let PendingPage::Loading(current) = page
                 && current.ptr_eq(&load)
             {
@@ -91,7 +92,7 @@ impl Workspace {
     async fn preload_history(this: &WeakEntity<Self>, cx: &mut AsyncApp, id: u64) -> Result<()> {
         let load = this.update(cx, |this, cx| {
             let tab = this.project_tab_mut(id)?;
-            let Project::Pending { page: PendingPage::Ready(tree), .. } = &tab.project else {
+            let Project::Pending(PendingPage::Ready(tree)) = &tab.project else {
                 return None;
             };
             let repo = tree.repo.clone();
@@ -106,7 +107,7 @@ impl Workspace {
         let result = load.await;
         this.update(cx, |this, cx| {
             let Some(tab) = this.project_tab_mut(id) else { return };
-            if let Project::Pending { page: PendingPage::Ready(tree), .. } = &mut tab.project {
+            if let Project::Pending(PendingPage::Ready(tree)) = &mut tab.project {
                 tab.history_preload = None;
                 if let Ok(catalog) = result {
                     let changed = tree.catalog.status.has_changes() != catalog.status.has_changes();

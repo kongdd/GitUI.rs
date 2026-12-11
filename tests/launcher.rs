@@ -44,8 +44,14 @@ fn opens_current_directory_or_the_requested_paths_and_ssh_urls() {
         (
             &legacy_launcher,
             "/tmp/User Apps/GitUI.app",
-            &[ssh, relative, "/another/repo"][..],
-            vec![ssh, relative_path, "/another/repo"],
+            &[ssh, "mac:/srv/repo", "mac:projects/app", relative, "/another/repo"][..],
+            vec![
+                ssh,
+                "ssh://mac:/srv/repo",
+                "ssh://mac:~/projects/app",
+                relative_path,
+                "/another/repo",
+            ],
         ),
     ] {
         let output = Command::new(entry)

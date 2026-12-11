@@ -51,7 +51,7 @@ impl TagMenu {
         can_sync: bool,
     ) -> Self {
         let remotes = if can_sync { remotes } else { &[] };
-        let actions = TagAction::menu(target.repo.is_local(), remotes);
+        let actions = TagAction::menu(remotes);
         Self { workspace, target, actions, multiple_remotes: remotes.len() > 1 }
     }
 

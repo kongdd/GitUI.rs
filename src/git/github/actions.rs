@@ -91,7 +91,7 @@ impl CiQuery {
 
 fn ci_target(repo: &Repository) -> Result<Option<CiTarget>> {
     let Some(local) = repo.current_branch()? else { return Ok(None) };
-    let targets = repo.remote_targets()?;
+    let targets = repo.sync_targets()?;
     let (url, branch) = match targets.upstream_branch() {
         Some((remote, branch)) => (repo.github_remote(remote, true)?, branch.to_owned()),
         None => match repo.github_target()? {

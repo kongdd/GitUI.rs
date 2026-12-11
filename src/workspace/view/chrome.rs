@@ -1,5 +1,8 @@
-use gitui_rs::git::{SyncAction, SyncTargets};
-use gitui_rs::ui::{display_path, repo_name, repo_tab_name};
+use gitui_rs::{
+    git::{SyncAction, SyncTargets},
+    session::ProjectLocation,
+    ui::{display_path, repo_name, repo_tab_name},
+};
 use gpui::{
     AccessibleAction, Anchor, Context, Div, ElementId, Entity, FontWeight, MouseButton, Role,
     ScrollHandle, SharedString, Stateful, StyleRefinement, Svg, WeakEntity, Window, div,
@@ -170,14 +173,11 @@ impl Workspace {
     }
 
     fn repo_tab(&self, index: usize, tab: &ProjectTab, cx: &Context<Self>) -> Stateful<Div> {
-        let loaded = tab.loaded();
-        let (name, path) = if let Some(tab) = loaded {
-            let repo = &tab.tree.repo;
-            let path = repo.ssh_label().unwrap_or_else(|| repo.root().display().to_string());
-            (repo_tab_name(repo), path)
-        } else {
-            let path = tab.local_path().unwrap();
-            (repo_name(path).into_owned(), path.display().to_string())
+        let (name, path) = match &tab.location {
+            ProjectLocation::Local(path) => (repo_tab_name(path, None), path.display().to_string()),
+            ProjectLocation::Ssh { ssh } => {
+                (repo_tab_name(ssh.path(), Some(ssh.hostname())), ssh.to_string())
+            }
         };
         let dirty = tab.has_changes();
         let id = tab.id;
@@ -233,6 +233,11 @@ impl Workspace {
                                     }
                                 }),
                             )
+                    })
+                    .when(!reorderable && !self.busy, |tab| {
+                        tab.on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_repo_tab(index, window, cx);
+                        }))
                     })
                     .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
                         select(&(), window, cx)
@@ -297,11 +302,9 @@ impl Workspace {
                     .when_some(self.toolbar_status(), |bar, status| {
                         bar.child(div().min_w_0().text_ellipsis().child(status))
                     })
-                    .when(tree.repo.is_local(), |bar| {
-                        bar.child(self.sync_button(SyncAction::Pull, &tree.catalog.sync, cx))
-                            .child(self.sync_button(SyncAction::Push, &tree.catalog.sync, cx))
-                    })
-                    .when(!tree.repo.is_local(), |bar| bar.child("SSH · Read Only")),
+                    .when(!tree.repo.is_local(), |bar| bar.child("SSH"))
+                    .child(self.sync_button(SyncAction::Pull, &tree.catalog.sync, cx))
+                    .child(self.sync_button(SyncAction::Push, &tree.catalog.sync, cx)),
             )
     }
 

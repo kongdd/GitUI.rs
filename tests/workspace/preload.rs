@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use gpui::{AppContext, Context};
+use gitui_rs::session::ProjectLocation;
+use gpui::{AppContext, Context, MouseButton};
 use tempfile::tempdir;
 
 use super::{Catalog, PendingPage, Preload, Project, Repository, Workspace, Worktree};
@@ -93,7 +94,7 @@ fn switching_waits_for_the_in_flight_first_page() {
     update(&mut window, |this, window, cx| {
         let (sender, load) = deferred(cx);
         send = Some(sender);
-        let Project::Pending { page, .. } = &mut this.tabs[0].project else { panic!() };
+        let Project::Pending(page) = &mut this.tabs[0].project else { panic!() };
         *page = PendingPage::Loading(load);
         this.switch_tab(0, window, cx);
     });
@@ -109,6 +110,36 @@ fn switching_waits_for_the_in_flight_first_page() {
     inspect(&window, |this, _| {
         assert!(!this.busy);
         assert_eq!(this.tree().unwrap().repo.root(), target);
+    });
+}
+
+#[test]
+fn clicking_the_only_pending_ssh_tab_retries_loading() {
+    let dir = tempdir().unwrap();
+    let root = repository(&dir.path().join("repo"));
+    let repo = Repository::open(&root).unwrap();
+    let catalog = Catalog::load_initial(&repo, Default::default()).unwrap();
+    let (app, mut window) = open_workspace(dir.path(), Vec::new());
+    app.run_until_parked();
+
+    let mut send = None;
+    update(&mut window, |this, _, cx| {
+        let (sender, load) = deferred::<Worktree>(cx);
+        send = Some(sender);
+        let location = ProjectLocation::Ssh { ssh: "ssh://lab/srv/repo".parse().unwrap() };
+        this.push_tab(location, PendingPage::Loading(load));
+        cx.notify();
+    });
+    window.draw();
+    let tab = inspect(&window, |this, _| this.tab_scroll.bounds_for_item(0).unwrap());
+    window.simulate_click(tab.center(), MouseButton::Left);
+    inspect(&window, |this, _| assert!(this.busy));
+
+    send.unwrap().send_blocking(Worktree::from_catalog(repo, catalog)).unwrap();
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        assert!(!this.busy);
+        assert_eq!(this.tree().unwrap().repo.root(), root);
     });
 }
 
@@ -133,7 +164,7 @@ fn activation_reuses_preloaded_history_only_for_matching_refs() {
             let (sender, load) = deferred(cx);
             send = Some(sender);
             let tab = &mut this.tabs[0];
-            let Project::Pending { page, .. } = &mut tab.project else { panic!() };
+            let Project::Pending(page) = &mut tab.project else { panic!() };
             *page = PendingPage::Ready(Box::new(Worktree::from_catalog(repo, first_page)));
             tab.history_preload = Some(load);
             this.switch_tab(0, window, cx);

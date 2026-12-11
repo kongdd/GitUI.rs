@@ -5,15 +5,13 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use gitui_rs::{
-    git::{
-        Repository,
-        ssh::{SshClone, SshLocation},
-    },
+    git::{Repository, ssh::SshClone},
+    session::ProjectLocation,
     settings::Settings,
 };
 use gpui::{Context, PathPromptOptions, Window};
 
-use super::{Catalog, PendingPage, Project, ProjectTab, Workspace, Worktree};
+use super::{Catalog, PendingPage, ProjectTab, Workspace, Worktree};
 
 impl Workspace {
     pub(in crate::workspace) fn choose_local(
@@ -139,9 +137,8 @@ impl Workspace {
             |this, opened, window, cx| {
                 let start = this.tabs.len();
                 for tree in opened.added {
-                    let path = tree.repo.root().to_owned();
-                    let page = PendingPage::Ready(Box::new(tree));
-                    this.push_tab(Project::Pending { path, page });
+                    let location = (&tree.repo).into();
+                    this.push_tab(location, PendingPage::Ready(Box::new(tree)));
                 }
                 if let Some(path) = opened.selected
                     && let Some(index) = this.local_tab_index(&path)
@@ -176,6 +173,9 @@ impl Workspace {
             };
             if let Some(index) = self.ssh_tab_index(&address) {
                 self.focus_open_tab(index, window, cx);
+                if self.busy {
+                    break;
+                }
                 continue;
             }
             if confirm {
@@ -188,10 +188,8 @@ impl Workspace {
     }
 
     fn ssh_tab_index(&self, address: &str) -> Option<usize> {
-        let location: SshLocation = address.parse().ok()?;
-        self.tabs.iter().position(|tab| {
-            tab.loaded().is_some_and(|tab| location.matches_repository(&tab.tree.repo))
-        })
+        let location = ProjectLocation::Ssh { ssh: address.parse().ok()? };
+        self.tabs.iter().position(|tab| tab.location == location)
     }
 
     pub(in crate::workspace) fn open_resolved_ssh(
@@ -200,7 +198,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(index) = self.repository_tab_index(&repo) {
+        if let Some(index) =
+            self.repository_tab_index(&repo).filter(|&index| self.tabs[index].loaded().is_some())
+        {
             self.focus_open_tab(index, window, cx);
         } else {
             self.open_project(window, cx, move || Ok(repo));
@@ -210,6 +210,15 @@ impl Workspace {
 
 pub(super) fn open_local(path: &Path) -> Result<Repository> {
     Repository::open(path).with_context(|| format!("Could not open {}", path.display()))
+}
+
+pub(super) fn open_saved(location: &ProjectLocation) -> Result<Repository> {
+    match location {
+        ProjectLocation::Local(path) => open_local(path),
+        ProjectLocation::Ssh { ssh } => {
+            ssh.open_repository().with_context(|| format!("Could not reopen {ssh}"))
+        }
+    }
 }
 
 pub(super) fn load_project(repo: Repository, settings: &Settings) -> Result<Worktree> {

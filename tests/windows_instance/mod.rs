@@ -23,10 +23,13 @@ fn forwards_and_reconnects_without_admitting_a_second_server() -> io::Result<()>
     let relative = OsString::from_wide(&[b'r' as u16, 0xd800]);
     let expected = std::env::current_dir()?.join(&relative);
     let ssh = "ssh://git@example.test/repo";
-    forward(&mut connect(&name, &sid)?, [relative, ssh.into()])?;
+    forward(&mut connect(&name, &sid)?, [relative, ssh.into(), "mac:projects/app".into()])?;
     let request = requests.try_recv().unwrap();
     assert_eq!(request.paths, [expected]);
-    assert_eq!(request.ssh, [SshRequest::Direct(ssh.into())]);
+    assert_eq!(
+        request.ssh,
+        [ssh, "ssh://mac:~/projects/app"].map(|address| SshRequest::Direct(address.into()))
+    );
 
     forward(&mut connect(&name, &sid)?, [])?;
     let request = requests.try_recv().unwrap();

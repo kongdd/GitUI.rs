@@ -166,10 +166,20 @@ impl Repository {
     }
 
     pub(crate) fn staged_diff(&self, limit: u64) -> Result<Vec<u8>> {
-        let mut git = git_command(self.local_root()?)
-            .args(["--no-optional-locks", "diff", "--cached", "--submodule=short"])
-            .args(DIFF_OPTIONS)
-            .arg("--")
+        let args = ["--no-optional-locks", "diff", "--cached", "--submodule=short"]
+            .into_iter()
+            .chain(DIFF_OPTIONS)
+            .chain(["--"]);
+        if let Some(ssh) = &self.ssh {
+            let diff = ssh.git_limited(self.root(), args, limit.saturating_add(1))?;
+            ensure!(
+                diff.len() as u64 <= limit,
+                "Staged diff exceeds {limit} bytes. Stage fewer changes and retry."
+            );
+            return Ok(diff);
+        }
+        let mut git = git_command(self.root())
+            .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -202,7 +212,7 @@ impl Repository {
     }
 
     pub fn can_edit_hunks(&self, change: &Change, diff: &str) -> bool {
-        self.is_local() && hunk_preamble(change, diff).is_some()
+        hunk_preamble(change, diff).is_some()
     }
 
     pub fn is_only_hunk_change(&self, change: &Change, diff: &str) -> bool {
@@ -221,7 +231,6 @@ impl Repository {
         header: &str,
         action: HunkAction,
     ) -> Result<()> {
-        let root = self.local_root()?;
         let preamble =
             hunk_preamble(change, expected).context("Not an editable working-tree diff")?;
         let hunk = find_hunk(expected, header).context("Hunk not found")?;
@@ -242,11 +251,8 @@ impl Repository {
             HunkAction::Discard => "--reverse",
             HunkAction::Stage => "--cached",
         };
-        let output = git_command(root)
-            .args(["-c", "apply.ignoreWhitespace=no", "apply", "--whitespace=nowarn", mode, "-"])
-            .stdin(patch)
-            .output()
-            .context("Could not run Git")?;
+        let args = ["-c", "apply.ignoreWhitespace=no", "apply", "--whitespace=nowarn", mode, "-"];
+        let output = self.output_with(args, Some(patch), &[])?;
         finish(output, false)?;
         Ok(())
     }

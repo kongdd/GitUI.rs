@@ -66,8 +66,23 @@ private final class Mouse {
 }
 
 private struct Session: Decodable {
-    let projects: [String]
-    let active: String?
+    enum Location: Decodable, Equatable {
+        case local(String), ssh(String)
+
+        private enum CodingKeys: String, CodingKey { case ssh }
+
+        init(from decoder: Decoder) throws {
+            if let path = try? decoder.singleValueContainer().decode(String.self) {
+                self = .local(path)
+            } else {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                self = .ssh(try fields.decode(String.self, forKey: .ssh))
+            }
+        }
+    }
+
+    let projects: [Location]
+    let active: Location?
 
     static func read() throws -> Self {
         let file = FileManager.default.homeDirectoryForCurrentUser

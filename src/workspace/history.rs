@@ -161,10 +161,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy
-            || !request.allowed(target.repo.is_local())
-            || !self.tree().is_some_and(|tree| tree.repo.same_location(&target.repo))
-        {
+        if self.busy || !self.tree().is_some_and(|tree| tree.repo.same_location(&target.repo)) {
             return;
         }
         match &request {
@@ -277,7 +274,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tree) = self.tree().filter(|tree| !self.busy && tree.repo.is_local()) else {
+        let Some(tree) = self.tree().filter(|_| !self.busy) else {
             return;
         };
         let repo = tree.repo.clone();
@@ -395,17 +392,6 @@ impl Workspace {
 }
 
 impl HistoryRequest {
-    pub fn allowed(&self, writable: bool) -> bool {
-        writable
-            || matches!(
-                self,
-                Self::Commit(CommitAction::Copy)
-                    | Self::Branch(BranchAction::Copy | BranchAction::Search, _)
-                    | Self::HideBranches
-                    | Self::ShowBranches
-            )
-    }
-
     fn input(&self) -> Option<(String, &'static str, String, &'static str)> {
         Some(match self {
             Self::Commit(CommitAction::CreateBranch) => {

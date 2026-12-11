@@ -11,6 +11,20 @@ fn classifies_cli_paths_and_ssh_urls_without_rewriting_them() {
 }
 
 #[test]
+fn classifies_ssh_shorthand_without_breaking_local_paths() {
+    let paths =
+        ["./repo:part", "/tmp/repo:part", r"C:\repos\git ui", "D:/repo", "https://example.com"];
+    let shorthand = ["mac:address", "dev@[::1]:/srv/repo", "mac:~/app", "mac:"];
+    let request = OpenRequest::from_args(paths.into_iter().chain(shorthand).map(OsString::from));
+    assert_eq!(request.paths, paths.map(PathBuf::from));
+    assert_eq!(
+        request.ssh,
+        ["ssh://mac:~/address", "ssh://dev@[::1]:/srv/repo", "ssh://mac:~/app", "ssh://mac:~"]
+            .map(|url| SshRequest::Direct(url.into()))
+    );
+}
+
+#[test]
 fn no_cli_arguments_leave_startup_request_empty() {
     let request = OpenRequest::from_args([]);
     assert!(request.paths.is_empty());

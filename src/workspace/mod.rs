@@ -31,6 +31,7 @@ use std::{
 use anyhow::{Context as _, Result};
 use gitui_rs::git::{Change, CommitMode, DiscardPlan, RemovalAction};
 use gitui_rs::repository_app::RepositoryApp;
+use gitui_rs::session::ProjectLocation;
 use gitui_rs::settings::Settings;
 use gitui_rs::ui::{ChangeSelection, FileDirection, RemovalConfirmation, step_detail_file};
 use gpui::{
@@ -71,7 +72,7 @@ pub struct Workspace {
     busy: bool,
     index_edit_files: Option<usize>,
     pending_stage: Option<PendingStage>,
-    pushes: HashSet<PathBuf>,
+    pushes: HashSet<ProjectLocation>,
     error: Option<String>,
     sync_status: Option<&'static str>,
     settings: Settings,
@@ -332,9 +333,6 @@ impl Workspace {
 
     fn update(&mut self, action: Update, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree() else { return };
-        if !tree.repo.is_local() && !matches!(action, Update::Refresh) {
-            return;
-        }
         let repo = tree.repo.clone();
         let filter = tree.catalog.filter.clone();
         let clear_message = matches!(action, Update::Commit(..));
@@ -366,7 +364,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(tab) = self.tabs.get(self.active).and_then(ProjectTab::loaded) else { return };
-        if self.busy || !tab.tree.repo.is_local() || tab.tree.page != Page::Working {
+        if self.busy || tab.tree.page != Page::Working {
             return;
         }
         if let Some(plan) = self.removal.take(selection) {

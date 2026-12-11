@@ -165,9 +165,6 @@ impl Workspace {
             && !self.busy
         {
             let selected = selection.for_menu(index);
-            if !tree.repo.is_local() && selected.len() > 1 {
-                return row.into_any_element();
-            }
             let menu = HistoryMenu {
                 workspace: cx.weak_entity(),
                 selected,

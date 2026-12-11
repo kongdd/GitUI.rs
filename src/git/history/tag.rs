@@ -13,10 +13,7 @@ pub enum TagAction {
 }
 
 impl TagAction {
-    pub fn menu(writable: bool, remotes: &[String]) -> Vec<Self> {
-        if !writable {
-            return vec![Self::Copy];
-        }
+    pub fn menu(remotes: &[String]) -> Vec<Self> {
         let mut actions = vec![Self::CreateBranch, Self::Checkout, Self::Delete];
         actions.extend(remotes.iter().cloned().map(Self::Push));
         actions.push(Self::Copy);
@@ -34,7 +31,6 @@ impl TagAction {
 
 impl Repository {
     pub fn act_on_tag(&self, action: TagAction, tag: &Reference, value: &str) -> Result<()> {
-        self.local_root()?;
         let reference = format!("refs/tags/{}", tag.name);
         self.run(["check-ref-format", &reference])?;
         let object = tag.tag_object.as_deref().unwrap_or(&tag.target);

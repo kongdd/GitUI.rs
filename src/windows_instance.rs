@@ -12,6 +12,7 @@ use std::{
 };
 
 use async_channel::Sender;
+use gitui_rs::git::ssh::cli_address;
 use windows_sys::Win32::{
     Foundation::{
         ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY,
@@ -201,10 +202,7 @@ fn forward(pipe: &mut File, args: impl IntoIterator<Item = OsString>) -> io::Res
 
 fn absolute_arg(arg: OsString) -> io::Result<OsString> {
     let path = Path::new(&arg);
-    if arg.is_empty()
-        || path.is_absolute()
-        || arg.to_str().is_some_and(|arg| arg.starts_with("ssh://"))
-    {
+    if arg.is_empty() || path.is_absolute() || cli_address(&arg).is_some() {
         Ok(arg)
     } else {
         Ok(absolute(path)?.into_os_string())

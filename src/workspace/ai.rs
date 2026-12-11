@@ -9,11 +9,7 @@ impl Workspace {
         else {
             return;
         };
-        if self.busy
-            || !tab.tree.repo.is_local()
-            || tab.tree.page != Page::Working
-            || tab.ai_job.is_some()
-        {
+        if self.busy || tab.tree.page != Page::Working || tab.ai_job.is_some() {
             return;
         }
         if self.settings.ai.validate().is_err() {

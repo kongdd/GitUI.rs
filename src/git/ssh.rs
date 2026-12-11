@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     ffi::{OsStr, OsString},
     fmt, fs,
     io::{Read, Seek, Write},
@@ -14,6 +15,7 @@ use std::{os::unix::process::CommandExt as _, sync::Arc};
 
 use anyhow::{Context, Result, bail, ensure};
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, percent_encode};
+use serde::{Deserialize, Serialize};
 use wait_timeout::ChildExt;
 
 use super::{GIT_OPTIONS, Repository, finish, git_command, git_os_str, git_path};
@@ -35,7 +37,7 @@ const SSH_TIMEOUT: Duration = Duration::from_secs(30);
 const CLONE_TIMEOUT: Duration = Duration::from_secs(600);
 const PATH_ESCAPE: &AsciiSet = &CONTROLS.add(b' ').add(b'%').add(b'#').add(b'?');
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct Host {
     pub(crate) user: Option<String>,
     pub(crate) name: String,
@@ -140,6 +142,35 @@ fn valid_name(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
+/// Recognize CLI SSH addresses without interpreting local paths as hosts.
+pub fn cli_address(arg: &OsStr) -> Option<Cow<'_, str>> {
+    let address = arg.to_str()?;
+    if address.starts_with("ssh://") {
+        return Some(Cow::Borrowed(address));
+    }
+    if windows_drive(address) {
+        return None;
+    }
+    let (host, rest) = Host::split(address).ok()?;
+    let path = rest.strip_prefix(':')?;
+    match path {
+        "" => Some(format!("ssh://{host}:~").into()),
+        _ if path.starts_with("//") => None,
+        _ if path.starts_with('/') || path == "~" || path.starts_with("~/") => {
+            Some(format!("ssh://{host}:{path}").into())
+        }
+        _ => Some(format!("ssh://{host}:~/{path}").into()),
+    }
+}
+
+fn windows_drive(address: &str) -> bool {
+    matches!(address.as_bytes(), [letter, b':', tail @ ..]
+        if letter.is_ascii_alphabetic()
+            && (cfg!(windows) || tail.starts_with(b"/") || tail.starts_with(b"\\")))
+}
+
+#[derive(Clone, Debug, Deserialize, Hash, PartialEq, Eq, Serialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct SshLocation {
     host: Host,
     path: PathBuf,
@@ -157,7 +188,56 @@ impl FromStr for SshLocation {
     }
 }
 
+impl TryFrom<String> for SshLocation {
+    type Error = anyhow::Error;
+
+    fn try_from(address: String) -> Result<Self> {
+        let address = address.strip_prefix("ssh://").context("Invalid saved SSH address.")?;
+        let (host, path) = Host::split_url(address, false)?;
+        let path = path.decode()?;
+        ensure!(path.starts_with(b"/"), "Expected an absolute saved SSH path.");
+        Ok(Self { host, path: remote_path(&path)? })
+    }
+}
+
+impl From<SshLocation> for String {
+    fn from(location: SshLocation) -> Self {
+        location.to_string()
+    }
+}
+
+impl fmt::Display for SshLocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_address(f, &self.host, &self.path)
+    }
+}
+
+fn write_address(f: &mut impl fmt::Write, host: &Host, path: &Path) -> fmt::Result {
+    let path = percent_encode(path.as_os_str().as_encoded_bytes(), PATH_ESCAPE);
+    write!(f, "ssh://{host}{path}")
+}
+
 impl SshLocation {
+    pub fn from_repository(repo: &Repository) -> Option<Self> {
+        Some(Self { host: repo.ssh_host()?.clone(), path: repo.root().to_owned() })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn hostname(&self) -> &str {
+        &self.host.name
+    }
+
+    pub fn open_repository(&self) -> Result<Repository> {
+        let visit = Connection::new(self.host.clone())?.visit(&self.path)?;
+        match visit {
+            SshVisit::Repository(repo) if self.matches_repository(&repo) => Ok(repo),
+            _ => bail!("No repository at {self}."),
+        }
+    }
+
     pub fn matches_repository(&self, repository: &Repository) -> bool {
         self.path.as_os_str().as_encoded_bytes().starts_with(b"/")
             && repository.ssh_host() == Some(&self.host)
@@ -219,11 +299,12 @@ impl Connection {
     }
 
     pub(super) fn label(&self, path: &Path) -> String {
-        let path = percent_encode(path.as_os_str().as_encoded_bytes(), PATH_ESCAPE);
-        format!("ssh://{}{path}", self.host)
+        let mut address = String::new();
+        write_address(&mut address, &self.host, path).unwrap();
+        address
     }
 
-    fn command(&self, args: &[OsString], script: &str) -> Result<Command> {
+    fn command(&self, args: &[OsString], script: impl AsRef<OsStr>) -> Result<Command> {
         #[cfg(test)]
         let mut command = crate::process::command(&self.client);
         #[cfg(not(test))]
@@ -283,7 +364,6 @@ impl Connection {
 
     pub(super) fn has_workflows(&self, root: &Path) -> Result<bool> {
         let script = r#"
-cd -P "$1" || exit
 for file in .github/workflows/* .github/workflows/.[!.]* .github/workflows/..?*; do
     case "$file" in
         *.yml|*.yaml)
@@ -291,17 +371,82 @@ for file in .github/workflows/* .github/workflows/.[!.]* .github/workflows/..?*;
     esac
 done
 "#;
-        let output =
-            ssh_output(&mut self.command(&[root.as_os_str().into()], script)?, SSH_TIMEOUT)?;
-        Ok(!finish(output, false)?.is_empty())
+        Ok(!self.worktree_output(root, &[], script)?.is_empty())
     }
 
-    pub(super) fn git(
+    pub(super) fn git_with(
+        &self,
+        directory: &Path,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+        input: Option<fs::File>,
+        env: &[(&str, &OsStr)],
+    ) -> Result<Output> {
+        let script = git_script(env, r#"exec git "$@""#)?;
+        let mut command = self.git_command(directory, args, script)?;
+        if let Some(input) = input {
+            command.stdin(input);
+        }
+        ssh_output(&mut command, SSH_TIMEOUT)
+    }
+
+    pub(super) fn git_limited(
+        &self,
+        directory: &Path,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+        limit: u64,
+    ) -> Result<Vec<u8>> {
+        // Cap stdout before SSH sends it. Keep Git's exit status separate from head's.
+        let script = format!(
+            r#"
+status=$(mktemp) || exit
+trap 'rm -f "$status"' EXIT
+{{ git "$@" 2>/dev/null; printf '%s\n' "$?" >"$status"; }} | head -c {limit} || exit
+read -r code <"$status" || exit
+exit "$code"
+"#
+        );
+        let output = ssh_output(&mut self.git_command(directory, args, script)?, SSH_TIMEOUT)?;
+        if output.status.code() == Some(141) && output.stdout.len() as u64 == limit {
+            return Ok(output.stdout); // Git received SIGPIPE after head read the requested prefix.
+        }
+        finish(output, false)
+    }
+
+    pub(super) fn rebase(
+        &self,
+        root: &Path,
+        args: &[&str],
+        todo: fs::File,
+        env: &[(&str, &OsStr)],
+    ) -> Result<Output> {
+        let script = git_script(
+            env,
+            r#"
+todo=$(mktemp) || exit
+trap 'rm -f "$todo"' 0
+cat >"$todo" || exit
+GITUI_REBASE_TODO="$todo" git "$@" </dev/null
+"#,
+        )?;
+        ssh_output(self.git_command(root, args, script)?.stdin(todo), SSH_TIMEOUT)
+    }
+
+    pub(super) fn git_sync(
         &self,
         directory: &Path,
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
     ) -> Result<Output> {
-        ssh_output(&mut self.git_command(directory, args, r#"exec git "$@""#)?, SSH_TIMEOUT)
+        ssh_output(&mut self.git_command(directory, args, r#"exec git "$@""#)?, CLONE_TIMEOUT)
+    }
+
+    pub(super) fn worktree_output(
+        &self,
+        root: &Path,
+        args: &[&OsStr],
+        script: &str,
+    ) -> Result<Vec<u8>> {
+        let mut command = self.worktree_command(root, args, script)?;
+        finish(ssh_output(&mut command, SSH_TIMEOUT)?, false)
     }
 
     pub(super) fn git_each_path(
@@ -325,18 +470,44 @@ done
         &self,
         directory: &Path,
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
-        script: &str,
+        script: impl AsRef<OsStr>,
     ) -> Result<Command> {
-        let args: Vec<_> = [directory.as_os_str().to_owned()]
+        let args = GIT_OPTIONS
             .into_iter()
-            .chain(GIT_OPTIONS.map(OsString::from))
-            .chain(["-c", "core.fsmonitor=false"].map(OsString::from))
-            .chain(args.into_iter().map(|arg| arg.as_ref().to_owned()))
-            .collect();
-        self.command(&args, &format!(
-            r#"cd -P "$1" || exit; shift; export GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0; {script}"#
-        ))
+            .chain(["-c", "core.fsmonitor=false"])
+            .map(OsString::from)
+            .chain(args.into_iter().map(|arg| arg.as_ref().to_owned()));
+        let mut command = OsString::from("export GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0; ");
+        command.push(script);
+        self.worktree_command(directory, args, command)
     }
+
+    fn worktree_command(
+        &self,
+        root: &Path,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+        script: impl AsRef<OsStr>,
+    ) -> Result<Command> {
+        let args = std::iter::once(root.as_os_str().to_owned())
+            .chain(args.into_iter().map(|arg| arg.as_ref().to_owned()))
+            .collect::<Vec<_>>();
+        let mut command = OsString::from(r#"cd -P "$1" || exit; shift; "#);
+        command.push(script);
+        self.command(&args, command)
+    }
+}
+
+fn git_script(env: &[(&str, &OsStr)], script: &str) -> Result<OsString> {
+    let mut command = OsString::new();
+    for (name, value) in env {
+        command.push("export ");
+        command.push(name);
+        command.push("=");
+        quote(&mut command, value)?;
+        command.push("; ");
+    }
+    command.push(script);
+    Ok(command)
 }
 
 fn ssh_output(command: &mut Command, timeout: Duration) -> Result<Output> {
@@ -369,7 +540,7 @@ fn ssh_output(command: &mut Command, timeout: Duration) -> Result<Output> {
             bail!("SSH operation timed out after {timeout:?}.");
         }
     };
-    let read = |file: &mut std::fs::File| -> Result<Vec<u8>> {
+    let read = |file: &mut fs::File| -> Result<Vec<u8>> {
         file.rewind()?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;

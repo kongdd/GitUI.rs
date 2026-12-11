@@ -35,7 +35,6 @@ impl Workspace {
 
     fn tag_action_available(&self, target: &TagTarget, action: &TagAction) -> bool {
         !self.busy
-            && (target.repo.is_local() || *action == TagAction::Copy)
             && (action.remote().is_none() || self.sync_available())
             && self.tree().is_some_and(|tree| tree.repo.same_location(&target.repo))
     }

@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -19,9 +20,10 @@ enum FileState {
     Missing,
     Link(PathBuf),
     File(fs::Permissions, [u8; 32]),
+    Remote(OsString),
 }
 
-fn file_state(root: &Path, relative: &Path) -> Result<FileState> {
+fn local_file_state(root: &Path, relative: &Path) -> Result<FileState> {
     // Git may report a tracked child as deleted after its parent was replaced by a symlink.
     for parent in relative.ancestors().skip(1).filter(|p| !p.as_os_str().is_empty()) {
         match root.join(parent).symlink_metadata() {
@@ -59,7 +61,6 @@ impl Repository {
     }
 
     fn discard_files(&self, changes: &[Change]) -> Result<Vec<(PathBuf, FileState)>> {
-        let root = self.local_root()?;
         ensure!(!changes.is_empty(), "No files selected");
         let working = self.paths_in(Area::Working)?;
         let mut files = Vec::with_capacity(changes.len());
@@ -71,18 +72,25 @@ impl Repository {
                 path.display()
             );
             for path in change.file.paths() {
-                let state = file_state(root, path)
+                let state = self
+                    .file_state(path)
                     .with_context(|| format!("Inspecting {}", path.display()))?;
                 files.push((path.to_owned(), state));
             }
         }
         Ok(files)
     }
+
+    fn file_state(&self, path: &Path) -> Result<FileState> {
+        if self.is_local() {
+            return local_file_state(self.root(), path);
+        }
+        Ok(self.remote_file_state(path)?.map_or(FileState::Missing, FileState::Remote))
+    }
 }
 
 impl DiscardPlan {
     pub fn apply(self, trash: impl Fn(&Path) -> Result<()>) -> Result<()> {
-        let root = self.repo.root();
         ensure!(
             self.repo.discard_files(&self.changes)? == self.files,
             "Files changed. Refresh and try again."
@@ -91,14 +99,16 @@ impl DiscardPlan {
             // Earlier files may have taken time to move to Trash and restore.
             if index != 0 {
                 ensure!(
-                    file_state(root, &path)? == state,
+                    self.repo.file_state(&path)? == state,
                     "{} changed. Refresh and try again.",
                     path.display()
                 );
             }
-            if state != FileState::Missing {
-                trash(&root.join(&path))
-                    .with_context(|| format!("Moving {} to Trash", path.display()))?;
+            match state {
+                FileState::Missing => {}
+                FileState::Remote(state) => self.repo.trash_remote_file(&path, &state)?,
+                _ => trash(&self.repo.root().join(&path))
+                    .with_context(|| format!("Moving {} to Trash", path.display()))?,
             }
             // Without --force, a save that recreates the path wins. The displaced file is in Trash.
             self.repo

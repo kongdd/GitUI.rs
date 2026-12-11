@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use super::{Area, Change, IndexAction, Repository, file_pathspec, finish, git_command};
+use super::{Area, Change, IndexAction, Repository, file_pathspec, finish};
 
 impl Repository {
     pub fn change_index(&self, change: &Change) -> Result<()> {
@@ -14,7 +14,6 @@ impl Repository {
     }
 
     pub fn change_index_batch(&self, changes: &[Change]) -> Result<()> {
-        self.local_root()?;
         let action =
             changes.first().and_then(Change::action).context("No eligible index changes")?;
         ensure!(
@@ -34,7 +33,6 @@ impl Repository {
         changes: &[Change],
         trash: impl Fn(&Path) -> Result<()>,
     ) -> Result<()> {
-        let root = self.local_root()?;
         ensure!(!changes.is_empty(), "No files selected");
         let untracked = self.paths_in(Area::Untracked)?;
         let mut paths = Vec::with_capacity(changes.len());
@@ -45,13 +43,32 @@ impl Repository {
                 "{} is no longer untracked. Refresh and try again.",
                 path.display()
             );
-            let path = root.join(path);
-            let metadata = path
-                .symlink_metadata()
-                .with_context(|| format!("Inspecting {}", path.display()))?;
-            ensure!(!metadata.is_dir(), "Refusing to delete a directory: {}", path.display());
-            paths.push(path);
+            paths.push(path.as_path());
         }
+        if !self.is_local() {
+            let states = paths
+                .iter()
+                .map(|path| {
+                    self.remote_file_state(path)?.context("Files changed. Refresh and try again.")
+                })
+                .collect::<Result<Vec<_>>>()?;
+            for (path, state) in paths.into_iter().zip(states) {
+                self.trash_remote_file(path, &state)?;
+            }
+            return Ok(());
+        }
+
+        let paths = paths
+            .into_iter()
+            .map(|path| {
+                let path = self.root().join(path);
+                let metadata = path
+                    .symlink_metadata()
+                    .with_context(|| format!("Inspecting {}", path.display()))?;
+                ensure!(!metadata.is_dir(), "Refusing to delete a directory: {}", path.display());
+                Ok(path)
+            })
+            .collect::<Result<Vec<_>>>()?;
         for path in paths {
             trash(&path).with_context(|| format!("Could not move {} to Trash", path.display()))?;
         }
@@ -75,14 +92,11 @@ impl Repository {
             paths.write_all(b"\0")?;
         }
         paths.rewind()?;
-        let output = git_command(self.root())
-            .arg("--no-literal-pathspecs")
-            .args(args)
-            .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
-            .stdin(paths)
-            .output()
-            .context("Could not run Git")?;
-        finish(output, false)?;
+        let args = ["--no-literal-pathspecs"]
+            .into_iter()
+            .chain(args.iter().copied())
+            .chain(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+        finish(self.output_with(args, Some(paths), &[])?, false)?;
         Ok(())
     }
 }

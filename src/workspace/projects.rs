@@ -4,17 +4,13 @@ mod restore;
 
 pub(crate) use restore::Startup;
 
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{collections::HashSet, path::Path, sync::Arc};
 
 use anyhow::Result;
 use futures_util::future::Shared;
 use gitui_rs::{
     git::Repository,
-    session::Session,
+    session::{ProjectLocation, Session},
     ui::{repo_name, tab_after_close},
 };
 use gpui::{AppContext, Context, PromptLevel, ScrollHandle, Task, Window};
@@ -32,11 +28,12 @@ pub(super) type HistoryPreload = Preload<Catalog>;
 pub(super) struct ProjectTab {
     pub(super) id: u64,
     pub(super) history_preload: Option<HistoryPreload>,
+    pub(super) location: ProjectLocation,
     project: Project,
 }
 
 enum Project {
-    Pending { path: PathBuf, page: PendingPage },
+    Pending(PendingPage),
     Loaded(Box<Tab>),
 }
 
@@ -48,46 +45,40 @@ enum PendingPage {
     Ready(Box<Worktree>),
 }
 
-impl Project {
-    fn load(tree: Worktree, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+impl ProjectTab {
+    fn load(&mut self, tree: Worktree, window: &mut Window, cx: &mut Context<Workspace>) {
+        self.location = (&tree.repo).into();
         let mut tab = Tab::new(tree, window, cx);
         if tab.tree.repo.is_local() {
             tab.load_commit_stats(cx);
         }
-        Self::Loaded(Box::new(tab))
+        self.project = Project::Loaded(Box::new(tab));
     }
-}
 
-impl ProjectTab {
     pub(super) fn loaded(&self) -> Option<&Tab> {
         match &self.project {
-            Project::Pending { .. } => None,
+            Project::Pending(_) => None,
             Project::Loaded(tab) => Some(tab),
         }
     }
 
     pub(super) fn loaded_mut(&mut self) -> Option<&mut Tab> {
         match &mut self.project {
-            Project::Pending { .. } => None,
+            Project::Pending(_) => None,
             Project::Loaded(tab) => Some(tab),
         }
     }
 
     pub(super) fn has_changes(&self) -> bool {
         match &self.project {
-            Project::Pending { page: PendingPage::Ready(tree), .. } => {
-                tree.catalog.status.has_changes()
-            }
-            Project::Pending { .. } => false,
+            Project::Pending(PendingPage::Ready(tree)) => tree.catalog.status.has_changes(),
+            Project::Pending(_) => false,
             Project::Loaded(tab) => tab.tree.catalog.status.has_changes(),
         }
     }
 
     pub(super) fn local_path(&self) -> Option<&Path> {
-        match &self.project {
-            Project::Pending { path, .. } => Some(path),
-            Project::Loaded(tab) => tab.tree.repo.is_local().then(|| tab.tree.repo.root()),
-        }
+        self.location.local_path()
     }
 }
 
@@ -110,10 +101,10 @@ impl Workspace {
         if self.active != index {
             self.error = None;
         }
-        if let Project::Pending { page, .. } = &mut tab.project {
+        if let Project::Pending(page) = &mut tab.project {
             if matches!(page, PendingPage::Ready(_)) {
                 let PendingPage::Ready(tree) = std::mem::take(page) else { unreachable!() };
-                tab.project = Project::load(*tree, window, cx);
+                tab.load(*tree, window, cx);
             } else if let Some(load) =
                 tab.load_page(self.settings.clone(), cx.background_executor())
             {
@@ -137,11 +128,11 @@ impl Workspace {
         self.activate_tab(index, window, cx);
         Self::finish_busy(window, cx, load, move |this, result, window, cx| match result {
             Ok(tree) => {
-                this.tabs[index].project = Project::load(tree, window, cx);
+                this.tabs[index].load(tree, window, cx);
                 this.show_opened(index, window, cx);
             }
             Err(error) => {
-                if let Project::Pending { page, .. } = &mut this.tabs[index].project {
+                if let Project::Pending(page) = &mut this.tabs[index].project {
                     *page = PendingPage::Empty;
                 }
                 this.activate_tab(previous, window, cx);
@@ -239,12 +230,8 @@ impl Workspace {
     fn save_session(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.session_path.clone() else { return };
         let session = Session {
-            projects: self
-                .tabs
-                .iter()
-                .filter_map(|tab| tab.local_path().map(Path::to_owned))
-                .collect(),
-            active: self.tabs.get(self.active).and_then(ProjectTab::local_path).map(Path::to_owned),
+            projects: self.tabs.iter().map(|tab| tab.location.clone()).collect(),
+            active: self.tabs.get(self.active).map(|tab| tab.location.clone()),
         };
         let pending = self.session_save.take();
         self.session_save = Some(cx.spawn(async move |workspace, cx| {
@@ -261,25 +248,28 @@ impl Workspace {
     }
 
     fn repository_tab_index(&self, repo: &Repository) -> Option<usize> {
-        self.tabs.iter().position(|tab| match &tab.project {
-            Project::Pending { path, .. } => repo.is_local() && repo.root() == path,
-            Project::Loaded(tab) => tab.tree.repo.same_location(repo),
-        })
+        let location = ProjectLocation::from(repo);
+        self.tabs.iter().position(|tab| tab.location == location)
     }
 
     fn insert_tab(&mut self, tree: Worktree, window: &mut Window, cx: &mut Context<Self>) -> usize {
-        if let Some(index) = self.repository_tab_index(&tree.repo) {
-            if self.tabs[index].loaded().is_none() {
-                self.tabs[index].project = Project::load(tree, window, cx);
-            }
-            return index;
+        let index = self
+            .repository_tab_index(&tree.repo)
+            .unwrap_or_else(|| self.push_tab((&tree.repo).into(), PendingPage::Empty));
+        if self.tabs[index].loaded().is_none() {
+            self.tabs[index].load(tree, window, cx);
         }
-        self.push_tab(Project::load(tree, window, cx))
+        index
     }
 
-    fn push_tab(&mut self, project: Project) -> usize {
+    fn push_tab(&mut self, location: ProjectLocation, page: PendingPage) -> usize {
         let index = self.tabs.len();
-        self.tabs.push(ProjectTab { id: self.next_tab_id, history_preload: None, project });
+        self.tabs.push(ProjectTab {
+            id: self.next_tab_id,
+            history_preload: None,
+            location,
+            project: Project::Pending(page),
+        });
         self.next_tab_id += 1;
         index
     }
