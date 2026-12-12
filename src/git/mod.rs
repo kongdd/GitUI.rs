@@ -14,6 +14,7 @@ mod diff;
 mod discard;
 pub mod github;
 pub mod history;
+mod linked_worktrees;
 pub mod ssh;
 mod status;
 mod sync;
@@ -24,6 +25,9 @@ pub use contents::ChangeSide;
 pub use diff::{ChangedFile, HunkAction, LineStats};
 pub use discard::RemovalPlan;
 pub use history::read::{CommitSummary, RefGroup, Reference};
+pub use linked_worktrees::{
+    AddedWorktree, PrunePlan, WorktreeAction, WorktreeCheckout, WorktreeEntry, WorktreeList,
+};
 pub use status::{
     Area, Change, ChangeGroup, ChangeStats, IndexAction, PendingStats, RemovalAction, Status,
 };

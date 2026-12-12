@@ -5,6 +5,7 @@ use std::{
     ffi::OsStr,
     fmt::Write as _,
     io::Write as _,
+    path::Path,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -17,6 +18,15 @@ use crate::git::{CommitSummary, Repository, Status, finish, git_output_path, std
 pub enum HistoryOperation {
     Rebase,
     Other,
+}
+
+impl HistoryOperation {
+    pub(in crate::git) fn in_dir(dir: &Path) -> Option<Self> {
+        if dir.join("rebase-merge").is_dir() || dir.join("rebase-apply/rebasing").is_file() {
+            return Some(Self::Rebase);
+        }
+        OTHER_OPERATION_MARKERS.iter().any(|name| dir.join(name).exists()).then_some(Self::Other)
+    }
 }
 
 const OTHER_OPERATION_MARKERS: &[&str] =
@@ -277,14 +287,7 @@ done
             });
         }
         let path = self.run(["rev-parse", "--absolute-git-dir"])?;
-        let dir = git_output_path(&path)?;
-        if dir.join("rebase-merge").is_dir() || dir.join("rebase-apply/rebasing").is_file() {
-            return Ok(Some(HistoryOperation::Rebase));
-        }
-        Ok(OTHER_OPERATION_MARKERS
-            .iter()
-            .any(|name| dir.join(name).exists())
-            .then_some(HistoryOperation::Other))
+        Ok(HistoryOperation::in_dir(&git_output_path(&path)?))
     }
 
     pub fn edit_history(&self, plan: &EditPlan, message: &str) -> Result<()> {

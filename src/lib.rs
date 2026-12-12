@@ -9,5 +9,7 @@ pub mod session;
 pub mod settings;
 pub mod ui;
 
+pub use process::external_path;
+
 mod process;
 mod storage;

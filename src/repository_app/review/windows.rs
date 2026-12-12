@@ -1,8 +1,6 @@
 use std::{
-    env,
-    ffi::OsString,
-    fs,
-    path::{Component, Path, PathBuf, Prefix},
+    env, fs,
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -69,21 +67,4 @@ fn vscode_script(dir: &Path) -> Option<PathBuf> {
     });
     let script = dir.join(commit.unwrap_or("")).join("resources/app/out/cli.js");
     script.is_file().then_some(script)
-}
-
-pub(super) fn editor_path(path: PathBuf) -> PathBuf {
-    // VS Code's --goto parser accepts C:\file:line, not \\?\C:\file:line.
-    let mut parts = path.components();
-    let Some(Component::Prefix(prefix)) = parts.next() else { return path };
-    let mut normal = match prefix.kind() {
-        Prefix::VerbatimDisk(drive) => PathBuf::from(format!("{}:\\", char::from(drive))),
-        Prefix::VerbatimUNC(server, share) => {
-            let mut unc = OsString::from(r"\\");
-            unc.push(server);
-            PathBuf::from(unc).join(share)
-        }
-        _ => return path,
-    };
-    normal.extend(parts.filter(|part| *part != Component::RootDir));
-    normal
 }

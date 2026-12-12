@@ -70,10 +70,9 @@ impl ReviewEditor {
             "Expected a repository-relative file path"
         );
         let root = std::path::absolute(root)?;
-        #[cfg(windows)]
-        let root = windows::editor_path(root);
+        let root = crate::external_path(&root);
         let [mut project, mut file] = self.commands(installations)?;
-        project.arg(&root);
+        project.arg(root.as_os_str());
         let mut location = root.join(relative_file).into_os_string();
         location.push(format!(":{line}:1"));
         match self {

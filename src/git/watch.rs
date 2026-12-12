@@ -156,7 +156,7 @@ impl Paths {
         Ok(Self {
             root: repo.local_root()?.canonicalize()?,
             git: resolve("--git-dir")?,
-            common: resolve("--git-common-dir")?,
+            common: repo.common_git_dir()?,
         })
     }
 
@@ -215,6 +215,19 @@ fn git_scope(path: &Path) -> Option<RefreshScope> {
     if name.ends_with(b".lock") {
         return None;
     }
+    if let Ok(relative) = path.strip_prefix("worktrees") {
+        let mut parts = relative.components();
+        parts.next(); // Linked worktree ID.
+        let path = parts.as_path();
+        if path.as_os_str().is_empty() {
+            return Some(RefreshScope::Repository);
+        }
+        return admin_scope(path).filter(|scope| *scope == RefreshScope::Repository);
+    }
+    admin_scope(path)
+}
+
+fn admin_scope(path: &Path) -> Option<RefreshScope> {
     if ["refs", "reftable", "rebase-merge", "rebase-apply"]
         .iter()
         .any(|directory| path.starts_with(directory))
@@ -227,6 +240,8 @@ fn git_scope(path: &Path) -> Option<RefreshScope> {
     matches!(
         path.as_os_str().as_encoded_bytes(),
         b"HEAD"
+            | b"locked"
+            | b"gitdir"
             | b"packed-refs"
             | b"config"
             | b"config.worktree"

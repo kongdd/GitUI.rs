@@ -117,6 +117,51 @@ fn native_detects_shared_refs_for_linked_worktrees() {
 }
 
 #[test]
+fn native_detects_external_worktree_changes_from_main_and_linked_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main");
+    fs::create_dir(&main).unwrap();
+    init(&main);
+    let observer = dir.path().join("observer");
+    git(&main, &["worktree", "add", "--detach", observer.to_str().unwrap()]);
+    let main = Repository::open(&main).unwrap();
+    let observer = Repository::open(&observer).unwrap();
+    let target = dir.path().join("external");
+    let path = target.to_str().unwrap();
+    for args in [
+        &(["worktree", "add", "--detach", path])[..],
+        &["worktree", "lock", path],
+        &["worktree", "unlock", path],
+        &["worktree", "remove", path],
+    ] {
+        let main_watch = Watch::native(&main).unwrap().expect("native watcher");
+        let linked_watch = Watch::native(&observer).unwrap().expect("native watcher");
+        git(main.root(), args);
+        expect_scope(&main_watch, RefreshScope::Repository);
+        expect_scope(&linked_watch, RefreshScope::Repository);
+        let list = observer.worktrees().unwrap();
+        assert_eq!(list.entries.len(), if args[1] == "remove" { 2 } else { 3 });
+        assert_eq!(list.entries.iter().any(|entry| entry.locked), args[1] == "lock");
+    }
+}
+
+#[test]
+fn native_detects_a_sibling_rebase_without_a_head_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main");
+    fs::create_dir(&main).unwrap();
+    init(&main);
+    git(&main, &["worktree", "add", "--detach", "../side"]);
+    let repo = Repository::open(&main).unwrap();
+    let rebase = main.join(".git/worktrees/side/rebase-merge");
+    fs::create_dir(&rebase).unwrap();
+    let watch = Watch::native(&repo).unwrap().expect("native watcher");
+    fs::write(rebase.join("head-name"), "refs/heads/topic\n").unwrap();
+    expect_scope(&watch, RefreshScope::Repository);
+    assert!(!repo.worktrees().unwrap().branch_available("topic"));
+}
+
+#[test]
 fn polling_detects_diff_changes_even_when_git_status_is_identical() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
