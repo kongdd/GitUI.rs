@@ -74,6 +74,7 @@ impl CommitAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BranchAction {
     Checkout,
+    CreateLocal,
     Delete,
     Rename,
     Copy,
@@ -83,8 +84,9 @@ pub enum BranchAction {
 }
 
 impl BranchAction {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Checkout,
+        Self::CreateLocal,
         Self::Delete,
         Self::Rename,
         Self::Copy,
@@ -111,8 +113,21 @@ impl HistoryBranch {
         format!("{}{}", self.namespace(), self.name)
     }
 
+    pub fn remote_parts<'a>(
+        &'a self,
+        remotes: impl Iterator<Item = &'a str>,
+    ) -> Option<(&'a str, &'a str)> {
+        remotes
+            .filter_map(|remote| {
+                let name = self.name.strip_prefix(remote)?.strip_prefix('/')?;
+                Some((remote, name))
+            })
+            .max_by_key(|(remote, _)| remote.len())
+    }
+
     pub fn shows(&self, action: BranchAction, has_remotes: bool) -> bool {
         match action {
+            BranchAction::CreateLocal => self.remote,
             BranchAction::Delete | BranchAction::Copy => true,
             BranchAction::SetUpstream => !self.remote && has_remotes,
             BranchAction::UnsetUpstream => !self.remote && self.upstream,
@@ -290,6 +305,15 @@ impl Repository {
             (false, BranchAction::Checkout) => {
                 self.run(["switch", "--no-recurse-submodules", "--no-guess", "--", &branch.name])?
             }
+            (true, BranchAction::CreateLocal) => self.run([
+                "switch",
+                "--no-recurse-submodules",
+                "--track",
+                "-c",
+                value,
+                "--",
+                &reference,
+            ])?,
             (false, BranchAction::Delete) => self.run(["branch", "-d", "--", &branch.name])?,
             (true, BranchAction::Delete) => return self.delete_remote_branch(branch),
             (false, BranchAction::Rename) => {
@@ -326,13 +350,8 @@ impl Repository {
 
     fn delete_remote_branch(&self, branch: &HistoryBranch) -> Result<()> {
         let remotes = text(&self.run(["remote"])?);
-        let remote = remotes
-            .lines()
-            .filter(|remote| {
-                branch.name.strip_prefix(remote).is_some_and(|rest| rest.starts_with('/'))
-            })
-            .max_by_key(|remote| remote.len())
-            .context("The remote is no longer configured.")?;
+        let (remote, name) =
+            branch.remote_parts(remotes.lines()).context("The remote is no longer configured.")?;
         let mapping = format!("refs/heads/*:refs/remotes/{remote}/*");
         let specs = text(&self.run(["config", "--get-all", &format!("remote.{remote}.fetch")])?);
         ensure!(
@@ -341,7 +360,7 @@ impl Repository {
         );
         let urls = text(&self.run(["remote", "get-url", "--push", "--all", "--", remote])?);
         ensure!(urls.lines().count() == 1, "Remote deletion requires a single push URL.");
-        let reference = format!("refs/heads/{}", &branch.name[remote.len() + 1..]);
+        let reference = format!("refs/heads/{name}");
         let lease = format!("--force-with-lease={reference}:{}", branch.id);
         self.run([
             "push",

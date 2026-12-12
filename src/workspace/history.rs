@@ -187,7 +187,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((title, placeholder, initial, button)) = request.input() {
+        if let Some((title, placeholder, initial, button)) = request.input(&target) {
             let input = cx.new(|cx| {
                 let mut input =
                     InputState::new(window, cx).placeholder(placeholder).default_value(initial);
@@ -392,13 +392,26 @@ impl Workspace {
 }
 
 impl HistoryRequest {
-    fn input(&self) -> Option<(String, &'static str, String, &'static str)> {
+    fn input(
+        &self,
+        target: &HistoryTarget,
+    ) -> Option<(String, &'static str, String, &'static str)> {
         Some(match self {
             Self::Commit(CommitAction::CreateBranch) => {
                 ("Create Branch".into(), "Branch name", String::new(), "Create")
             }
             Self::Commit(CommitAction::CreateTag) => {
                 ("Create Tag".into(), "Tag name", String::new(), "Create")
+            }
+            Self::Branch(BranchAction::CreateLocal, branch) => {
+                let remotes = target.catalog.sync.remotes();
+                let name = branch.remote_parts(remotes.iter().map(String::as_str));
+                (
+                    format!("Create Local Branch from {}", branch.name),
+                    "Local branch name",
+                    name.map_or_else(String::new, |(_, name)| name.to_owned()),
+                    "Create and Checkout",
+                )
             }
             Self::Branch(BranchAction::Rename, branch) => {
                 (format!("Rename {}", branch.name), "Branch name", branch.name.clone(), "Rename")

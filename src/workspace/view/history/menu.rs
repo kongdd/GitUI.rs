@@ -130,6 +130,7 @@ impl HistoryMenu {
             let request = HistoryRequest::Branch(action, branch.clone());
             let label = match action {
                 BranchAction::Checkout => format!("Checkout {name}"),
+                BranchAction::CreateLocal => format!("Create Local Branch from {name}…"),
                 BranchAction::Delete => format!("Delete {name}"),
                 BranchAction::Rename => format!("Rename {name}…"),
                 BranchAction::Copy => format!("Copy '{name}'"),

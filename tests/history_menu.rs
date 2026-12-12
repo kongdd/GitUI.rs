@@ -411,7 +411,7 @@ fn branch_menu_distinguishes_local_current_remote_and_upstream() {
     };
     assert_eq!(shown(&local), [Checkout, Delete, Rename, Copy, SetUpstream, UnsetUpstream, Search]);
     assert_eq!(shown(&topic), [Checkout, Delete, Rename, Copy, SetUpstream, Search]);
-    assert_eq!(shown(&remote), [Delete, Copy]);
+    assert_eq!(shown(&remote), [CreateLocal, Delete, Copy]);
     assert!(!topic.shows(SetUpstream, false));
     assert!(!local.enabled(Delete, Some("main")));
     assert!(topic.enabled(Delete, Some("main")));
@@ -701,6 +701,27 @@ fn branch_actions_rename_set_unset_and_delete_safely() {
     assert!(!test.branch("renamed").shows(BranchAction::UnsetUpstream, true));
     repo.act_on_branch(BranchAction::Delete, &branch, "").unwrap();
     assert_eq!(test.git(&["branch", "--list", "renamed"]), "");
+}
+
+#[test]
+fn remote_checkout_creates_a_tracking_branch_without_replacing_a_local_branch() {
+    let test = Repo::new();
+    let base = test.commit("a", "base", "base");
+    let _remote = test.remote();
+    test.git(&["push", "origin", "HEAD:refs/heads/feature/topic"]);
+    let branch = test.branch("origin/feature/topic");
+    let (_, name) = branch.remote_parts(["origin"].into_iter()).unwrap();
+    assert_eq!(name, "feature/topic");
+
+    let main = test.commit("a", "local", "local");
+    let checkout = |name| test.repo.act_on_branch(BranchAction::CreateLocal, &branch, name);
+    assert!(checkout("main").is_err());
+    assert_eq!(test.git(&["rev-parse", "main"]), main);
+
+    checkout(name).unwrap();
+    assert_eq!(test.git(&["branch", "--show-current"]), name);
+    assert_eq!(test.git(&["rev-parse", "HEAD"]), base);
+    assert_eq!(test.git(&["rev-parse", "--abbrev-ref", "@{u}"]), branch.name);
 }
 
 #[test]
