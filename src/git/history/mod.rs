@@ -9,7 +9,7 @@ mod filter;
 pub(super) mod read;
 mod tag;
 
-pub use edit::{EditPlan, HistoryEdit, HistoryOperation, history_edits};
+pub use edit::{EditPlan, HistoryEdit, HistoryOperation, can_stage_commit_file, history_edits};
 pub use filter::{BranchSearch, HistoryFilter, RefScope};
 pub use tag::TagAction;
 

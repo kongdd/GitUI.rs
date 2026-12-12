@@ -10,6 +10,9 @@ use gitui_rs::git::{
 use gitui_rs::history_graph::HistoryGraph;
 use tempfile::{TempDir, tempdir};
 
+#[path = "git/stage_commit_file.rs"]
+mod stage_commit_file;
+
 struct Repo {
     _dir: TempDir,
     repo: Repository,

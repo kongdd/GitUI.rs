@@ -39,7 +39,7 @@ use super::{
 };
 use crate::{CloseRepository, NextFile, OpenSettings, PreviousFile, Refresh};
 
-fn git(path: &Path, args: &[&str]) -> String {
+pub(in crate::workspace) fn git(path: &Path, args: &[&str]) -> String {
     let output = Command::new("git").current_dir(path).args(args).output().unwrap();
     assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8(output.stdout).unwrap()

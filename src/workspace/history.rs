@@ -1,11 +1,11 @@
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use anyhow::{Context as _, Result};
 use gitui_rs::git::{
     CommitSummary, RefGroup, Repository,
     history::{
         BranchAction, BranchSearch, CommitAction, EditPlan, HistoryBranch, HistoryEdit,
-        HistoryFilter, RefScope, ResetMode,
+        HistoryFilter, RefScope, ResetMode, can_stage_commit_file,
     },
 };
 use gpui::{App, AppContext, ClipboardItem, Context, Modifiers, SharedString, Window, prelude::*};
@@ -65,6 +65,19 @@ pub(super) struct HistoryTarget {
 }
 
 impl HistoryTarget {
+    pub fn for_stage_file(tree: &Worktree) -> Option<Self> {
+        let Page::Commit(index) = tree.page else { return None };
+        let catalog = &tree.catalog;
+        (catalog.history_loaded
+            && can_stage_commit_file(
+                catalog.commits.get(index),
+                catalog.head.as_deref(),
+                &catalog.status,
+                catalog.operation,
+            ))
+        .then(|| Self { repo: tree.repo.clone(), catalog: catalog.clone(), index })
+    }
+
     pub fn commit(&self) -> &CommitSummary {
         &self.catalog.commits[self.index]
     }
@@ -80,6 +93,7 @@ impl HistoryTarget {
 #[derive(Clone)]
 pub(super) enum HistoryRequest {
     Commit(CommitAction),
+    StageFile(PathBuf),
     Edit(EditPlan),
     Branch(BranchAction, HistoryBranch),
     HideBranches,
@@ -442,6 +456,14 @@ impl HistoryRequest {
                 ),
                 "Rewrite History",
             ),
+            Self::StageFile(path) => (
+                "Move File to Staged?".into(),
+                format!(
+                    "Rewrite the latest local commit and move the changes for {} to Staged. Existing edits are kept.\n\nThe remote is not changed. If the commit was pushed, updating the remote requires a separate push --force-with-lease.",
+                    path.display()
+                ),
+                "Move to Staged",
+            ),
             Self::Commit(CommitAction::Reset(mode)) => (
                 format!("Reset {}?", target.catalog.status.branch),
                 if *mode == ResetMode::Hard {
@@ -474,6 +496,11 @@ impl HistoryRequest {
                 target.catalog.head.as_deref(),
                 target.catalog.status.local_branch(),
                 value,
+            ),
+            Self::StageFile(path) => repo.stage_commit_file(
+                target.commit().id(),
+                target.catalog.status.local_branch().context("No current branch to rewrite.")?,
+                &path,
             ),
             Self::Edit(plan) => repo.edit_history(&plan, value),
             Self::Branch(action, branch) => repo.act_on_branch(action, &branch, value),

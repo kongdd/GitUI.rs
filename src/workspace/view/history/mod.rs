@@ -2,6 +2,7 @@ mod graph;
 mod menu;
 mod tag_menu;
 
+pub(super) use menu::with_history_request;
 pub(super) use tag_menu::tag_context_menu;
 
 use chrono::{DateTime, Local};

@@ -30,17 +30,18 @@ impl Repository {
         let mut rewritten = HashMap::new();
         for id in std::iter::once(target).chain(descendants.lines()) {
             let message = (id == target).then_some(message.as_bytes());
-            let commit = self.reword_commit(id, &rewritten, message, sign)?;
+            let commit = self.rewrite_commit(id, &rewritten, message, None, sign)?;
             rewritten.insert(id, commit);
         }
         rewritten.remove(head).context("No commits to rewrite.")
     }
 
-    fn reword_commit(
+    pub(super) fn rewrite_commit(
         &self,
         id: &str,
         rewritten: &HashMap<&str, String>,
         message: Option<&[u8]>,
+        new_tree: Option<&str>,
         sign: bool,
     ) -> Result<String> {
         let metadata = self.run([
@@ -69,7 +70,7 @@ impl Repository {
         let args = ["-c", "i18n.commitEncoding=UTF-8", "commit-tree"]
             .map(OsStr::new)
             .into_iter()
-            .chain([git_os_str(tree)?])
+            .chain([git_os_str(new_tree.map_or(tree, str::as_bytes))?])
             .chain(parents.flat_map(|id| ["-p", id]).map(OsStr::new))
             .chain(sign.then_some(OsStr::new("-S")))
             .chain(["-F", "-"].map(OsStr::new));
@@ -82,7 +83,7 @@ impl Repository {
         Ok(text(&finish(output, false)?).trim_end().to_owned())
     }
 
-    fn sign_rewritten_commits(&self) -> Result<bool> {
+    pub(super) fn sign_rewritten_commits(&self) -> Result<bool> {
         let output = self.output(["config", "--get", "--type=bool", "commit.gpgsign"])?;
         if output.status.code() == Some(1) && output.stderr.is_empty() {
             return Ok(false);

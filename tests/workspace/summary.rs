@@ -9,15 +9,65 @@ use gitui_rs::{
     patch::Preview,
 };
 use gpui::{
-    App, ListOffset, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point,
-    px, rgb,
+    App, ListOffset, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    TestAppWindow, point, px, rgb,
 };
+use gpui_component::Root;
 use tempfile::tempdir;
 
 use crate::workspace::{
     FilePreview, HunkTarget, Tab,
-    tests::{commit_file, fills, inspect, open_workspace, repository, update},
+    tests::{commit_file, fills, git, inspect, open_workspace, repository, update},
 };
+
+use super::{FILE_ROW_HEIGHT, Page};
+
+#[test]
+fn committed_file_menu_moves_pushed_head_changes_to_staged_locally() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    let origin = tempdir().unwrap();
+    git(origin.path(), &["init", "--bare"]);
+    git(&repo, &["remote", "add", "origin", origin.path().to_str().unwrap()]);
+    commit_file(&repo, "first\n", "First commit");
+    commit_file(&repo, "second\n", "Older commit");
+    commit_file(&repo, "third\n", "Latest commit");
+    git(&repo, &["push", "--set-upstream", "origin", "main"]);
+    let published = git(&repo, &["rev-parse", "HEAD"]);
+    let (app, mut window) = open_workspace(dir.path(), vec![repo.clone()]);
+    app.run_until_parked();
+
+    let right_click_file = |window: &mut TestAppWindow<Root>| {
+        window.draw();
+        let click = inspect(window, |this, _| {
+            let summary = &this.tab().unwrap().summary;
+            let bounds = summary.state.bounds_for_item(summary.file_row(0)).unwrap();
+            point(bounds.left() + px(48.), bounds.top() + px(FILE_ROW_HEIGHT / 2.))
+        });
+        window.simulate_click(click, MouseButton::Right);
+        fills(window, rgb(0xfcfcfd).into()).len()
+    };
+    update(&mut window, |this, window, cx| this.navigate(Page::Commit(1), window, cx));
+    assert_eq!(right_click_file(&mut window), 0);
+    update(&mut window, |this, window, cx| this.navigate(Page::Commit(0), window, cx));
+    assert_eq!(right_click_file(&mut window), 1);
+    window.simulate_keystrokes("down enter");
+    app.run_until_parked();
+    assert!(app.has_pending_prompt());
+    app.simulate_prompt_answer("Move to Staged");
+    app.run_until_parked();
+
+    inspect(&window, |this, _| {
+        let tree = this.tree().unwrap();
+        assert!(tree.page == Page::Working);
+        assert_eq!(tree.catalog.status.changes[0].area, Area::Staged);
+        assert_eq!(tree.catalog.status.changes[0].file.path.to_str(), Some("file.txt"));
+    });
+    assert_ne!(git(&repo, &["rev-parse", "HEAD"]), published);
+    assert_eq!(git(&repo, &["rev-parse", "origin/main"]), published);
+    assert_eq!(git(origin.path(), &["rev-parse", "refs/heads/main"]), published);
+    assert_eq!(right_click_file(&mut window), 0);
+}
 
 #[test]
 fn commit_details_support_caret_navigation_and_multiline_copy() {

@@ -16,14 +16,17 @@ use gpui::{
 use gpui_component::{
     ActiveTheme,
     button::{ButtonCustomVariant, ButtonVariants},
-    menu::ContextMenuExt,
+    menu::{ContextMenuExt, PopupMenuItem},
 };
 
 use super::{
     ChangeSelection, MUTED, PAPER, UNTRACKED, Workspace, Worktree, changes::action_button, column,
-    diff, disclosure, line_counts, notice, row, scroll,
+    diff, disclosure, history::with_history_request, line_counts, notice, row, scroll,
 };
-use crate::workspace::{FilePreview, HunkTarget};
+use crate::workspace::{
+    FilePreview, HunkTarget,
+    history::{HistoryRequest, HistoryTarget},
+};
 
 pub(super) const FILE_ROW_HEIGHT: f32 = 36.;
 const RENAME_ARROW: &str = " → ";
@@ -76,13 +79,13 @@ impl Workspace {
         index: usize,
         pin: Option<gpui::Pixels>,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> AnyElement {
         let (file, _) = tree.file(index);
         let collapsible = tree.detail_file.is_none();
         let expanded = tree.previews.is_expanded(index);
         let background = rgb(file_background(file));
         let highlight = background.blend(rgb(0xffffff).opacity(0.5));
-        row()
+        let header = row()
             .id(("file-header", index))
             .when(collapsible, |row| {
                 row.focusable()
@@ -125,7 +128,22 @@ impl Workspace {
                     .child(file_identity(file))
                     .when_some(file.stats, |label, stats| label.child(line_counts(stats))),
             )
-            .children(self.change_actions(ChangeSelection::File(index), cx))
+            .children(self.change_actions(ChangeSelection::File(index), cx));
+        let Some(target) = HistoryTarget::for_stage_file(tree).filter(|_| !self.busy) else {
+            return header.into_any_element();
+        };
+        let workspace = cx.weak_entity();
+        let request = HistoryRequest::StageFile(file.path.clone());
+        header
+            .context_menu(move |menu, _, _| {
+                menu.item(with_history_request(
+                    PopupMenuItem::new("Move to Staged…"),
+                    workspace.clone(),
+                    target.clone(),
+                    request.clone(),
+                ))
+            })
+            .into_any_element()
     }
 
     fn patch_preview(

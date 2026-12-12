@@ -1,4 +1,7 @@
 mod reword;
+mod stage_file;
+
+pub use stage_file::can_stage_commit_file;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -314,8 +317,12 @@ done
     }
 
     fn verify_edit_target(&self, plan: &EditPlan) -> Result<()> {
+        self.verify_history_target(&plan.head, plan.branch.as_deref())
+    }
+
+    fn verify_history_target(&self, head: &str, branch: Option<&str>) -> Result<()> {
         ensure!(
-            self.head_id()?.as_deref() == Some(&plan.head) && self.current_branch()? == plan.branch,
+            self.head_id()?.as_deref() == Some(head) && self.current_branch()?.as_deref() == branch,
             "HEAD or the current branch changed. Reopen the menu and try again."
         );
         ensure!(self.history_operation()?.is_none(), "Finish the current Git operation first.");

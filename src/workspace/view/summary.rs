@@ -277,13 +277,13 @@ impl Workspace {
         bounds: Bounds<Pixels>,
         compact: bool,
         cx: &Context<Self>,
-    ) -> Option<(Pixels, Stateful<Div>)> {
+    ) -> Option<(Pixels, Div)> {
         let tab = self.tab()?;
         let (index, y, pin) = tab.summary.pinned_file(bounds, compact)?;
         if !tab.tree.previews.is_expanded(index) {
             return None;
         }
-        Some((y, self.file_header(&tab.tree, index, Some(pin), cx)))
+        Some((y, div().child(self.file_header(&tab.tree, index, Some(pin), cx))))
     }
 
     pub(super) fn toggle_group_diffs(&mut self, row: usize, cx: &mut Context<Self>) {

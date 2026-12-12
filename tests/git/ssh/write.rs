@@ -102,6 +102,24 @@ fn stages_unstages_and_commits_over_ssh() {
 }
 
 #[test]
+fn moves_a_committed_addition_to_staged_over_ssh() {
+    let (_temp, repo) = worktree();
+    commit_round_trip(&repo);
+    let head = repo.head_id().unwrap().unwrap();
+    let path = Path::new("untracked ' other\t\nfile");
+
+    repo.stage_commit_file(&head, "main", path).unwrap();
+
+    let commit = repo.head_summary().unwrap().unwrap();
+    assert_eq!(commit.files.len(), 3);
+    assert_eq!(commit.subject, "Remote's subject");
+    let changes = repo.changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].area, Area::Staged);
+    assert_eq!(changes[0].file.path, path);
+}
+
+#[test]
 fn ssh_commits_use_remote_hooks_and_support_amend_and_no_verify() {
     let (_temp, repo) = worktree();
     let hooks = repo.root().join(".git/hooks");

@@ -232,15 +232,23 @@ impl HistoryMenu {
     }
 
     fn with_request(&self, item: PopupMenuItem, request: HistoryRequest) -> PopupMenuItem {
-        let (workspace, target) = (self.workspace.clone(), self.target.clone());
-        item.on_click(move |_, window, cx| {
-            let (target, request, workspace) = (target.clone(), request.clone(), workspace.clone());
-            window.defer(cx, move |window, cx| {
-                let _ = workspace
-                    .update(cx, |this, cx| this.history_request(target, request, window, cx));
-            });
-        })
+        with_history_request(item, self.workspace.clone(), self.target.clone(), request)
     }
+}
+
+pub(in crate::workspace::view) fn with_history_request(
+    item: PopupMenuItem,
+    workspace: WeakEntity<Workspace>,
+    target: HistoryTarget,
+    request: HistoryRequest,
+) -> PopupMenuItem {
+    item.on_click(move |_, window, cx| {
+        let (target, request, workspace) = (target.clone(), request.clone(), workspace.clone());
+        window.defer(cx, move |window, cx| {
+            let _ =
+                workspace.update(cx, |this, cx| this.history_request(target, request, window, cx));
+        });
+    })
 }
 
 fn reset_item(mode: ResetMode) -> PopupMenuItem {
