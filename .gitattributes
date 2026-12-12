@@ -1,3 +1,6 @@
+# Embedded verbatim and executed by the remote POSIX shell.
+src/git/ssh/worktree.sh text eol=lf
+
 # The Herdr updater compares these embedded files against release fingerprints.
 herdr/*.js text eol=lf
 herdr/mod.json text eol=lf
