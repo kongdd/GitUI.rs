@@ -7,7 +7,11 @@
 - 右键菜单按当前位置和选中项显示。每个命令都应有明确用途；测试同时覆盖应显示和应隐藏的场景。
 - 测试放到tests文件夹
 - Git 提交须有简明标题和正文（Description）。正文分点说明具体改动、影响及验证结果，不得只写标题。
-- 本地安装一律使用非试用版（`--no-trial`）。功能改完并通过测试后，运行 `SIGN_IDENTITY=C55E3DD5B11F4C85BC2EB19BE408E19E69F2E90C ./scripts/deploy-app.sh --no-trial`，签名安装并重启。
-- 优先使用上述 `Mac Helper Local Signing`。若该证书不在 `security find-identity -v -p codesigning` 的有效签名列表中，改用 `K380 Local Code Signing`：`SIGN_IDENTITY=A3DA5DE3DB15253DCDC39B7359B79E1498E8EC6F ./scripts/deploy-app.sh --no-trial`。
+- 弃用 `Mac Helper Local Signing` 和 `K380 Local Code Signing`，不得用作备用签名。
+- 本地安装仅使用 `KongDD Code Signing`。签名前用 `security find-identity -v -p codesigning` 核对指纹；不可用时停止并告知用户，不自动换证。
+- 功能改完并通过测试后，运行 `SIGN_IDENTITY=889212A448F34BC42B2424035BB9485DE4942F52 ./scripts/deploy-app.sh --no-trial`，签名安装非试用版并重启。
 - CI 发布构建启用 `--features trial`，不得使用不限期开发版作为发布产物。
 - 签名安装使用 `./scripts/build-app.sh`；后台签名遇到钥匙串交互错误时，在 macOS Terminal 执行并授权，不要改用临时签名覆盖正式版。
+- 本地打包默认运行 `./scripts/build-app.sh --no-trial`，与试用版分开命名，互不覆盖。
+- 制作 macOS 安装包时，`.app` 和 `.dmg` 均用 `KongDD Code Signing` 自签。无需 Apple Developer ID、公证或再次确认；其他 Mac 首次打开时可能收到安全提示。
+- 用 `codesign --verify --strict` 验证两者签名，再用 `hdiutil verify` 校验镜像。通过后立即将 `.dmg` 复制到 `/mnt/o/Web/`，用 `cmp` 核对副本并报告完整路径。校验失败或目录不可用时停止并报错。

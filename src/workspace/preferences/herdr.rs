@@ -25,7 +25,7 @@ impl Installer {
             .gap_3()
             .text_sm()
             .child(
-                "Add “Open in GitUI” to Changes and “Copy Address” to the Agents menu. \
+                "Add GitUI to the tab bar, status bar and Changes panel, and “Copy Address” to the Agents menu. \
                  Herdr switches to a copy of your layout and keeps the original.",
             )
             .child(

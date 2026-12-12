@@ -1,10 +1,15 @@
-//! Install the GitUI button and HC address menu in a copy of a Herdr layout.
+//! Install GitUI controls and the HC address menu in a copy of a Herdr layout.
 
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod layout;
 mod sidebar;
+#[cfg(windows)]
+mod windows;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::error::Error;
 use std::fs::{self, OpenOptions};
@@ -15,7 +20,7 @@ use tempfile::NamedTempFile;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-const USAGE: &str = "Usage: herdr-gitui --install\n       herdr-gitui [layout (default: main)] [--gitui <launcher executable>]\n       herdr-gitui --update";
+const USAGE: &str = "Usage: herdr-gitui [--install] [--gitui <launcher executable>]\n       herdr-gitui <layout> [--gitui <launcher executable>]\n       herdr-gitui --update";
 const MANAGED: &str = ".gitui-managed";
 // The first installer (16518b7) did not write a manifest.
 const LEGACY_MANIFEST: &str = concat!(
@@ -61,42 +66,6 @@ fn launcher(path: &Path) -> Result<String> {
         return Err(format!("not an executable launcher: {}", path.display()).into());
     }
     Ok(path.to_str().ok_or("launcher path is not valid UTF-8")?.into())
-}
-
-fn add_button(node: &mut Value, button: &Value, found: &mut bool) -> Result<()> {
-    let node = node.as_object_mut().ok_or("layout node must be an object")?;
-    if matches!(node.get("id").and_then(Value::as_str), Some("gitui-button" | "gitui-changes")) {
-        return Err("layout already contains GitUI blocks".into());
-    }
-    let kind = node.get("content").and_then(|content| content["mod"].as_str());
-    let is_changes = matches!(kind, Some("changes" | "zed-changes"));
-    if let Some(children) = node.get_mut("children") {
-        let children = children.as_array_mut().ok_or("layout children must be an array")?;
-        if is_changes && !children.is_empty() {
-            return Err("Changes panel unexpectedly has children".into());
-        }
-        for child in children {
-            add_button(child, button, found)?;
-        }
-    }
-    if is_changes {
-        if *found {
-            return Err("expected exactly one Changes panel".into());
-        }
-        *found = true;
-        let content = node.shift_remove("content").unwrap();
-        // Keep the outer id so the existing Changes toggle still selects this panel.
-        node.insert("type".into(), json!("column"));
-        node.insert("resizable".into(), json!(false));
-        node.insert(
-            "children".into(),
-            json!([
-                {"id": "gitui-button", "type": "block", "size": {"px": 32}, "content": button},
-                {"id": "gitui-changes", "type": "block", "content": content},
-            ]),
-        );
-    }
-    Ok(())
 }
 
 fn write_new(path: &Path, data: &[u8]) -> Result<()> {
@@ -169,38 +138,26 @@ fn update_mod(dir: &Path, files: &Files) -> Result<bool> {
     Ok(true)
 }
 
-fn plugin_layout(layouts: &Path, name: &str, gitui: Option<&Path>) -> Result<Value> {
+fn source_layout(layouts: &Path, name: &str) -> Result<Value> {
     if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', ':']) {
         return Err("pass a layout name, not a path".into());
     }
     let source = layouts.join(format!("{name}.json"));
     let data = fs::read(&source).map_err(|err| format!("{}: {err}", source.display()))?;
-    let mut layout =
-        serde_json::from_slice(&data).map_err(|err| format!("{}: {err}", source.display()))?;
-    let mut button = json!({"mod": "gitui"});
-    if let Some(path) = gitui {
-        button["props"] = json!({"gitui": launcher(path)?});
-    }
-    let mut found = false;
-    add_button(&mut layout, &button, &mut found)?;
-    if !found {
-        return Err(format!(
-            "Layout {name:?} has no Changes panel. Select a layout with Changes in Herdr and retry."
-        )
-        .into());
-    }
-    Ok(layout)
+    serde_json::from_slice(&data).map_err(|err| format!("{}: {err}", source.display()).into())
 }
 
 fn install(home: &Path, name: &str, gitui: Option<&Path>) -> Result<String> {
     let layouts = home.join("layouts");
-    let previous = plugin_layout(&layouts, name, gitui)?;
-    let mut layout = previous.clone();
-    let mut lists = BTreeSet::new();
-    sidebar::connect(&mut layout, &mut lists);
+    let mut layout = source_layout(&layouts, name)?;
     let target_name = format!("{name}-gitui");
     let target = layouts.join(format!("{target_name}.json"));
-    let existing = existing_layout(&target, &layout, &previous)?;
+    let existing = existing_layout(&target)?;
+    let mut button = json!({"mod": "gitui"});
+    if let Some(path) = gitui {
+        button["props"] = json!({"gitui": launcher(path)?});
+    }
+    let lists = layout::configure(&mut layout, &button, existing.as_ref())?;
 
     let mods = home.join("mods");
     let mut packages = vec![(mods.join("gitui"), gitui_files())];
@@ -226,15 +183,13 @@ fn install(home: &Path, name: &str, gitui: Option<&Path>) -> Result<String> {
     Ok(target_name)
 }
 
-// Only migrate an exact copy of the old button-only layout, never a user's edits.
-fn existing_layout(target: &Path, layout: &Value, previous: &Value) -> Result<Option<Value>> {
+fn existing_layout(target: &Path) -> Result<Option<Value>> {
     if !target.try_exists()? {
         return Ok(None);
     }
     if !target.is_symlink()
         && target.is_file()
         && let Ok(old) = serde_json::from_slice::<Value>(&fs::read(target)?)
-        && (&old == layout || &old == previous)
     {
         return Ok(Some(old));
     }
@@ -300,14 +255,23 @@ fn active_layout(cli: &Path) -> Option<String> {
     status["layout"].as_str().map(str::to_owned)
 }
 
-fn auto_install(home: &Path, gitui: Option<PathBuf>) -> Result<()> {
+fn standalone_launcher() -> Option<PathBuf> {
+    #[cfg(windows)]
+    return windows::select_launcher();
+    #[cfg(target_os = "macos")]
+    {
+        let path = PathBuf::from("/Applications/GitUI.app/Contents/MacOS/gitui-launcher");
+        path.is_file().then_some(path)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    None
+}
+
+fn auto_install(home: &Path, gitui: Option<PathBuf>, standalone: bool) -> Result<String> {
     let layouts = home.join("layouts");
     if !layouts.is_dir() {
         return Err("Open Herdr App once to create its layouts, then try again.".into());
     }
-    let gitui = gitui
-        .or_else(|| on_path("gitui-launcher"))
-        .ok_or("Missing gitui-launcher. Install the full GitUI package and try again.")?;
     let cli = herdr_cli();
     let active = cli.as_deref().and_then(active_layout);
     let name = match active.as_deref() {
@@ -315,6 +279,16 @@ fn auto_install(home: &Path, gitui: Option<PathBuf>) -> Result<()> {
         None if layouts.join("main-graph.json").is_file() => "main-graph",
         None => "main",
     };
+    let gitui = gitui
+        .or_else(|| {
+            let saved = source_layout(&layouts, &format!("{name}-gitui")).ok()?;
+            layout::launcher(&saved).map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file())
+        })
+        .or_else(|| on_path("gitui-launcher"))
+        .or_else(|| standalone.then(standalone_launcher).flatten())
+        .ok_or(
+            "Missing gitui-launcher. Install GitUI or put this installer beside gitui-launcher.",
+        )?;
     let target = install(home, name, Some(&gitui))?;
     let switched = active.as_ref() == Some(&target)
         || cli.is_some_and(|cli| {
@@ -324,14 +298,13 @@ fn auto_install(home: &Path, gitui: Option<PathBuf>) -> Result<()> {
                 .is_ok_and(|output| output.status.success())
         });
     if switched {
-        println!("Installed and enabled in {target}.");
+        Ok(format!("Installed and enabled in {target}."))
     } else {
-        println!("Installed. Select the {target} layout in Herdr to enable the plugin.");
+        Ok(format!("Installed. Select the {target} layout in Herdr to enable the plugin."))
     }
-    Ok(())
 }
 
-fn run() -> Result<()> {
+fn run(standalone: bool) -> Result<String> {
     let mut layout = None;
     let mut gitui = None;
     let mut args = env::args_os().skip(1).peekable();
@@ -339,15 +312,13 @@ fn run() -> Result<()> {
         if args.next().is_some() {
             return Err(USAGE.into());
         }
-        return update(&app_home()?.join("mods"));
+        update(&app_home()?.join("mods"))?;
+        return Ok(String::new());
     }
     let auto = args.next_if(|arg| arg == "--install").is_some();
     while let Some(arg) = args.next() {
         match arg.to_str() {
-            Some("-h" | "--help") => {
-                println!("{USAGE}");
-                return Ok(());
-            }
+            Some("-h" | "--help") => return Ok(USAGE.into()),
             Some("--gitui") if gitui.is_none() => {
                 gitui = Some(PathBuf::from(args.next().ok_or("--gitui requires a path")?));
             }
@@ -364,17 +335,29 @@ fn run() -> Result<()> {
         launcher.is_file().then_some(launcher)
     });
     let home = app_home()?;
-    if auto {
-        return auto_install(&home, gitui);
+    if let Some(name) = layout {
+        let target = install(&home, &name, gitui.as_deref())?;
+        return Ok(format!(
+            "Installed. Activate with: herdr-app do layout.switch --name {target:?}"
+        ));
     }
-    let target = install(&home, layout.as_deref().unwrap_or("main"), gitui.as_deref())?;
-    println!("Installed. Activate with: herdr-app do layout.switch --name {target:?}");
-    Ok(())
+    auto_install(&home, gitui, standalone)
 }
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
+    let standalone = env::args_os().len() == 1;
+    let result = run(standalone);
+    #[cfg(windows)]
+    if standalone {
+        windows::show(&result);
+    }
+    match result {
+        Ok(message) => {
+            if !message.is_empty() {
+                println!("{message}");
+            }
+            ExitCode::SUCCESS
+        }
         Err(err) => {
             eprintln!("herdr-gitui: {err}");
             ExitCode::FAILURE
