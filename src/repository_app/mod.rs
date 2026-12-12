@@ -17,6 +17,17 @@ mod ssh;
 
 pub use review::{ReviewEditor, ReviewTarget};
 
+pub fn install_herdr_plugin() -> Result<String> {
+    let installer = std::env::current_exe()?
+        .with_file_name(format!("herdr-gitui{}", std::env::consts::EXE_SUFFIX));
+    let output =
+        crate::process::command(&installer).arg("--install").output().with_context(|| {
+            format!("Cannot run {}. Install the full GitUI package.", installer.display())
+        })?;
+    ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr).trim());
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
 pub const VSCODE_BUNDLE_ID: &str = "com.microsoft.VSCode";
 pub const ZED_BUNDLE_ID: &str = "dev.zed.Zed";
 pub const REX_BUNDLE_ID: &str = "com.superlogical.rex";

@@ -52,6 +52,78 @@ fn default_install_embeds_mod_and_leaves_source_intact() {
     }
 }
 
+fn sidebar(home: &Path, name: &str, rows: &str) {
+    let dir = home.join("mods").join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("mod.json"), r#"{"place":"none"}"#).unwrap();
+    fs::write(dir.join("main.js"), rows).unwrap();
+}
+
+#[test]
+fn installs_address_menu_only_on_agent_rows_and_updates_the_managed_copy() {
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    let rows =
+        r#"row.id(`ag-${a.address}`); child.id(`sub-${k.address}`); pin.id(`pin-${a.address}`);"#;
+    sidebar(home, "agents", rows);
+    let original = format!(r#"{{"children":[{{"content":{{"mod":"agents"}}}},{MAIN}]}}"#);
+    source(home, "custom", &original);
+    let install = || installer(home).arg("custom").output().unwrap();
+    assert!(install().status.success());
+    let mut layout = read_layout(home, "custom-gitui");
+    assert_eq!(layout["children"][0]["content"]["mod"], "gitui-agents");
+    assert_eq!(fs::read_to_string(home.join("layouts/custom.json")).unwrap(), original);
+    assert_eq!(fs::read_to_string(home.join("mods/agents/main.js")).unwrap(), rows);
+    let dir = home.join("mods/gitui-agents");
+    let script = dir.join("main.js");
+    let installed = fs::read_to_string(&script).unwrap();
+    assert!(installed.contains(r#".on_mouse_down("right", addressMenu(a.address))"#));
+    assert!(installed.contains("addressMenu(k.address)"));
+    assert!(installed.contains("pin.id(`pin-${a.address}`);"));
+    assert_eq!(
+        fs::read(dir.join("gitui-address.js")).unwrap(),
+        include_bytes!("../herdr/address.js")
+    );
+
+    // Reinstall over the exact layout produced by the old button-only installer.
+    layout["children"][0]["content"]["mod"] = json!("agents");
+    source(home, "custom-gitui", &layout.to_string());
+    assert!(install().status.success());
+    assert_eq!(read_layout(home, "custom-gitui")["children"][0]["content"]["mod"], "gitui-agents");
+
+    sidebar(home, "agents", &format!("// new version\n{rows}"));
+    assert!(installer(home).arg("--update").output().unwrap().status.success());
+    assert!(fs::read_to_string(&script).unwrap().contains("// new version"));
+    fs::write(&script, "local edit").unwrap();
+    assert!(!install().status.success());
+    assert_eq!(fs::read_to_string(script).unwrap(), "local edit");
+}
+
+#[test]
+fn sheet_sidebar_preserves_spaces_and_adds_the_menu_to_helpers() {
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    let block = |part| json!({"content":{"mod":"sheet-side","props":{"part":part}}});
+    let changes: Value = serde_json::from_str(MAIN).unwrap();
+    let layout = json!({"children":[block("spaces"),block("agents"),changes]});
+    source(home, "main", &layout.to_string());
+    sidebar(home, "sheet-side", "import './agents.js';");
+    let rows = home.join("mods/sheet-side/agents.js");
+    fs::write(&rows, "unknown row format").unwrap();
+    assert!(!installer(home).output().unwrap().status.success());
+    assert!(!home.join("mods/gitui").exists());
+    assert!(!home.join("layouts/main-gitui.json").exists());
+    fs::write(rows, "row.id(`agent-${a.address}`); child.id(`helper-${parent}-${k.address}`);")
+        .unwrap();
+    assert!(installer(home).output().unwrap().status.success());
+    let installed = read_layout(home, "main-gitui");
+    assert_eq!(installed["children"][0], block("spaces"));
+    assert_eq!(installed["children"][1]["content"]["mod"], "gitui-sheet-side");
+    let script = fs::read_to_string(home.join("mods/gitui-sheet-side/agents.js")).unwrap();
+    assert!(script.contains("addressMenu(a.address)"));
+    assert!(script.contains("addressMenu(k.address)"));
+}
+
 #[test]
 fn installer_finds_the_launcher_next_to_it() {
     let temp = tempdir().unwrap();
@@ -64,6 +136,101 @@ fn installer_finds_the_launcher_next_to_it() {
     let layout = read_layout(home, "main-graph-gitui");
     let path = Path::new(layout["children"][0]["content"]["props"]["gitui"].as_str().unwrap());
     assert_eq!(path.canonicalize().unwrap(), launcher.canonicalize().unwrap());
+}
+
+#[cfg(unix)]
+fn auto_installer(home: &Path) -> Command {
+    use std::os::unix::fs::PermissionsExt;
+
+    let cli = home.join("herdr-app");
+    fs::write(
+        &cli,
+        r#"#!/bin/sh
+case "$1" in
+    status) [ -f status ] && read -r line < status && echo "$line" ;;
+    do) [ -f status ] && [ "$2" = layout.switch ] && [ "$3" = --name ] &&
+        [ -f "layouts/$4.json" ] && [ -f mods/gitui/main.js ] && echo "$4" > switched ;;
+    *) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::copy(&cli, home.join("gitui-launcher")).unwrap();
+    let mut command = installer(home);
+    command.arg("--install").env("PATH", home);
+    command
+}
+
+#[cfg(unix)]
+#[test]
+fn one_click_installs_and_switches_once_even_when_retried() {
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    source(home, "my layout", MAIN);
+    let mut install = auto_installer(home);
+    for name in ["my layout", "my layout-gitui"] {
+        fs::write(home.join("status"), format!("{{\"layout\":\"{name}\"}}\n")).unwrap();
+        let output = install.output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("enabled"));
+        let switched = home.join("switched");
+        if name == "my layout" {
+            assert_eq!(fs::read_to_string(&switched).unwrap(), "my layout-gitui\n");
+            fs::remove_file(switched).unwrap();
+        } else {
+            assert!(!switched.exists());
+        }
+    }
+    assert!(!home.join("layouts/my layout-gitui-gitui.json").exists());
+    assert_eq!(fs::read_to_string(home.join("layouts/my layout.json")).unwrap(), MAIN);
+}
+
+#[cfg(unix)]
+#[test]
+fn offline_install_explains_activation_and_protects_custom_files() {
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    let mut install = auto_installer(home);
+    let output = install.output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Open Herdr App"));
+    source(home, "main", MAIN);
+    source(home, "main-graph", MAIN);
+    let output = install.output().unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Select the main-graph-gitui layout"));
+    assert!(!home.join("switched").exists());
+
+    let plugin = home.join("mods/gitui/main.js");
+    fs::write(&plugin, "custom").unwrap();
+    assert!(!install.output().unwrap().status.success());
+    assert_eq!(fs::read_to_string(plugin).unwrap(), "custom");
+}
+
+#[test]
+fn one_click_requires_a_launcher_before_writing_files() {
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    source(home, "main", MAIN);
+    let output = installer(home).arg("--install").env("PATH", home).output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("gitui-launcher"));
+    assert!(!home.join("mods").exists());
+    assert!(!home.join("layouts/main-gitui.json").exists());
+}
+
+#[test]
+fn managed_plugin_can_be_reused_without_overwriting_a_custom_layout() {
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    source(home, "main", MAIN);
+    source(home, "other", MAIN);
+    assert!(installer(home).output().unwrap().status.success());
+    assert!(installer(home).arg("other").output().unwrap().status.success());
+    source(home, "other-gitui", "{}");
+    assert!(!installer(home).arg("other").output().unwrap().status.success());
+    assert_eq!(read_layout(home, "other-gitui"), json!({}));
 }
 
 #[test]
