@@ -3,6 +3,7 @@ use std::{collections::HashSet, sync::Arc};
 use anyhow::Result;
 use gitui_rs::git::{
     CommitMode, CommitSummary, PendingStats, RefGroup, Reference, Repository, Status, SyncTargets,
+    WorktreeList,
     history::{HistoryFilter, HistoryOperation},
     ssh::LoadPhase,
 };
@@ -16,6 +17,8 @@ pub(super) struct Catalog {
     pub(super) pending_stats: PendingStats,
     pub(super) status_pending: bool,
     pub(super) locations: Arc<[RefGroup]>,
+    pub(super) worktrees: Option<Arc<WorktreeList>>,
+    pub(super) worktrees_error: Option<Arc<str>>,
     pub(super) commits: Arc<[CommitSummary]>,
     pub(super) commit_count: Option<usize>,
     pub(super) history_loaded: bool,
@@ -84,6 +87,11 @@ impl Catalog {
         read_status: impl FnOnce() -> Result<Arc<Status>>,
     ) -> Result<Self> {
         let locations = repo.locations()?;
+        let (worktrees, worktrees_error) = match repo.is_local().then(|| repo.worktrees()) {
+            Some(Ok(list)) => (Some(Arc::new(list)), None),
+            Some(Err(error)) => (None, Some(format!("Worktrees unavailable: {error:#}").into())),
+            None => (None, None),
+        };
         let operation = repo.history_operation()?;
         let author = repo.author_identity().ok();
         let sync = repo.sync_targets()?;
@@ -100,6 +108,8 @@ impl Catalog {
         Ok(Self {
             status_pending: false,
             locations: locations.into(),
+            worktrees,
+            worktrees_error,
             operation,
             has_remote_branches,
             author,
@@ -116,6 +126,8 @@ impl Catalog {
             status_pending: true,
             status,
             locations: Arc::default(),
+            worktrees: None,
+            worktrees_error: None,
             commits: Arc::default(),
             commit_count: None,
             history_loaded: false,

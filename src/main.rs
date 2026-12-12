@@ -23,6 +23,7 @@ actions!(
         OpenRepository,
         CloseRepository,
         OpenSettings,
+        CommandPalette,
         Refresh,
         Quit,
         PreviousFile,
@@ -84,6 +85,8 @@ fn main() {
                     MenuItem::action("Open Repository…", OpenRepository),
                     MenuItem::action("Close Repository Tab", CloseRepository),
                     MenuItem::action("Refresh", Refresh),
+                    MenuItem::separator(),
+                    MenuItem::action("Command Palette…", CommandPalette),
                 ],
             },
         ]);
@@ -132,10 +135,11 @@ fn check_trial() -> anyhow::Result<()> {
 }
 
 fn bind_shortcuts(cx: &mut App) {
-    let shortcuts: [(&str, Box<dyn gpui::Action>); 5] = [
+    let shortcuts: [(&str, Box<dyn gpui::Action>); 6] = [
         ("secondary-o", Box::new(OpenRepository)),
         ("secondary-w", Box::new(CloseRepository)),
         ("secondary-,", Box::new(OpenSettings)),
+        ("secondary-shift-p", Box::new(CommandPalette)),
         ("secondary-r", Box::new(Refresh)),
         ("secondary-q", Box::new(Quit)),
     ];

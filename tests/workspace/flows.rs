@@ -1,5 +1,10 @@
 #[path = "history_menu.rs"]
 mod history_menu;
+#[path = "linked_worktrees.rs"]
+mod linked_worktrees;
+#[cfg(target_os = "macos")]
+#[path = "worktree_scroll.rs"]
+mod worktree_scroll;
 
 use std::{
     fs,

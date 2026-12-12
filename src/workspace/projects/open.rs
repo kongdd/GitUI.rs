@@ -35,7 +35,7 @@ impl Workspace {
             window,
             cx,
             move |this, parent, window, cx| {
-                this.open_project(window, cx, move |settings| {
+                this.open_project(None, window, cx, move |settings| {
                     load_project(source.into_parent(&parent)?, settings)
                 });
             },
@@ -69,6 +69,7 @@ impl Workspace {
 
     fn open_project(
         &mut self,
+        warning: Option<String>,
         window: &Window,
         cx: &mut Context<Self>,
         load: impl FnOnce(&Settings) -> Result<Worktree> + Send + 'static,
@@ -78,11 +79,24 @@ impl Workspace {
             window,
             cx,
             move || load(&settings),
-            |this, tree, window, cx| {
+            move |this, tree, window, cx| {
                 let index = this.insert_tab(tree, window, cx);
                 this.show_opened(index, window, cx);
+                this.error = warning;
             },
         );
+    }
+
+    pub(in crate::workspace) fn open_added_worktree(
+        &mut self,
+        path: PathBuf,
+        warning: Option<String>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_project(warning, window, cx, move |settings| {
+            load_project(open_local(&path)?, settings)
+        });
     }
 
     pub(crate) fn open(
@@ -155,7 +169,7 @@ impl Workspace {
         );
     }
 
-    fn local_tab_index(&self, path: &Path) -> Option<usize> {
+    pub(in crate::workspace) fn local_tab_index(&self, path: &Path) -> Option<usize> {
         self.tabs.iter().position(|tab| tab.local_path() == Some(path))
     }
 
@@ -206,7 +220,7 @@ impl Workspace {
         {
             self.focus_open_tab(index, window, cx);
         } else {
-            self.open_project(window, cx, move |settings| {
+            self.open_project(None, window, cx, move |settings| {
                 Ok(ssh_first_page(repo, status, settings))
             });
         }

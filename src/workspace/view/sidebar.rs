@@ -20,6 +20,8 @@ const LOCATION_ROW_HEIGHT: f32 = 19.;
 const LOCATION_INDENT: f32 = 18.;
 const REMOTE_BRANCH_INDENT: f32 = 30.;
 
+mod worktrees;
+
 impl Workspace {
     pub(super) fn locations(&self, tree: &Worktree, window: &Window, cx: &Context<Self>) -> Div {
         let content = scroll("refs")
@@ -30,7 +32,13 @@ impl Workspace {
             )
             .children(
                 tree.catalog.locations.iter().map(|group| self.location_group(tree, group, cx)),
-            );
+            )
+            .when_some(tree.catalog.worktrees.as_deref(), |panel, list| {
+                panel.child(self.worktrees_group(tree, list, cx))
+            })
+            .when_some(tree.catalog.worktrees_error.as_deref(), |panel, error| {
+                panel.child(super::notice(error.to_owned()))
+            });
         self.sidebar(Sidebar::Locations, content, window, cx)
     }
 
