@@ -487,7 +487,16 @@ GITUI_REBASE_TODO="$todo" git "$@" </dev/null
         directory: &Path,
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
     ) -> Result<Output> {
-        ssh_output(&mut self.git_command(directory, args, r#"exec git "$@""#)?, CLONE_TIMEOUT)
+        // Append after configured helpers. Only the remote gh may supply missing credentials.
+        let script = r#"
+exec git -c 'credential.https://github.com.helper=!lookup() {
+    [ "$1" = get ] || return 0
+    PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+    command -v gh >/dev/null || return 0
+    GH_PROMPT_DISABLED=1 GH_DEBUG= gh auth git-credential get
+}; lookup' "$@"
+"#;
+        ssh_output(&mut self.git_command(directory, args, script)?, CLONE_TIMEOUT)
     }
 
     pub(super) fn worktree_output(

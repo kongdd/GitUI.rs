@@ -362,16 +362,6 @@ impl Repository {
         ensure!(urls.lines().count() == 1, "Remote deletion requires a single push URL.");
         let reference = format!("refs/heads/{name}");
         let lease = format!("--force-with-lease={reference}:{}", branch.id);
-        self.run([
-            "push",
-            "--no-mirror",
-            "--no-follow-tags",
-            "--recurse-submodules=no",
-            &lease,
-            "--",
-            remote,
-            &format!(":{reference}"),
-        ])?;
-        Ok(())
+        self.push_ref(remote, &format!(":{reference}"), Some(&lease))
     }
 }

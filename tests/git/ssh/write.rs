@@ -2,6 +2,7 @@ use super::*;
 use crate::git::{
     Change, ChangeSide, CommitMode, HunkAction,
     history::{HistoryEdit, HistoryOperation, history_edits},
+    text,
 };
 
 fn worktree() -> (tempfile::TempDir, Repository) {
@@ -264,6 +265,44 @@ fn edits_earlier_commits_and_controls_rebases_over_ssh() {
         assert_eq!(repo.recent_commits().unwrap().len(), 2);
         assert!(repo.changes().unwrap().is_empty());
     }
+}
+
+#[test]
+fn remote_sync_uses_remote_gh_only_as_a_fallback_for_github_https() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let ssh = mock_ssh(
+        home,
+        r#"export PATH="${0%/*}:$PATH" LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+unset GIT_ASKPASS SSH_ASKPASS"#,
+    );
+    let gh = home.join("gh");
+    fs::write(
+        &gh,
+        r#"#!/bin/sh
+[ "$*" = "auth git-credential get" ] && [ "$GH_PROMPT_DISABLED" = 1 ] || exit 1
+echo username=remote
+echo password=dummy
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
+    git(home, &["init", "-q"]);
+    let alias = |url: &str| format!("alias.lookup=!printf 'url={url}\\n\\n' | git credential fill");
+    let lookup = |url: &str| ssh.git_sync(home, ["-c", &alias(url), "lookup"]).unwrap();
+    let url = "https://github.com/org/repo.git";
+    assert!(text(&lookup(url).stdout).contains("username=remote"));
+    assert!(!lookup("https://example.org/repo.git").status.success());
+    assert!(!lookup("http://github.com/org/repo.git").status.success());
+
+    git(home, &["config", "credential.helper", "!echo username=first; echo password=dummy"]);
+    assert!(text(&lookup(url).stdout).contains("username=first"));
+
+    git(home, &["config", "--unset", "credential.helper"]);
+    fs::write(&gh, "#!/bin/sh\nexit 1\n").unwrap();
+    let repo = Repository { root: home.to_owned(), ssh: Some(ssh) };
+    let error = repo.sync_command(["-c", &alias(url), "lookup"]).unwrap_err();
+    assert!(error.to_string().contains("GitHub credentials unavailable on lab"));
 }
 
 #[test]

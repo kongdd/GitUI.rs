@@ -158,6 +158,14 @@ impl Repository {
         let (stderr, stdout) = (text(&output.stderr), text(&output.stdout));
         let detail = [stderr.trim_end(), stdout.trim_end()];
         let detail = detail.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+        if let Some(ssh) = &self.ssh
+            && stderr.contains("could not read Username for 'https://github.com'")
+        {
+            anyhow::bail!(
+                "GitHub credentials unavailable on {}. Check `gh auth status` or configure a Git credential helper on that host.\n{detail}",
+                ssh.host
+            );
+        }
         ensure!(!detail.is_empty(), "Git exited with {}", output.status);
         anyhow::bail!("{detail}")
     }
