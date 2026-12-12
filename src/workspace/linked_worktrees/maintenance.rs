@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use gitui_rs::git::{Repository, WorktreeAction, WorktreeEntry, WorktreeList};
+use gitui_rs::git::{Repository, WorktreeAction, WorktreeArchive, WorktreeEntry, WorktreeList};
 use gpui::{Context, PathPromptOptions, Window};
 
 use super::Workspace;
@@ -10,6 +10,8 @@ pub(in crate::workspace) enum SectionAction {
     Add,
     Repair,
     Prune,
+    Restore,
+    CleanExpired,
 }
 
 impl SectionAction {
@@ -21,6 +23,12 @@ impl SectionAction {
         if list.entries.iter().any(|e| e.prunable && !e.locked) {
             actions.push(Self::Prune);
         }
+        if !list.archives.is_empty() {
+            actions.push(Self::Restore);
+        }
+        if list.archives.iter().any(WorktreeArchive::expired) {
+            actions.push(Self::CleanExpired);
+        }
         actions
     }
 
@@ -29,6 +37,8 @@ impl SectionAction {
             Self::Add => "Add Worktree…",
             Self::Repair => "Repair Worktree…",
             Self::Prune => "Prune Worktrees…",
+            Self::Restore => "Restore Worktree Archive…",
+            Self::CleanExpired => "Clean Expired Worktree Archives…",
         }
     }
 }
@@ -56,6 +66,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(tree) = self.tree().filter(|t| self.can_manage_worktrees(&t.repo)) else { return };
+        let Some(list) = &tree.catalog.worktrees else { return };
         let repo = tree.repo.clone();
         match action {
             SectionAction::Add => self.show_add_worktree(window, cx),
@@ -84,6 +95,11 @@ impl Workspace {
                 .detach();
             }
             SectionAction::Prune => self.preview_prune(repo, window, cx),
+            SectionAction::Restore => self.choose_archive(&list.archives, window, cx),
+            SectionAction::CleanExpired => {
+                let expired = list.archives.iter().filter(|a| a.expired()).cloned().collect();
+                Self::confirm_cleanup(repo, expired, window, cx);
+            }
         }
     }
 
@@ -138,6 +154,69 @@ impl Workspace {
                         });
                     },
                 );
+            },
+        );
+    }
+
+    pub(in crate::workspace) fn confirm_restore(
+        &self,
+        archive: WorktreeArchive,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tree) = self.tree() else { return };
+        let repo = tree.repo.clone();
+        let detail = format!(
+            "{}\n\nRestore the Git registration, index and reflog, not deleted files. \
+             If the directory moved, run Repair Worktree afterwards.",
+            gitui_rs::external_path(archive.path()).display()
+        );
+        Self::confirm(
+            "Restore Worktree Archive?",
+            &detail,
+            "Restore",
+            window,
+            cx,
+            move |this, window, cx| {
+                this.run_maintenance("Restore Worktree Archive", repo, window, cx, move |repo| {
+                    repo.restore_worktree_archive(&archive)
+                });
+            },
+        );
+    }
+
+    fn confirm_cleanup(
+        repo: Repository,
+        expired: Vec<WorktreeArchive>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if expired.is_empty() {
+            return;
+        }
+        let paths = expired
+            .iter()
+            .map(|a| {
+                let date = chrono::DateTime::<chrono::Local>::from(a.modified());
+                format!(
+                    "{}  {}",
+                    date.format("%Y-%m-%d"),
+                    gitui_rs::external_path(a.path()).display()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let detail = format!("Only archives at least 30 days old will move to Trash.\n\n{paths}");
+        Self::confirm(
+            "Clean Expired Worktree Archives?",
+            &detail,
+            "Move to Trash",
+            window,
+            cx,
+            move |this, window, cx| {
+                this.run_maintenance("Clean Worktree Archives", repo, window, cx, move |repo| {
+                    repo.trash_worktree_archives(&expired, crate::workspace::trash::put)
+                });
             },
         );
     }

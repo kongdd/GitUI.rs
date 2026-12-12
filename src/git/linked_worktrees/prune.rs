@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use super::{HistoryOperation, Repository, git_output_path};
+use super::{HistoryOperation, Repository, archive::PREFIX, git_output_path};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct PrunePlan {
@@ -124,8 +124,7 @@ impl Repository {
         );
         // `git worktree prune` rescans every registration, including ones that
         // went missing after confirmation. Only detach the reviewed directories.
-        let archive =
-            tempfile::Builder::new().prefix("gitui-pruned-").tempdir_in(&plan.common)?.keep();
+        let archive = tempfile::Builder::new().prefix(PREFIX).tempdir_in(&plan.common)?.keep();
         for record in &plan.records {
             let target = archive.join(record.admin.file_name().context("Missing worktree ID")?);
             record.verify(&record.admin)?;

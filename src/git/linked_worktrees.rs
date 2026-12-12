@@ -9,14 +9,17 @@ use anyhow::{Context, Result, ensure};
 
 use super::{Repository, git_output_path, git_path, history::HistoryOperation, text};
 
+mod archive;
 mod maintenance;
 mod prune;
+pub use archive::WorktreeArchive;
 pub use prune::PrunePlan;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorktreeList {
     pub common_dir: PathBuf,
     pub entries: Vec<WorktreeEntry>,
+    pub archives: Vec<WorktreeArchive>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,7 +153,8 @@ impl Repository {
             // Keep broken rows visible but inactive. Actions report the exact error.
             let _ = entry.load_state(&common_dir);
         }
-        Ok(WorktreeList { common_dir, entries })
+        let archives = archive::list(&common_dir)?;
+        Ok(WorktreeList { common_dir, entries, archives })
     }
 
     pub fn add_worktree(

@@ -26,7 +26,8 @@ pub use diff::{ChangedFile, HunkAction, LineStats};
 pub use discard::RemovalPlan;
 pub use history::read::{CommitSummary, RefGroup, Reference};
 pub use linked_worktrees::{
-    AddedWorktree, PrunePlan, WorktreeAction, WorktreeCheckout, WorktreeEntry, WorktreeList,
+    AddedWorktree, PrunePlan, WorktreeAction, WorktreeArchive, WorktreeCheckout, WorktreeEntry,
+    WorktreeList,
 };
 pub use status::{
     Area, Change, ChangeGroup, ChangeStats, IndexAction, PendingStats, RemovalAction, Status,

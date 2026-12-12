@@ -179,8 +179,57 @@ fn palette_moves_a_worktree_and_prunes_only_after_confirmation() {
             let labels: Vec<_> = actions.iter().map(|action| action.label()).collect();
             assert_eq!(labels.contains(&"Repair Worktree…"), count == 3);
             assert_eq!(labels.contains(&"Prune Worktrees…"), count == 3);
+            assert_eq!(labels.contains(&"Restore Worktree Archive…"), count == 2);
+            assert!(!labels.contains(&"Clean Expired Worktree Archives…"));
         });
     }
+    for (answer, count) in [("Cancel", 2), ("Restore", 3)] {
+        palette(&mut window, "restore worktree");
+        select(&mut window, "missing");
+        app.run_until_parked();
+        assert!(app.has_pending_prompt());
+        app.simulate_prompt_answer(answer);
+        app.run_until_parked();
+        inspect(&window, |this, _| {
+            let list = this.tree().unwrap().catalog.worktrees.as_ref().unwrap();
+            assert_eq!(list.entries.len(), count);
+            assert_eq!(list.archives.is_empty(), count == 3);
+        });
+    }
+    assert!(!dir.path().join("missing").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn expired_archive_cleanup_can_be_cancelled_without_touching_the_trash() {
+    use std::{
+        fs,
+        time::{Duration, SystemTime},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let main = repository(&dir.path().join("main"));
+    commit_file(&main, "base\n", "base");
+    git(&main, &["worktree", "add", "--detach", "../old"]);
+    fs::remove_dir_all(dir.path().join("old")).unwrap();
+    let repo = gitui_rs::git::Repository::open(&main).unwrap();
+    repo.prune_worktrees(&repo.preview_worktree_prune().unwrap()).unwrap();
+    let batch = fs::read_dir(main.join(".git"))
+        .unwrap()
+        .flatten()
+        .find(|entry| entry.file_name().to_string_lossy().starts_with("gitui-pruned-"))
+        .unwrap()
+        .path();
+    let old = SystemTime::now() - Duration::from_secs(31 * 86400);
+    fs::File::open(batch).unwrap().set_modified(old).unwrap();
+    let (app, mut window) = open_workspace(dir.path(), vec![main]);
+    app.run_until_parked();
+    palette(&mut window, "clean expired");
+    app.run_until_parked();
+    assert!(app.has_pending_prompt());
+    app.simulate_prompt_answer("Cancel");
+    app.run_until_parked();
+    assert_eq!(repo.worktrees().unwrap().archives.len(), 1);
 }
 
 #[test]

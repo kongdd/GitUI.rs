@@ -1,6 +1,6 @@
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
-use gitui_rs::git::{SyncAction, WorktreeAction};
+use gitui_rs::git::{SyncAction, WorktreeAction, WorktreeArchive};
 use gpui::{Context, Focusable, Window, div, prelude::*, px};
 use gpui_component::{
     WindowExt,
@@ -18,6 +18,7 @@ enum Choice {
     Section(SectionAction),
     Pick(WorktreeAction),
     Run(WorktreeAction, PathBuf),
+    Restore(WorktreeArchive),
 }
 
 type Item = (String, Choice);
@@ -25,7 +26,7 @@ type Item = (String, Choice);
 // Match command words so Move never selects Remove, nor Lock selects Unlock.
 // Leave path and branch matching to the component's substring filter.
 fn matches_command((label, choice): &Item, query: &str) -> bool {
-    if query.is_empty() || matches!(choice, Choice::Run(..)) {
+    if query.is_empty() || matches!(choice, Choice::Run(..) | Choice::Restore(_)) {
         return true;
     }
     let label = label.to_lowercase();
@@ -34,7 +35,11 @@ fn matches_command((label, choice): &Item, query: &str) -> bool {
 
 fn command_item((label, choice): &Item) -> CommandItem {
     let item = CommandItem::new().label(label.clone());
-    let Choice::Run(_, path) = choice else { return item };
+    let path = match choice {
+        Choice::Run(_, path) => path.as_path(),
+        Choice::Restore(archive) => archive.path(),
+        _ => return item,
+    };
     let path = gitui_rs::external_path(path).display().to_string();
     let label = label.clone();
     item.keywords([path.clone()]).child(move |_, _| {
@@ -109,11 +114,30 @@ impl Workspace {
             .collect()
     }
 
+    pub(super) fn choose_archive(
+        &self,
+        archives: &[WorktreeArchive],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = archives
+            .iter()
+            .map(|archive| {
+                let date = chrono::DateTime::<chrono::Local>::from(archive.modified());
+                let name = gitui_rs::ui::repo_name(archive.path());
+                let label = format!("{name} · {}", date.format("%Y-%m-%d %H:%M:%S"));
+                (label, Choice::Restore(archive.clone()))
+            })
+            .collect();
+        self.open_palette("Restore Worktree Registration", items, window, cx);
+    }
+
     fn select_command(&mut self, choice: &Choice, window: &mut Window, cx: &mut Context<Self>) {
         match choice {
             Choice::App(run) => run(self, window, cx),
             Choice::Sync(action) => self.sync(*action, window, cx),
             Choice::Section(action) => self.worktree_section_action(*action, window, cx),
+            Choice::Restore(archive) => self.confirm_restore(archive.clone(), window, cx),
             Choice::Pick(action) => {
                 self.open_palette(action_label(*action), self.worktree_targets(*action), window, cx)
             }

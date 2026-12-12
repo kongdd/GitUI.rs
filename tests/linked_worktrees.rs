@@ -230,6 +230,15 @@ fn prune_refuses_external_locks_repairs_and_in_progress_index_writes() {
     assert!(entry(&repo, &moved).available);
 }
 
+fn archive_batch(common: &Path) -> PathBuf {
+    fs::read_dir(common)
+        .unwrap()
+        .flatten()
+        .find(|d| d.file_name().to_string_lossy().starts_with("gitui-pruned-"))
+        .unwrap()
+        .path()
+}
+
 #[test]
 fn prune_archives_only_the_reviewed_registration_and_preserves_its_index() {
     let (_dir, repo) = repository();
@@ -242,16 +251,79 @@ fn prune_archives_only_the_reviewed_registration_and_preserves_its_index() {
     let live = detached(&repo, "../concurrent");
     repo.prune_worktrees(&plan).unwrap();
     assert!(entry(&repo, &live).available);
-    let backup = fs::read_dir(common)
-        .unwrap()
-        .flatten()
-        .find(|d| d.file_name().to_string_lossy().starts_with("gitui-pruned-"))
-        .unwrap()
-        .path()
-        .join("archive");
+    let backup = archive_batch(&common).join("archive");
     assert_eq!(fs::read(backup.join("index")).unwrap(), index);
     assert!(!admin.exists());
     assert!(repo.prune_worktrees(&plan).is_err());
+}
+
+#[test]
+fn restore_reconnects_a_returned_checkout_without_recreating_files() {
+    let (_dir, repo) = repository();
+    let original = detached(&repo, "../offline");
+    let away = original.with_file_name("disconnected");
+    fs::write(original.join("file.txt"), "draft").unwrap();
+    fs::rename(&original, &away).unwrap();
+    repo.prune_worktrees(&repo.preview_worktree_prune().unwrap()).unwrap();
+    let archive = repo.worktrees().unwrap().archives.remove(0);
+    assert!(!archive.expired());
+    assert!(
+        repo.trash_worktree_archives(std::slice::from_ref(&archive), |_| panic!("too young"))
+            .is_err()
+    );
+    fs::create_dir(&original).unwrap();
+    assert!(repo.restore_worktree_archive(&archive).is_err());
+    fs::remove_dir(&original).unwrap();
+    fs::rename(away, &original).unwrap();
+    repo.restore_worktree_archive(&archive).unwrap();
+    assert!(entry(&repo, &original).available);
+    assert_eq!(fs::read_to_string(original.join("file.txt")).unwrap(), "draft");
+    assert!(repo.worktrees().unwrap().archives.is_empty());
+    assert!(repo.restore_worktree_archive(&archive).is_err());
+}
+
+#[test]
+fn restore_rejects_a_foreign_repository_and_reused_id() {
+    let (_dir, repo) = repository();
+    let (_other, foreign) = repository();
+    let original = detached(&repo, "../topic");
+    fs::remove_dir_all(&original).unwrap();
+    repo.prune_worktrees(&repo.preview_worktree_prune().unwrap()).unwrap();
+    let archive = repo.worktrees().unwrap().archives.remove(0);
+    assert!(foreign.restore_worktree_archive(&archive).is_err());
+    let new = detached(&repo, "../other/topic");
+    assert!(repo.restore_worktree_archive(&archive).is_err());
+    assert!(entry(&repo, &new).available);
+    assert_eq!(repo.worktrees().unwrap().archives.len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn cleanup_moves_only_confirmed_expired_records_to_trash() {
+    use std::time::{Duration, SystemTime};
+
+    let (dir, repo) = repository();
+    let common = repo.root().join(".git");
+    for name in ["../first", "../second"] {
+        fs::remove_dir_all(detached(&repo, name)).unwrap();
+    }
+    repo.prune_worktrees(&repo.preview_worktree_prune().unwrap()).unwrap();
+    let batch = archive_batch(&common);
+    fs::write(batch.join("keep"), "unrelated").unwrap();
+    let old = SystemTime::now() - Duration::from_secs(31 * 86400);
+    fs::File::open(&batch).unwrap().set_modified(old).unwrap();
+    let preview = repo.worktrees().unwrap().archives;
+    assert_eq!(preview.len(), 2);
+    assert!(preview.iter().all(|a| a.expired()));
+    let trash = dir.path().join("trash");
+    fs::create_dir(&trash).unwrap();
+    repo.trash_worktree_archives(&preview, |path| {
+        Ok(fs::rename(path, trash.join(path.file_name().unwrap()))?)
+    })
+    .unwrap();
+    assert_eq!(fs::read_dir(trash).unwrap().count(), 2);
+    assert!(batch.join("keep").is_file());
+    assert!(repo.trash_worktree_archives(&preview, |_| panic!("stale")).is_err());
 }
 
 #[test]
