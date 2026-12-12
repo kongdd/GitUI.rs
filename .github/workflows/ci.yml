@@ -17,7 +17,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-          targets: aarch64-apple-darwin, x86_64-apple-darwin
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - name: Build and test editor integrations
@@ -45,7 +44,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: GitUI-VSCode, path: '${{ runner.temp }}/gitui.vsix', if-no-files-found: error }
       - name: Package Herdr installers
+        if: &package_herdr github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
         run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
           cargo build --release --locked --features trial --bin herdr-gitui \
             --target aarch64-apple-darwin --target x86_64-apple-darwin
           for arch in aarch64 x86_64; do
@@ -53,8 +54,10 @@ jobs:
             cp herdr/README.md "target/$arch-apple-darwin/release/herdr-gitui" "package/$arch/"
           done
       - uses: actions/upload-artifact@v4
+        if: *package_herdr
         with: { name: herdr-gitui-macOS-arm64, path: package/aarch64, if-no-files-found: error }
       - uses: actions/upload-artifact@v4
+        if: *package_herdr
         with: { name: herdr-gitui-macOS-x64, path: package/x86_64, if-no-files-found: error }
 
   linux-ssh-trash:

@@ -30,11 +30,13 @@
 
 ## 开发
 
+安装器是独立的 Cargo 包 [`herdr-gitui`](../crates/herdr-installer)，单独构建不编译 GitUI 图形界面。普通推送和 PR 运行安装器测试；手动运行 CI 或推送标签时，另行打包 macOS arm64 和 x64 安装器。
+
 在仓库根目录运行：
 
 ```sh
-cargo test --test herdr_install
+cargo test -p herdr-gitui
 node --test tests/herdr*.test.mjs
 herdr-app check herdr
-cargo build --release --locked --bin herdr-gitui
+cargo build --release --locked -p herdr-gitui
 ```

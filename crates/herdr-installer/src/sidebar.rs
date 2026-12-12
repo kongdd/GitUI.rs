@@ -44,7 +44,7 @@ pub fn files(mods: &Path, list: &str) -> Result<Files> {
     let rows = files.get(script).ok_or("Missing Herdr agent list")?;
     let patched = add_menu(std::str::from_utf8(rows)?)?;
     files.insert(script.into(), patched.into_bytes());
-    files.insert("gitui-address.js".into(), include_bytes!("../herdr/address.js").to_vec());
+    files.insert("gitui-address.js".into(), include_bytes!("../../../herdr/address.js").to_vec());
     Ok(files)
 }
 

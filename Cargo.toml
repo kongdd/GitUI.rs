@@ -12,12 +12,9 @@ path = "src/main.rs"
 name = "gitui-launcher"
 path = "cli/gitui-launcher.rs"
 
-[[bin]]
-name = "herdr-gitui"
-path = "cli/herdr-installer.rs"
-
 [workspace]
-members = ["crates/craft-license", "crates/gpui-interactions"]
+members = ["crates/craft-license", "crates/gpui-interactions", "crates/herdr-installer"]
+default-members = [".", "crates/herdr-installer"]
 
 [features]
 trial = ["dep:craft-license", "objc2-app-kit/NSAlert", "objc2-app-kit/NSApplication", "windows-sys/Win32_UI_WindowsAndMessaging"]

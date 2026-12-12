@@ -1,6 +1,5 @@
 //! Install the GitUI button and HC address menu in a copy of a Herdr layout.
 
-#[path = "herdr-sidebar.rs"]
 mod sidebar;
 
 use serde_json::{Value, json};
@@ -28,9 +27,9 @@ type Files = BTreeMap<String, Vec<u8>>;
 
 fn gitui_files() -> Files {
     Files::from([
-        ("mod.json".into(), include_bytes!("../herdr/mod.json").to_vec()),
-        ("main.js".into(), include_bytes!("../herdr/main.js").to_vec()),
-        ("repository.js".into(), include_bytes!("../herdr/repository.js").to_vec()),
+        ("mod.json".into(), include_bytes!("../../../herdr/mod.json").to_vec()),
+        ("main.js".into(), include_bytes!("../../../herdr/main.js").to_vec()),
+        ("repository.js".into(), include_bytes!("../../../herdr/repository.js").to_vec()),
     ])
 }
 

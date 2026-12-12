@@ -4,6 +4,10 @@ use std::path::Path;
 use std::process::Command;
 use tempfile::tempdir;
 
+const MOD_JSON: &[u8] = include_bytes!("../../../herdr/mod.json");
+const MAIN_JS: &[u8] = include_bytes!("../../../herdr/main.js");
+const REPOSITORY_JS: &[u8] = include_bytes!("../../../herdr/repository.js");
+
 const MAIN: &str =
     r#"{"id":"changes","type":"block","content":{"mod":"changes","props":{"bare":true}}}"#;
 
@@ -43,11 +47,9 @@ fn default_install_embeds_mod_and_leaves_source_intact() {
             ],
         })
     );
-    for (name, bytes) in [
-        ("mod.json", &include_bytes!("../herdr/mod.json")[..]),
-        ("main.js", &include_bytes!("../herdr/main.js")[..]),
-        ("repository.js", &include_bytes!("../herdr/repository.js")[..]),
-    ] {
+    for (name, bytes) in
+        [("mod.json", MOD_JSON), ("main.js", MAIN_JS), ("repository.js", REPOSITORY_JS)]
+    {
         assert_eq!(fs::read(home.join("mods/gitui").join(name)).unwrap(), bytes);
     }
 }
@@ -82,7 +84,7 @@ fn installs_address_menu_only_on_agent_rows_and_updates_the_managed_copy() {
     assert!(installed.contains("pin.id(`pin-${a.address}`);"));
     assert_eq!(
         fs::read(dir.join("gitui-address.js")).unwrap(),
-        include_bytes!("../herdr/address.js")
+        include_bytes!("../../../herdr/address.js")
     );
 
     // Reinstall over the exact layout produced by the old button-only installer.
@@ -130,7 +132,7 @@ fn installer_finds_the_launcher_next_to_it() {
     let home = temp.path();
     source(home, "main-graph", MAIN);
     let launcher = home.join(format!("gitui-launcher{}", std::env::consts::EXE_SUFFIX));
-    fs::copy(env!("CARGO_BIN_EXE_gitui-launcher"), &launcher).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_herdr-gitui"), &launcher).unwrap();
     let output = installer(home).arg("main-graph").output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let layout = read_layout(home, "main-graph-gitui");
@@ -289,13 +291,10 @@ fn update_replaces_managed_files_without_touching_the_layout() {
     source(home, "main-gitui", "custom layout");
 
     // One file already matches the bundle, as after an interrupted update.
-    fs::write(dir.join("mod.json"), include_bytes!("../herdr/mod.json")).unwrap();
+    fs::write(dir.join("mod.json"), MOD_JSON).unwrap();
     assert!(installer(home).arg("--update").output().unwrap().status.success());
-    assert_eq!(fs::read(dir.join("main.js")).unwrap(), include_bytes!("../herdr/main.js"));
-    assert_eq!(
-        fs::read(dir.join("repository.js")).unwrap(),
-        include_bytes!("../herdr/repository.js")
-    );
+    assert_eq!(fs::read(dir.join("main.js")).unwrap(), MAIN_JS);
+    assert_eq!(fs::read(dir.join("repository.js")).unwrap(), REPOSITORY_JS);
     assert_ne!(fs::read_to_string(marker).unwrap(), old);
     assert_eq!(fs::read_to_string(home.join("layouts/main-gitui.json")).unwrap(), "custom layout");
 }
@@ -306,13 +305,13 @@ fn update_adopts_the_unmodified_pre_manifest_plugin() {
     let home = temp.path();
     let dir = home.join("mods/gitui");
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("mod.json"), include_bytes!("../herdr/mod.json")).unwrap();
-    fs::write(dir.join("main.js"), include_bytes!("../herdr/main.js")).unwrap();
+    fs::write(dir.join("mod.json"), MOD_JSON).unwrap();
+    fs::write(dir.join("main.js"), MAIN_JS).unwrap();
     let repository = dir.join("repository.js");
     fs::write(&repository, include_bytes!("fixtures/herdr-repository-16518b7.js")).unwrap();
 
     assert!(installer(home).arg("--update").output().unwrap().status.success());
-    assert_eq!(fs::read(repository).unwrap(), include_bytes!("../herdr/repository.js"));
+    assert_eq!(fs::read(repository).unwrap(), REPOSITORY_JS);
     assert!(dir.join(".gitui-managed").is_file());
 }
 
