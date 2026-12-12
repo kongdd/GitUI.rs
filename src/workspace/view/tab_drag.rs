@@ -4,7 +4,9 @@ use gpui::{
 };
 
 use super::{INK, PAPER, Update, Workspace, WorkspaceHeader, column};
-use crate::{CloseRepository, CommandPalette, OpenRepository, OpenSettings, Refresh};
+use crate::{
+    CloseRepository, CommandPalette, GenerateCommitMessage, OpenRepository, OpenSettings, Refresh,
+};
 
 const LINE_COLOR: u32 = 0x0066cc;
 const LINE_WIDTH: Pixels = px(2.);
@@ -30,6 +32,9 @@ impl Render for WorkspaceWindow {
             }))
             .on_action(cx.listener(|this, _: &CommandPalette, window, cx| {
                 this.0.update(cx, |workspace, cx| workspace.show_command_palette(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &GenerateCommitMessage, window, cx| {
+                this.0.update(cx, |workspace, cx| workspace.generate_message(window, cx));
             }))
             .on_action(cx.listener(|this, _: &Refresh, window, cx| {
                 this.0.update(cx, |workspace, cx| workspace.update(Update::Refresh, window, cx));

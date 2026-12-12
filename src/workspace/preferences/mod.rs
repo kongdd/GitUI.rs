@@ -85,7 +85,11 @@ impl Workspace {
         Ok(())
     }
 
-    fn store_preferences(&mut self, settings: Settings, cx: &mut Context<Self>) -> Result<()> {
+    pub(super) fn store_preferences(
+        &mut self,
+        settings: Settings,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
         settings
             .save(self.settings_path.as_deref().context("No settings directory")?)
             .context("Could not save Settings")?;

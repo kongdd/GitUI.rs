@@ -89,6 +89,7 @@ pub struct Workspace {
     #[cfg(unix)]
     warm_host: Option<gitui_rs::git::ssh::WarmHost>,
     settings_dirty: bool,
+    rewrite_approved: Option<String>,
     preferences: Option<WindowHandle<gpui_component::Root>>,
     opening_preferences: Option<Task<()>>,
     app_icons: RefCell<HashMap<String, Option<Arc<Image>>>>,
@@ -105,8 +106,10 @@ struct Tab {
     preview_jobs: HashMap<usize, Task<()>>,
     commit_stats_job: Option<Task<()>>,
     message: Entity<TextareaState>,
-    ai_job: Option<Task<()>>,
+    ai_job: Option<ai::AiJob>,
+    ai_edit: Option<ai::DraftEdit>,
     ai_error: Option<String>,
+    ai_retry: Option<ai::DraftAction>,
     refresh_error: Option<String>,
     failures: VecDeque<Failure>,
     open_groups: HashSet<&'static str>,
@@ -166,6 +169,7 @@ impl Workspace {
             #[cfg(unix)]
             warm_host: None,
             settings_dirty: false,
+            rewrite_approved: None,
             preferences: None,
             opening_preferences: None,
             app_icons: RefCell::default(),
@@ -496,6 +500,10 @@ impl Workspace {
             let tab = this.replace_tree(tree);
             tab.refresh_error = None;
             if clear_message {
+                tab.ai_job.take();
+                tab.ai_edit = None;
+                tab.ai_error = None;
+                tab.ai_retry = None;
                 tab.message.update(cx, |message, cx| message.set_value("", window, cx));
             }
             if refresh_ci {

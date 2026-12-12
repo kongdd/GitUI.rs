@@ -24,6 +24,7 @@ actions!(
         CloseRepository,
         OpenSettings,
         CommandPalette,
+        GenerateCommitMessage,
         Refresh,
         Quit,
         PreviousFile,
@@ -135,11 +136,12 @@ fn check_trial() -> anyhow::Result<()> {
 }
 
 fn bind_shortcuts(cx: &mut App) {
-    let shortcuts: [(&str, Box<dyn gpui::Action>); 6] = [
+    let shortcuts: [(&str, Box<dyn gpui::Action>); 7] = [
         ("secondary-o", Box::new(OpenRepository)),
         ("secondary-w", Box::new(CloseRepository)),
         ("secondary-,", Box::new(OpenSettings)),
         ("secondary-shift-p", Box::new(CommandPalette)),
+        ("secondary-shift-g", Box::new(GenerateCommitMessage)),
         ("secondary-r", Box::new(Refresh)),
         ("secondary-q", Box::new(Quit)),
     ];

@@ -1,12 +1,10 @@
-use std::sync::{Arc, LazyLock};
-
 use gitui_rs::git::{
     Area, ChangeGroup, CommitMode, CommitState, IndexAction, RemovalAction,
     history::HistoryOperation,
 };
 use gpui::{
-    Anchor, Context, Div, FontWeight, Image, Pixels, Role, SharedString, Stateful, div, img,
-    prelude::*, px, relative, rgb,
+    Anchor, Context, Div, FontWeight, Pixels, Role, SharedString, Stateful, div, prelude::*, px,
+    relative, rgb,
 };
 use gpui_component::{
     Disableable, Sizable,
@@ -18,11 +16,8 @@ use gpui_component::{
 
 use super::{
     BORDER, ChangeSelection, HISTORY_ROW_HEIGHT, MUTED, PANE_TOP_INSET, PAPER, Page, Workspace,
-    Worktree, change_stats, chip, column, disclosure, line_count_chips, row, svg_image,
+    Worktree, change_stats, chip, column, disclosure, line_count_chips, row,
 };
-
-static SPARKLES: LazyLock<Arc<Image>> =
-    LazyLock::new(|| svg_image(include_bytes!("../../../assets/icons/sparkles.svg")));
 
 pub(super) fn compact_group(area: Area, compact: bool) -> bool {
     compact && area != Area::Conflicted
@@ -142,6 +137,7 @@ impl Workspace {
         }
         let stats = tree.catalog.pending_stats.total;
         let tab = self.tab().unwrap();
+        let undo = tab.can_restore_message(cx);
         column()
             .flex_shrink_0()
             .px_1()
@@ -171,12 +167,15 @@ impl Workspace {
                     )
                     .child(self.ai_button(cx)),
             )
-            .when(stats.files > 0, |composer| {
-                composer.child(change_stats(stats.files, stats.lines, " changed:").gap_1())
+            .when(stats.files > 0 || undo, |composer| {
+                let stats = row().justify_between().when(stats.files > 0, |row| {
+                    row.child(change_stats(stats.files, stats.lines, " changed:").gap_1())
+                });
+                composer.child(stats.when(undo, |row| row.child(self.undo_ai_button(cx))))
             })
             .child(self.composer_footer(tree, cx))
             .when_some(tab.ai_error.clone(), |composer, error| {
-                composer.child(div().text_xs().text_color(rgb(0xa63131)).child(error))
+                composer.child(self.ai_failure(error, tab.ai_retry, cx))
             })
     }
 
@@ -193,31 +192,6 @@ impl Workspace {
             .bg(rgb(PAPER))
             .child("Rebase in progress. Stage your edits or conflict resolutions, then continue.")
             .child(row().gap_1().children(actions))
-    }
-
-    fn ai_button(&self, cx: &Context<Self>) -> Button {
-        let tab = self.tab().unwrap();
-        let loading = tab.ai_job.is_some();
-        let label = if loading {
-            "Generating commit message…"
-        } else {
-            "Generate Commit Message with AI"
-        };
-        Button::new("generate-commit-message")
-            .small()
-            .ghost()
-            .size(px(30.))
-            .p_0()
-            .when(!loading, |button| {
-                button.child(
-                    img(SPARKLES.clone()).size(px(22.)).when(self.busy, |icon| icon.opacity(0.6)),
-                )
-            })
-            .accessibility_label(label)
-            .tooltip(label)
-            .loading(loading)
-            .disabled(self.busy)
-            .on_click(cx.listener(|this, _, window, cx| this.generate_message(window, cx)))
     }
 
     fn composer_footer(&self, tree: &Worktree, cx: &Context<Self>) -> Div {

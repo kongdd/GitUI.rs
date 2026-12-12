@@ -43,7 +43,12 @@ Diff 自动高亮源码。统一视图自动折行，Markdown 保留标记与完
 
 右键提交，选 **Create → Tag…** 创建本地 Git 标签；展开 **Locations → Tags**，右键标签并选择远端，只推送该标签，不推送分支或其他标签。
 
-在 **Settings → AI** 填写 OpenAI 兼容的 `/v1/chat/completions` 完整 URL、模型名、可选 API Key 和提交提示词。提示词留空使用默认规则。暂存后，点击提交框内的 ✨，发送提示词及暂存 diff（最多 64 KiB），生成草稿，不自动提交。API Key 按服务地址保存在 macOS 钥匙串；无需安装 Pi 或 Node.js。
+在 **Settings → AI** 选择 Provider，输入 Token，点击 **Test Connection**。验证通过后，从服务端返回的模型列表中选择模型，点击 **Save**。支持 DeepSeek、MiniMax（国际及国内）、Kimi Coding 和 Moonshot（国际及国内）。其他 OpenAI 兼容服务可选 **Custom**，手动填写完整的聊天接口 URL 和模型名。
+
+- **验证服务**：连接测试只请求模型列表。**Test Model** 使用模拟改动试生成，不发送仓库内容或自定义提示词，可能产生费用。自定义服务若不提供模型列表，可手填模型名并通过试生成验证。macOS 按完整接口地址将 Token 保存在钥匙串，留空复用该接口的 Token。旧版按域名保存的 Token 需重新输入一次。
+- **生成与改写**：暂存后点击 ✨ 或按 **⌘⇧G**，发送提示词和暂存 diff（最多 64 KiB），不自动提交。提交框已有文字时改为润色，首次向该服务发送草稿前会询问。只想发送暂存改动时，右键选择 **Generate from Staged Changes**。
+- **取消和撤销**：生成中再次点击或按快捷键即可取消。失败后可重试，生成期间手动编辑的内容不会被覆盖。点击 **Undo AI Edit** 恢复原文。
+- **快速切换**：右键 ✨ 可切换已保存的服务、模型、语言及格式。每个服务单独记忆模型列表和写作偏好。无需安装 Pi 或 Node.js。
 
 ### 发布版试用
 
@@ -54,7 +59,7 @@ Diff 自动高亮源码。统一视图自动折行，Markdown 保留标记与完
 ### Windows x64
 
 安装 [Git for Windows](https://gitforwindows.org/) 并将 `git.exe` 加入 PATH。下载 CI 产物 `GitUI-Windows-x64`，将主程序 `gitui.exe` 与命令行启动器 `gitui-launcher.exe` 解压到同一目录，并将该目录加入 `PATH`。在终端运行 `gitui-launcher 'C:\path\to\repo'` 打开本地仓库，或运行 `gitui-launcher 'ssh://user@host:2222/srv/repo'` 打开 SSH 工作树（需 OpenSSH 客户端）。用 **Ctrl** 代替 **⌘**。设置和会话保存在 `%LOCALAPPDATA%\GitUI`；移除未跟踪文件时送入回收站。
-Windows 暂不提供工具栏的「在其他应用中打开」或钥匙串集成；AI 密钥可通过 `GITUI_AI_API_KEY` 设置。SSH 需要 PATH 中有 OpenSSH；Windows 不复用 SSH 连接，且只能浏览可用 UTF-8 表示、不含反斜杠或冒号的远端目录。
+Windows 暂不提供工具栏的「在其他应用中打开」或钥匙串集成。AI 密钥按服务使用独立的环境变量，如 `GITUI_AI_DEEPSEEK_API_KEY`、`GITUI_AI_MINIMAX_CN_API_KEY`，名称见 **Settings → AI**。自定义服务须同时设置 `GITUI_AI_API_KEY` 和完整聊天接口地址 `GITUI_AI_API_URL`，避免将密钥发给其他服务。SSH 需要 PATH 中有 OpenSSH；Windows 不复用 SSH 连接，且只能浏览可用 UTF-8 表示、不含反斜杠或冒号的远端目录。
 
 ### macOS 安装
 

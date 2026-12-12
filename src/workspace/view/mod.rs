@@ -1,3 +1,4 @@
+mod ai;
 mod apps;
 mod changes;
 mod chrome;
