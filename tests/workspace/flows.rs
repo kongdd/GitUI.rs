@@ -783,6 +783,19 @@ fn push_failure_focuses_the_message_and_escape_keeps_its_history() {
         assert!(!failure.output.is_empty());
     });
     window.draw();
+    window.update(|_, window, _| {
+        // GPUI paints a rounded border as separately masked strips.
+        let scale = f64::from(window.scale_factor());
+        let icon = window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.border_color == rgb(0x54616b).into())
+            .map(|quad| quad.bounds.intersect(&quad.content_mask.bounds))
+            .reduce(|a, b| a.union(&b))
+            .expect("command error icon");
+        assert_eq!(f64::from(icon.size.width), 18. * scale);
+        assert_eq!(f64::from(icon.size.height), 14. * scale);
+    });
     window.simulate_mouse_move(point(px(0.), px(0.)));
     update(&mut window, |this, window, cx| {
         assert!(this.error_focus.is_focused(window));

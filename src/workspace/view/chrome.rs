@@ -55,6 +55,8 @@ const FOLDER: &str = solid!(
 const DOWN: &str = solid!("M6.5 1h3v8H13l-5 6-5-6h3.5Z");
 const UP: &str = solid!("M9.5 15h-3V7H3l5-6 5 6H9.5Z");
 const CARET: &str = solid!("M4.5 6h7L8 11Z");
+const PROMPT: &str = solid!("M5 3.5 7 1.5 13.5 8 7 14.5 5 12.5 9.5 8Z");
+const ALERT: &str = solid!("M5 1h3l-.3 9H5.3ZM8.2 13.5a1.7 1.7 0 1 1-3.4 0 1.7 1.7 0 1 1 3.4 0");
 const ADD: &str = outline!("M8 3.5v9M3.5 8h9");
 const CLOSE: &str = outline!("m4.5 4.5 7 7m0-7-7 7");
 const SIDEBAR: &str = outline!("M2 3h12v10H2zM6 3v10");
@@ -481,16 +483,18 @@ impl Workspace {
                         .ghost()
                         .w(px(24.))
                         .h(px(22.))
+                        .p_0()
+                        .flex_shrink_0()
                         .child(
                             row()
-                                .gap(px(2.))
-                                .px(px(3.))
+                                .w(px(18.))
+                                .h(px(14.))
+                                .flex_shrink_0()
+                                .rounded(px(3.))
                                 .border_1()
                                 .border_color(rgb(MUTED))
-                                .rounded(px(2.))
-                                .text_xs()
-                                .child("›")
-                                .child(div().text_color(rgb(0xb4232d)).child("!")),
+                                .child(icon(PROMPT, 8., MUTED))
+                                .child(icon(ALERT, 8., 0xb4232d)),
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             let open = !matches!(this.error_panel, Some(ErrorPanel::History(_)));
