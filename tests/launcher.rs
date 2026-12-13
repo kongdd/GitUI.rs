@@ -9,6 +9,24 @@ use std::{
 use gitui_rs::launcher_request;
 
 #[test]
+fn herdr_rejects_missing_or_ambiguous_targets_before_opening_an_app() {
+    for (args, message) in [
+        (&[][..], "Usage:"),
+        (&["/one", "/two"][..], "Usage:"),
+        (&["ssh://dev@host:0/work"][..], "Invalid SSH port"),
+        (&["ssh://dev@host/~/repo"][..], "absolute project path"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_gitui-launcher"))
+            .arg("--focus-herdr")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(message), "{output:?}");
+    }
+}
+
+#[test]
 fn opens_current_directory_or_the_requested_paths_and_ssh_urls() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

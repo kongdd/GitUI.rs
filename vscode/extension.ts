@@ -2,17 +2,19 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type * as vscode from "vscode";
 
+import { monitorResources } from "./monitor";
 import { sshTarget } from "./ssh";
 
 type VSCode = typeof vscode;
 
 const run = promisify(execFile);
+const macLauncher = "/Applications/GitUI.app/Contents/MacOS/gitui-launcher";
 
 export function launchCommand(target: string, platform: NodeJS.Platform): [string, string[]] {
   switch (platform) {
     case "darwin":
       if (target.startsWith("ssh://")) {
-        return ["/Applications/GitUI.app/Contents/MacOS/gitui-launcher", [target]];
+        return [macLauncher, [target]];
       }
       return ["/usr/bin/open", ["-b", "io.github.kongdd.gitui", "--", target]];
     case "win32":
@@ -68,7 +70,57 @@ export async function openProject(
   }
 }
 
-export function activate(context: vscode.ExtensionContext) {
-  const api: VSCode = require("vscode");
-  context.subscriptions.push(api.commands.registerCommand("gitui.openProject", () => openProject(api)));
+export function projectButtons(platform: NodeJS.Platform, remoteName?: string) {
+  if (remoteName && remoteName !== "ssh-remote") return [];
+  const buttons = [];
+  if (platform === "darwin" || platform === "win32") {
+    buttons.push(["gitui.openProject", "gitui-logo", "Open Project in GitUI"]);
+  }
+  if (!remoteName) {
+    const explorer = platform === "darwin" ? "Finder" : "File Explorer";
+    buttons.push(["gitui.openExplorer", "folder-opened", `Open Project Folder in ${explorer}`]);
+  }
+  if (platform === "darwin") {
+    buttons.push(["gitui.focusHerdr", "gitui-herdr", "Focus Project in Herdr"]);
+  }
+  return buttons;
+}
+
+function projectToolbar(api: VSCode, context: vscode.ExtensionContext) {
+  const { env, workspace, window, StatusBarAlignment } = api;
+  const buttons = projectButtons(process.platform, env.remoteName);
+  const items = buttons.map(([command, icon, name], index) => {
+    const item = window.createStatusBarItem(command, StatusBarAlignment.Left, 99 - index);
+    item.command = command;
+    item.text = `$(${icon})`;
+    item.tooltip = item.name = name;
+    return item;
+  });
+  function refresh() {
+    const scheme = env.remoteName ? "vscode-remote" : "file";
+    const visible = workspace.workspaceFolders?.some(folder => folder.uri.scheme === scheme);
+    for (const item of items) visible ? item.show() : item.hide();
+  }
+  context.subscriptions.push(...items, workspace.onDidChangeWorkspaceFolders(refresh));
+  refresh();
+}
+
+export function activate(context: vscode.ExtensionContext, api: VSCode = require("vscode")) {
+  const { commands, env, Uri } = api;
+  context.subscriptions.push(
+    commands.registerCommand("gitui.openProject", () => openProject(api)),
+    commands.registerCommand("gitui.openExplorer", () => {
+      if (env.remoteName) return;
+      return openProject(api, async path => {
+        if (!await env.openExternal(Uri.file(path))) throw new Error("Cannot open the project folder.");
+      });
+    }),
+    commands.registerCommand("gitui.focusHerdr", () => {
+      if (process.platform === "darwin") {
+        return openProject(api, target => run(macLauncher, ["--focus-herdr", target]));
+      }
+    }),
+    monitorResources(api),
+  );
+  projectToolbar(api, context);
 }

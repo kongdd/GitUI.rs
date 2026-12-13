@@ -1,8 +1,8 @@
 {
   "name": "gitui",
   "displayName": "GitUI",
-  "description": "Open the current project in the GitUI desktop app.",
-  "version": "0.1.0",
+  "description": "Open projects in GitUI and monitor local system resources in the status bar.",
+  "version": "0.2.0",
   "publisher": "kongdd",
   "repository": {
     "type": "git",
@@ -10,22 +10,121 @@
     "directory": "vscode"
   },
   "engines": {
-    "vscode": "^1.74.0"
+    "vscode": "^1.98.0"
   },
   "categories": ["Other"],
   "extensionKind": ["ui"],
+  "activationEvents": ["onStartupFinished"],
   "main": "./dist/extension.js",
-  "files": ["dist/"],
+  "files": ["dist/", "gitui.woff", "node_modules/systeminformation/"],
   "scripts": {
     "build": "tsc",
-    "vscode:prepublish": "npm run build"
+    "vscode:prepublish": "npm run build && node -e \"require('node:fs').copyFileSync('../assets/icons/herdr.LICENSE', 'dist/herdr.LICENSE')\""
   },
   "devDependencies": {
-    "@types/node": "~16.18.0",
-    "@types/vscode": "1.74.0",
-    "typescript": "~5.9.3"
+    "@types/node": "^20.0.0",
+    "@types/vscode": "1.98.0",
+    "typescript": "~7.0.2"
   },
   "contributes": {
+    "icons": {
+      "gitui-logo": {
+        "description": "GitUI logo",
+        "default": { "fontPath": "gitui.woff", "fontCharacter": "\\E001" }
+      },
+      "gitui-herdr": {
+        "description": "Herdr logo",
+        "default": { "fontPath": "gitui.woff", "fontCharacter": "\\E002" }
+      }
+    },
+    "configuration": {
+      "title": "GitUI",
+      "properties": {
+        "gitui.resmon.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show local resource usage in the status bar."
+        },
+        "gitui.resmon.show.cpuusage": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show CPU usage."
+        },
+        "gitui.resmon.show.cpufreq": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show CPU frequency."
+        },
+        "gitui.resmon.show.cputemp": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show CPU temperature when available."
+        },
+        "gitui.resmon.show.mem": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show active and total memory."
+        },
+        "gitui.resmon.show.battery": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show remaining battery charge when available."
+        },
+        "gitui.resmon.show.disk": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show disk space."
+        },
+        "gitui.resmon.disk.drives": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Devices or mount points to show (e.g. C:, /dev/sda1, /). Leave empty for all disks."
+        },
+        "gitui.resmon.disk.format": {
+          "type": "string",
+          "enum": ["PercentRemaining", "PercentUsed", "Remaining", "UsedOutOfTotal"],
+          "default": "PercentRemaining",
+          "description": "Disk space format."
+        },
+        "gitui.resmon.freq.unit": {
+          "type": "string",
+          "enum": ["GHz", "MHz", "KHz", "Hz"],
+          "default": "GHz",
+          "description": "CPU frequency unit."
+        },
+        "gitui.resmon.mem.unit": {
+          "type": "string",
+          "enum": ["GB", "MB", "KB", "B"],
+          "default": "GB",
+          "description": "Memory unit."
+        },
+        "gitui.resmon.show.precision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2,
+          "default": 1,
+          "description": "Decimal places."
+        },
+        "gitui.resmon.updateFrequency": {
+          "type": "number",
+          "minimum": 0.2,
+          "default": 5,
+          "description": "Seconds between resource updates."
+        },
+        "gitui.resmon.alignLeft": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show resources on the left side of the status bar."
+        },
+        "gitui.resmon.color": {
+          "type": "string",
+          "pattern": "^(#[0-9a-fA-F]{6})?$",
+          "default": "",
+          "description": "Resource text color (#RRGGBB). Leave empty to follow the theme."
+        }
+      }
+    },
     "commands": [
       {
         "command": "gitui.openProject",
@@ -41,5 +140,8 @@
         "when": "workspaceFolderCount > 0 && !remoteName && isMac || workspaceFolderCount > 0 && !remoteName && isWindows || workspaceFolderCount > 0 && remoteName == ssh-remote && isMac || workspaceFolderCount > 0 && remoteName == ssh-remote && isWindows"
       }
     ]
+  },
+  "dependencies": {
+    "systeminformation": "^6.0.0"
   }
 }

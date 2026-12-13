@@ -5,6 +5,7 @@
 //! gitui './my repo'                 # Open a local repository
 //! gitui 'mac:/srv/repo'             # Open a remote repository
 //! gitui 'ssh://user@mac:2222/srv/repo'
+//! gitui --focus-herdr /path/to/repo  # Select a matching Herdr tab on macOS
 //! ```
 
 use std::{
@@ -21,6 +22,13 @@ use std::{
 fn main() -> io::Result<()> {
     let launcher = env::current_exe()?;
     let mut args: Vec<_> = env::args_os().skip(1).collect();
+    #[cfg(target_os = "macos")]
+    if args.first().is_some_and(|arg| arg == "--focus-herdr") {
+        let [_, target] = args.as_slice() else {
+            return Err(io::Error::other("Usage: gitui --focus-herdr <project>"));
+        };
+        return gitui_rs::repository_app::herdr::focus_target(target).map_err(io::Error::other);
+    }
     if args.is_empty() {
         args.push(env::current_dir()?.into_os_string());
     }

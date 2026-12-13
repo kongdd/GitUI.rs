@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    ffi::OsStr,
     path::{Path, PathBuf},
     process::Command,
     thread,
@@ -10,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, de::DeserializeOwned};
 
 use super::macos::bundle_path;
-use crate::git::Repository;
+use crate::git::{Repository, ssh};
 
 const BUNDLE_ID: &str = "dev.herdr.app";
 const OPEN: &str = "/usr/bin/open";
@@ -64,6 +65,19 @@ struct Machine {
 }
 
 pub fn focus(repo: &Repository) -> Result<()> {
+    focus_folder(repo.root(), repo.ssh_host())
+}
+
+pub fn focus_target(target: &OsStr) -> Result<()> {
+    if let Some(address) = ssh::cli_address(target) {
+        let location: ssh::SshLocation = address.parse()?;
+        return focus_folder(location.path(), Some(&location.host));
+    }
+    focus_folder(&Path::new(target).canonicalize()?, None)
+}
+
+fn focus_folder(root: &Path, host: Option<&ssh::Host>) -> Result<()> {
+    ensure!(root.is_absolute(), "Herdr requires an absolute project path");
     let app = bundle_path(BUNDLE_ID).context("Herdr.app is not installed")?;
     let cli = app.join("Contents/MacOS/Herdr");
     let spaces = spaces(&cli)?;
@@ -71,7 +85,7 @@ pub fn focus(repo: &Repository) -> Result<()> {
         .map(|home| home.join(".local/bin/hc"))
         .filter(|path| path.is_file())
         .unwrap_or_else(|| PathBuf::from("hc"));
-    let machines = if let Some(host) = repo.ssh_host() {
+    let machines = if let Some(host) = host {
         let host = host.to_string();
         let machines: Machines = json(&hc, &["machine", "ls", "--json"])?;
         let names = machine_names(machines, &host);
@@ -81,8 +95,8 @@ pub fn focus(repo: &Repository) -> Result<()> {
         None
     };
     let terminals: Terminals = json(&hc, &["ls", "--json"])?;
-    let tab = matching_tab(&spaces, &terminals, repo.root(), machines.as_deref())
-        .with_context(|| format!("No Herdr tab for {}", repo.root().display()))?;
+    let tab = matching_tab(&spaces, &terminals, root, machines.as_deref())
+        .with_context(|| format!("No Herdr tab for {}", root.display()))?;
     run(&cli, &["do", "tab.select", "--id", tab])?;
     run(Path::new(OPEN), &["-b", BUNDLE_ID])?;
     Ok(())

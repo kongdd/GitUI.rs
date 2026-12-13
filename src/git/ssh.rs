@@ -207,7 +207,7 @@ fn windows_drive(address: &str) -> bool {
 #[derive(Clone, Debug, Deserialize, Hash, PartialEq, Eq, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct SshLocation {
-    host: Host,
+    pub(crate) host: Host,
     path: PathBuf,
 }
 

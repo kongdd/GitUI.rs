@@ -40,7 +40,10 @@ jobs:
           fail_ci_if_error: false
       - name: Package VS Code extension
         working-directory: vscode
-        run: npx --yes @vscode/vsce@4.1.1 package --no-dependencies --out "$RUNNER_TEMP/gitui.vsix"
+        run: |
+          npx --yes @vscode/vsce@4.1.1 package --out "$RUNNER_TEMP/gitui.vsix"
+          unzip -q "$RUNNER_TEMP/gitui.vsix" -d "$RUNNER_TEMP/gitui-vscode"
+          node "$RUNNER_TEMP/gitui-vscode/extension/dist/extension.js"
       - uses: actions/upload-artifact@v4
         with: { name: GitUI-VSCode, path: '${{ runner.temp }}/gitui.vsix', if-no-files-found: error }
       - name: Package Herdr installers
