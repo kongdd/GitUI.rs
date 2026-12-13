@@ -32,20 +32,32 @@ pub struct WarmHost {
 }
 
 impl WarmHost {
-    pub fn start(location: &SshLocation) -> Result<Self> {
+    pub fn start(location: &SshLocation) -> Result<Arc<Self>> {
         Self::connect(Connection::new(location.host.clone())?)
     }
 
-    pub(super) fn connect(connection: Connection) -> Result<Self> {
-        let (reader, writer) = pipe()?;
+    pub(super) fn connect(connection: Connection) -> Result<Arc<Self>> {
+        static HOSTS: LazyLock<Mutex<HashMap<Host, Weak<WarmHost>>>> =
+            LazyLock::new(Default::default);
+        let mut hosts = HOSTS.lock().expect("SSH warm host pool poisoned");
         let host = connection.host.clone();
+        if let Some(warm) = hosts.get(&host).and_then(Weak::upgrade)
+            && !warm.worker.is_finished()
+        {
+            return Ok(warm);
+        }
+        hosts.retain(|_, warm| warm.strong_count() > 0);
+
+        let (reader, writer) = pipe()?;
         let mut command = connection.command(&[], "IFS= read -r idle || :")?;
         command.stdin(reader).stdout(Stdio::null()).stderr(Stdio::null());
         let worker = thread::Builder::new().name("gitui-ssh-warm".into()).spawn(move || {
             let _ = command.status();
             drop(connection);
         })?;
-        Ok(Self { host, _input: writer, worker })
+        let warm = Arc::new(Self { host: host.clone(), _input: writer, worker });
+        hosts.insert(host, Arc::downgrade(&warm));
+        Ok(warm)
     }
 
     pub fn maintains(&self, location: &SshLocation) -> bool {

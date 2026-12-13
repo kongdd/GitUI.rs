@@ -87,7 +87,7 @@ pub struct Workspace {
     session_save: Option<Task<()>>,
     last_ssh: Option<gitui_rs::git::ssh::SshLocation>,
     #[cfg(unix)]
-    warm_host: Option<gitui_rs::git::ssh::WarmHost>,
+    warm_hosts: Vec<Arc<gitui_rs::git::ssh::WarmHost>>,
     settings_dirty: bool,
     rewrite_approved: Option<String>,
     preferences: Option<WindowHandle<gpui_component::Root>>,
@@ -167,7 +167,7 @@ impl Workspace {
             session_save: None,
             last_ssh: None,
             #[cfg(unix)]
-            warm_host: None,
+            warm_hosts: Vec::new(),
             settings_dirty: false,
             rewrite_approved: None,
             preferences: None,
@@ -176,7 +176,7 @@ impl Workspace {
         };
         cx.on_app_quit(|this, _| {
             #[cfg(unix)]
-            this.warm_host.take();
+            this.warm_hosts.clear();
             let pending = this.session_save.take();
             async move {
                 if let Some(pending) = pending {

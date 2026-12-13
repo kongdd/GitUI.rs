@@ -90,7 +90,12 @@ impl Workspace {
     }
 
     pub(super) fn switch_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || (self.active == index && self.tab().is_some()) {
+        if self.busy {
+            return;
+        }
+        if self.active == index && self.tab().is_some() {
+            #[cfg(unix)]
+            self.update_warm_hosts();
             return;
         }
         self.open_tab(index, window, cx);
@@ -165,6 +170,8 @@ impl Workspace {
         self.error_panel = None;
         self.active = index;
         self.update_recent_host();
+        #[cfg(unix)]
+        self.update_warm_hosts();
         self.watch_active(cx);
         self.refresh_ci(cx);
         self.sync_status = None;
@@ -192,13 +199,24 @@ impl Workspace {
                 .find(|ssh| ssh.same_host(recent))
                 .cloned();
         }
-        #[cfg(unix)]
-        match &self.last_ssh {
-            None => self.warm_host = None,
-            Some(ssh) if self.warm_host.as_ref().is_none_or(|host| !host.maintains(ssh)) => {
-                self.warm_host = gitui_rs::git::ssh::WarmHost::start(ssh).ok();
+    }
+
+    #[cfg(unix)]
+    fn update_warm_hosts(&mut self) {
+        let open = self.tabs.iter().filter_map(|tab| tab.location.ssh_location());
+        self.warm_hosts.retain(|host| open.clone().any(|ssh| host.maintains(ssh)));
+
+        // Only the most recent host may be warmed before its first tab loads.
+        let loaded = self.tabs.iter().filter_map(|tab| {
+            tab.loaded()?;
+            tab.location.ssh_location()
+        });
+        for ssh in loaded.chain(self.last_ssh.as_ref()) {
+            if !self.warm_hosts.iter().any(|host| host.maintains(ssh))
+                && let Ok(warm) = gitui_rs::git::ssh::WarmHost::start(ssh)
+            {
+                self.warm_hosts.push(warm);
             }
-            _ => {}
         }
     }
 
