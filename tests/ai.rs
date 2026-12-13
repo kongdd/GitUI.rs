@@ -166,7 +166,12 @@ fn cancel_closes_the_inflight_http_connection() {
     let server_cancel = cancel.clone();
     let (ai, server) = mock_exchange(POST, move |stream, _, _| {
         server_cancel.cancel();
-        assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+        // Killing curl can reset the socket on Windows instead of sending EOF.
+        match stream.read(&mut [0]) {
+            Ok(0) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+            result => panic!("expected the canceled connection to close, got {result:?}"),
+        }
     });
     let error = ai.generate_draft(&repo, "", &cancel).unwrap_err();
     assert_eq!(error.to_string(), "AI request canceled.");
