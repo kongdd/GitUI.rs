@@ -28,10 +28,19 @@ impl CachedStatus {
     }
 }
 
+impl CiTarget {
+    fn cache_key(&self) -> String {
+        match &self.host {
+            Some(host) => format!("ssh://{host}/{}", self.url),
+            None => self.url.clone(),
+        }
+    }
+}
+
 impl CiCache {
     pub fn load(path: &Path, target: &CiTarget) -> Self {
         let mut file = storage::load::<CacheFile>(path).unwrap_or_default();
-        file.get_mut(&target.url)
+        file.get_mut(&target.cache_key())
             .and_then(|branches| branches.remove(&target.branch))
             .unwrap_or_default()
     }
@@ -54,7 +63,7 @@ impl CiCache {
         let _guard = WRITER.lock().unwrap_or_else(|error| error.into_inner());
         let mut file = storage::load::<CacheFile>(path).unwrap_or_default();
         let cache =
-            file.entry(target.url.clone()).or_default().entry(target.branch.clone()).or_default();
+            file.entry(target.cache_key()).or_default().entry(target.branch.clone()).or_default();
         let mut changed = false;
         for (id, summary) in results {
             if let Some(summary) = summary.filter(|s| !s.pending && s.status != CiStatus::Pending) {

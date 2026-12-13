@@ -32,6 +32,9 @@ pub use warm::WarmHost;
 #[cfg(windows)]
 mod windows;
 
+// Non-interactive SSH shells often omit user tools and Homebrew from PATH.
+const GH_PATH: &str = r#"export PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"; "#;
+
 const SSH_OPTIONS: &[&str] = &[
     "-T",
     "-oBatchMode=yes",
@@ -350,7 +353,8 @@ impl Connection {
         let mut command = crate::process::command(&self.client);
         #[cfg(not(test))]
         let mut command = crate::process::command("ssh");
-        command.args(SSH_OPTIONS);
+        // Do not let a broad SendEnv rule replace the remote GitHub identity.
+        command.args(SSH_OPTIONS).env_remove("GH_TOKEN").env_remove("GITHUB_TOKEN");
         #[cfg(unix)]
         command
             .args(["-oControlMaster=auto", "-oControlPersist=30s", "-S"])
@@ -482,6 +486,16 @@ GITUI_REBASE_TODO="$todo" git "$@" </dev/null
         ssh_output(self.git_command(root, args, script)?.stdin(todo), SSH_TIMEOUT)
     }
 
+    pub(super) fn gh_output<const N: usize>(&self, args: [&str; N]) -> Result<Output> {
+        let script = r#"
+unset GH_DEBUG
+export GH_HOST=github.com GH_PROMPT_DISABLED=1
+exec gh "$@"
+"#;
+        let mut command = self.command(&args.map(OsString::from), [GH_PATH, script].concat())?;
+        ssh_output(&mut command, SSH_TIMEOUT)
+    }
+
     pub(super) fn git_sync(
         &self,
         directory: &Path,
@@ -491,12 +505,12 @@ GITUI_REBASE_TODO="$todo" git "$@" </dev/null
         let script = r#"
 exec git -c 'credential.https://github.com.helper=!lookup() {
     [ "$1" = get ] || return 0
-    PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
-    command -v gh >/dev/null || return 0
-    GH_PROMPT_DISABLED=1 GH_DEBUG= gh auth git-credential get
+    command -v gh >/dev/null || { echo "gh not found in the SSH session" >&2; return 0; }
+    GH_HOST=github.com GH_PROMPT_DISABLED=1 GH_DEBUG= gh auth git-credential get
 }; lookup' "$@"
 "#;
-        ssh_output(&mut self.git_command(directory, args, script)?, CLONE_TIMEOUT)
+        let mut command = self.git_command(directory, args, [GH_PATH, script].concat())?;
+        ssh_output(&mut command, CLONE_TIMEOUT)
     }
 
     pub(super) fn worktree_output(

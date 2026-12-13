@@ -27,6 +27,12 @@ fn shares_one_file_without_mixing_repositories_or_branches() {
         CiStatus::Failed
     );
     assert!(CiCache::load(&path, &target("app", "dev")).get("abc", NOW).is_none());
+
+    let mut ssh = CiTarget { host: Some("alice@lab".into()), ..main };
+    assert!(CiCache::load(&path, &ssh).get("abc", NOW).is_none());
+    CiCache::update(&path, &ssh, vec![terminal("abc", CiStatus::Failed)], NOW).unwrap();
+    ssh.host = Some("bob@lab".into());
+    assert!(CiCache::load(&path, &ssh).get("abc", NOW).is_none());
 }
 
 #[test]
@@ -90,7 +96,7 @@ fn legacy_records_without_counts_are_cache_misses() {
 }
 
 fn target(repo: &str, branch: &str) -> CiTarget {
-    CiTarget { url: format!("https://github.com/owner/{repo}"), branch: branch.into() }
+    CiTarget { host: None, url: format!("https://github.com/owner/{repo}"), branch: branch.into() }
 }
 
 fn terminal(id: &str, status: CiStatus) -> (String, Option<CiSummary>) {

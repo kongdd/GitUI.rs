@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
@@ -7,7 +5,7 @@ mod cache;
 mod checks;
 pub use cache::CiCache;
 
-use super::{GitHubTarget, gh_output, gh_path};
+use super::{Gh, GitHubTarget};
 use crate::{
     git::{Repository, history::read::HISTORY_LIMIT, text},
     settings::CiScope,
@@ -34,13 +32,14 @@ pub struct CiSummary {
 }
 
 pub struct CiQuery {
-    gh: PathBuf,
+    gh: Gh,
     target: CiTarget,
     commits: Vec<CiCommit>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CiTarget {
+    host: Option<String>,
     url: String,
     branch: String,
 }
@@ -52,15 +51,6 @@ pub struct CiCommit {
 
 impl CiQuery {
     pub fn prepare(repo: &Repository, scope: CiScope, now: i64) -> Result<Option<Self>> {
-        Self::prepare_with_gh(repo, scope, now, gh_path)
-    }
-
-    pub(in crate::git) fn prepare_with_gh(
-        repo: &Repository,
-        scope: CiScope,
-        now: i64,
-        find_gh: impl FnOnce() -> Result<PathBuf>,
-    ) -> Result<Option<Self>> {
         if scope == CiScope::Off || !has_workflows(repo)? || !repo.has_head()? {
             return Ok(None);
         }
@@ -69,7 +59,7 @@ impl CiQuery {
         if commits.is_empty() {
             return Ok(None);
         }
-        Ok(Some(Self { gh: find_gh()?, target, commits }))
+        Ok(Some(Self { gh: Gh::for_repo(repo)?, target, commits }))
     }
 
     pub fn target(&self) -> &CiTarget {
@@ -99,7 +89,8 @@ fn ci_target(repo: &Repository) -> Result<Option<CiTarget>> {
             _ => return Ok(None),
         },
     };
-    Ok(url.map(|url| CiTarget { url, branch }))
+    let host = repo.ssh_host().map(ToString::to_string);
+    Ok(url.map(|url| CiTarget { host, url, branch }))
 }
 
 fn has_workflows(repo: &Repository) -> Result<bool> {

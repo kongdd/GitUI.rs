@@ -75,11 +75,11 @@ SIGN_IDENTITY=<证书指纹> ./scripts/deploy-app.sh --no-trial
 
 ### 通过 SSH 打开仓库
 
-按 `⌘O` 选择本地目录，或输入 `ssh://host:/` 浏览远端根目录、`ssh://host:~` 浏览远端主目录。也可直接输入工作树地址，如 `ssh://host:~/projects/app` 或 `ssh://user@host:2222/srv/app`。SSH 标签页支持暂存（含差异块）、提交、编辑历史以及拉取和推送；Git 在远端运行，使用远端的身份、签名、钩子和凭据。GitHub Actions 结果仍用本机 `gh` 读取。标签页会保留在会话中；重启时仅加载当前仓库。macOS 会在后台连上仍有标签的最近一台 SSH 主机，即使当前是本地标签；同一主机、用户和端口的标签共享连接。切换到另一台主机、关闭该主机最后一个标签或退出应用后，不再为它保活。当前 SSH 标签默认每 60 秒刷新工作区；可在 **Settings → SSH** 输入任意非负整数秒，设为 `0` 时仅手动刷新。按 `⌘R` 可完整刷新（含历史）。
+按 `⌘O` 选择本地目录，或输入 `ssh://host:/` 浏览远端根目录、`ssh://host:~` 浏览远端主目录。也可直接输入工作树地址，如 `ssh://host:~/projects/app` 或 `ssh://user@host:2222/srv/app`。SSH 标签页支持暂存（含差异块）、提交、编辑历史以及拉取和推送；Git 在远端运行，使用远端的身份、签名、钩子和凭据。GitHub Actions 查询和发布也使用远端 `gh`，不会借用本机账号。标签页会保留在会话中；重启时仅加载当前仓库。macOS 会在后台连上仍有标签的最近一台 SSH 主机，即使当前是本地标签；同一主机、用户和端口的标签共享连接。切换到另一台主机、关闭该主机最后一个标签或退出应用后，不再为它保活。当前 SSH 标签默认每 60 秒刷新工作区；可在 **Settings → SSH** 输入任意非负整数秒，设为 `0` 时仅手动刷新。按 `⌘R` 可完整刷新（含历史）。
 
 macOS 工具栏可打开已有的 GitHub 仓库，也可在 VS Code（需安装 Remote - SSH）或 Zed 中打开 SSH 工作树。
 
-删除或丢弃整个文件需在远端安装 Python 3。原文件备份在远端 Git 目录的 `gitui-trash/item.*/` 中，可手动找回（`path` 为原相对路径，`file` 为原文件）。发布到 GitHub 用本机 `gh` 创建仓库，首次推送需要远端已配置 HTTPS 凭据。
+删除或丢弃整个文件需在远端安装 Python 3。原文件备份在远端 Git 目录的 `gitui-trash/item.*/` 中，可手动找回（`path` 为原相对路径，`file` 为原文件）。通过 SSH 发布到 GitHub 需要远端安装并登录 `gh`。HTTPS 同步优先使用远端 Git 凭据助手，缺少凭据时再调用远端 `gh`。请从运行 GitUI 的机器执行 `ssh -T <主机> 'gh auth status --hostname github.com'`，确认非交互会话也能使用该账号。
 
 仅提供 Git 传输的地址（如 `git@github.com:org/repo.git`）选「Clone to Local…」。标准 SSH URL 支持 `%20` 等路径转义，`ssh://host:/…` 和 `ssh://host:~/…` 则按原样读取路径。SSH 使用系统配置和密钥，不弹出认证对话框；首次连接请先在终端确认主机指纹，并确保密钥可用。
 

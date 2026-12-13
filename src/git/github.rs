@@ -1,15 +1,11 @@
-use std::{
-    env,
-    path::{Path, PathBuf},
-    process::Stdio,
-};
+use std::{env, path::PathBuf, process::Stdio};
 
 use anyhow::{Context, Result, bail, ensure};
 use url::Url;
 
 pub mod actions;
 
-use super::{Repository, finish, git_command, text};
+use super::{Repository, finish, git_command, ssh::Connection, text};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum GitHubTarget {
@@ -25,8 +21,14 @@ pub enum Visibility {
 }
 
 #[derive(Clone)]
+enum Gh {
+    Local(PathBuf),
+    Remote(Connection),
+}
+
+#[derive(Clone)]
 pub struct GitHub {
-    gh: PathBuf,
+    gh: Gh,
     owner: String,
 }
 
@@ -61,7 +63,7 @@ impl Repository {
     }
 }
 
-fn gh_path() -> Result<PathBuf> {
+pub(super) fn gh_path() -> Result<PathBuf> {
     // Finder-launched apps do not inherit the shell's Homebrew PATH.
     env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
@@ -83,13 +85,18 @@ fn gh_path() -> Result<PathBuf> {
 }
 
 impl GitHub {
-    pub fn discover() -> Result<Self> {
-        Self::authenticate(gh_path()?)
+    pub fn discover(repo: &Repository) -> Result<Self> {
+        Self::login(Gh::for_repo(repo)?)
     }
 
     pub fn authenticate(gh: PathBuf) -> Result<Self> {
-        let owner = gh_output(&gh, ["api", "user", "--jq", ".login"])
-            .context("Could not authenticate with GitHub. Run `gh auth login --hostname github.com` in Terminal.")?;
+        Self::login(Gh::Local(gh))
+    }
+
+    fn login(gh: Gh) -> Result<Self> {
+        let owner = gh.output(["api", "user", "--jq", ".login"]).with_context(|| {
+            format!("Check `gh auth status --hostname github.com` on {}.", gh.host())
+        })?;
         ensure!(valid_name(&owner), "Invalid GitHub account name.");
         Ok(Self { gh, owner })
     }
@@ -99,6 +106,7 @@ impl GitHub {
     }
 
     pub fn publish(&self, repo: &Repository, name: &str, visibility: Visibility) -> Result<String> {
+        ensure!(self.gh.matches(repo), "GitHub account belongs to another host.");
         ensure!(valid_name(name), "Invalid GitHub repository name.");
         ensure!(
             repo.github_target()? == GitHubTarget::Publish,
@@ -114,7 +122,8 @@ impl GitHub {
             Visibility::Private => "--private",
             Visibility::Public => "--public",
         };
-        gh_output(&self.gh, ["repo", "create", &slug, visibility])
+        self.gh
+            .output(["repo", "create", &slug, visibility])
             .context("Could not create the GitHub repository")?;
 
         let url = format!("https://github.com/{slug}");
@@ -140,11 +149,11 @@ impl GitHub {
             "origin",
             &refspec,
         ];
-        if !repo.is_local() {
+        let Gh::Local(gh) = &self.gh else {
             return repo.sync_command(args);
-        }
+        };
         let output = git_command(repo.root())
-            .env("GITUI_GH", &self.gh)
+            .env("GITUI_GH", gh)
             .env("GH_PROMPT_DISABLED", "1")
             .args([
                 "-c",
@@ -160,20 +169,47 @@ impl GitHub {
     }
 }
 
-fn gh_output<const N: usize>(gh: &Path, args: [&str; N]) -> Result<String> {
-    let output = crate::process::command(gh)
-        .args(args)
-        .env("GH_HOST", "github.com")
-        .env("GH_PROMPT_DISABLED", "1")
-        .env_remove("GH_DEBUG")
-        .stdin(Stdio::null())
-        .output()
-        .context("Could not run GitHub CLI")?;
-    if !output.status.success() {
-        let detail = text(&output.stderr);
-        bail!("GitHub CLI exited with {}: {}", output.status, detail.trim());
+impl Gh {
+    fn for_repo(repo: &Repository) -> Result<Self> {
+        match &repo.ssh {
+            Some(ssh) => Ok(Self::Remote(ssh.clone())),
+            None => gh_path().map(Self::Local),
+        }
     }
-    Ok(text(&output.stdout).trim().to_owned())
+
+    fn host(&self) -> String {
+        match self {
+            Self::Local(_) => "this computer".into(),
+            Self::Remote(ssh) => ssh.host.to_string(),
+        }
+    }
+
+    fn matches(&self, repo: &Repository) -> bool {
+        match (self, &repo.ssh) {
+            (Self::Local(_), None) => true,
+            (Self::Remote(ssh), Some(other)) => ssh.same_host(other),
+            _ => false,
+        }
+    }
+
+    fn output<const N: usize>(&self, args: [&str; N]) -> Result<String> {
+        let output = match self {
+            Self::Remote(ssh) => ssh.gh_output(args)?,
+            Self::Local(path) => crate::process::command(path)
+                .args(args)
+                .env("GH_HOST", "github.com")
+                .env("GH_PROMPT_DISABLED", "1")
+                .env_remove("GH_DEBUG")
+                .stdin(Stdio::null())
+                .output()
+                .context("Could not run GitHub CLI")?,
+        };
+        if !output.status.success() {
+            let detail = text(&output.stderr);
+            bail!("GitHub CLI on {} exited with {}: {}", self.host(), output.status, detail.trim());
+        }
+        Ok(text(&output.stdout).trim().to_owned())
+    }
 }
 
 pub fn valid_name(name: &str) -> bool {

@@ -30,7 +30,7 @@ impl Workspace {
             cx,
             move || match target.github_target()? {
                 GitHubTarget::Open(url) => Ok(GitHubAction::Open(url)),
-                GitHubTarget::Publish => Ok(GitHubAction::Publish(GitHub::discover()?)),
+                GitHubTarget::Publish => Ok(GitHubAction::Publish(GitHub::discover(&target)?)),
                 GitHubTarget::Unavailable => bail!("No GitHub remote is configured."),
             },
             move |_, action, window, cx| match action {

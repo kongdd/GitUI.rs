@@ -228,7 +228,7 @@ fn offers_to_publish_ssh_worktrees_without_remotes() {
 
 #[test]
 #[cfg(unix)]
-fn reads_commit_checks_for_the_ssh_worktree_using_local_gh() {
+fn reads_commit_checks_for_the_ssh_worktree_using_remote_gh() {
     use crate::{
         git::github::actions::{CiQuery, CiStatus, CiSummary},
         settings::CiScope,
@@ -255,24 +255,22 @@ fn reads_commit_checks_for_the_ssh_worktree_using_local_gh() {
     git(&root, &["remote", "set-url", "--push", "origin", "git@github.com:fork/app.git"]);
     git(&root, &["config", "branch.main.remote", "origin"]);
     git(&root, &["config", "branch.main.merge", "refs/heads/release"]);
-    let ssh = mock_ssh(&root, "");
+    let ssh = mock_ssh(&root, r#"export PATH="${0%/*}:$PATH" ON_REMOTE=1"#);
     let SshVisit::Repository(repo, _) = ssh.visit(&root).unwrap() else {
         panic!("expected a worktree")
     };
     assert!(repo.sync_targets().unwrap().allows(SyncAction::Fetch));
-    let without_workflows = CiQuery::prepare_with_gh(&repo, CiScope::Commits5, 0, || {
-        panic!("should not need gh without a workflow")
-    });
-    assert!(without_workflows.unwrap().is_none());
+    assert!(CiQuery::prepare(&repo, CiScope::Commits5, 0).unwrap().is_none());
 
     let workflows = root.join(".github/workflows");
     fs::create_dir_all(&workflows).unwrap();
     fs::write(workflows.join("ci.yml"), "").unwrap();
-    let gh = root.join("local-gh");
+    let gh = root.join("gh");
     fs::write(
         &gh,
         r#"#!/bin/sh
 set -eu
+[ "$ON_REMOTE" = 1 ] && [ "$GH_HOST" = github.com ] || exit 1
 [ "$2" = graphql ]
 [ "${8}" = owner=fork ]
 [ "${10}" = name=app ]
@@ -281,7 +279,7 @@ printf '%s' '[{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{
     )
     .unwrap();
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
-    let query = CiQuery::prepare_with_gh(&repo, CiScope::Commits5, 0, || Ok(gh)).unwrap().unwrap();
+    let query = CiQuery::prepare(&repo, CiScope::Commits5, 0).unwrap().unwrap();
     let head = repo.head_id().unwrap().unwrap();
     assert_eq!(query.commits()[0].id, head);
     assert_eq!(

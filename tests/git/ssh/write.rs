@@ -268,19 +268,64 @@ fn edits_earlier_commits_and_controls_rebases_over_ssh() {
 }
 
 #[test]
-fn remote_sync_uses_remote_gh_only_as_a_fallback_for_github_https() {
+fn publishes_with_the_ssh_hosts_github_account_and_never_reuses_it_on_another_host() {
+    use crate::git::github::{GitHub, Visibility};
+
     let temp = tempfile::tempdir().unwrap();
-    let home = temp.path();
-    let ssh = mock_ssh(
-        home,
-        r#"export PATH="${0%/*}:$PATH" LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-unset GIT_ASKPASS SSH_ASKPASS"#,
-    );
-    let gh = home.join("gh");
+    let root = temp.path().canonicalize().unwrap();
+    git(&root, &["init", "-b", "main"]);
+    configure_author(&root);
+    git(&root, &["commit", "--allow-empty", "-m", "initial"]);
+    let bare = root.join("published.git");
+    git(&root, &["init", "--bare", bare.to_str().unwrap()]);
+    let url = "https://github.com/remote-user/project";
+    git(&root, &["config", &format!("url.{}.insteadOf", bare.display()), &format!("{url}.git")]);
+    let ssh = mock_ssh(&root, r#"export PATH="${0%/*}:$PATH" ON_REMOTE=1 GIT_ALLOW_PROTOCOL=file"#);
+    let gh = root.join("gh");
     fs::write(
         &gh,
         r#"#!/bin/sh
-[ "$*" = "auth git-credential get" ] && [ "$GH_PROMPT_DISABLED" = 1 ] || exit 1
+set -eu
+[ "$ON_REMOTE:$GH_HOST:$GH_PROMPT_DISABLED" = 1:github.com:1 ]
+case "$*" in
+    'api user --jq .login') echo remote-user ;;
+    'repo create remote-user/project --private') touch "$HOME/created" ;;
+    *) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut repo = Repository { root, ssh: Some(ssh) };
+    let github = GitHub::discover(&repo).unwrap();
+    assert_eq!(github.owner(), "remote-user");
+    repo.ssh.as_mut().unwrap().host.port = Some(2222);
+    assert!(github.publish(&repo, "project", Visibility::Private).is_err());
+    assert!(!repo.root().join("created").exists());
+    repo.ssh.as_mut().unwrap().host.port = None;
+    assert_eq!(github.publish(&repo, "project", Visibility::Private).unwrap(), url);
+    assert!(repo.root().join("created").exists());
+    git(&bare, &["rev-parse", "--verify", "refs/heads/main"]);
+}
+
+#[test]
+fn remote_sync_uses_remote_gh_only_as_a_fallback_for_github_https() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    // Simulate a non-interactive session without the user's bin directory on PATH.
+    std::os::unix::fs::symlink("/usr/bin/git", home.join("git")).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", home.join("sh")).unwrap();
+    let ssh = mock_ssh(
+        home,
+        r#"export PATH="${0%/*}" LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+unset GIT_ASKPASS SSH_ASKPASS"#,
+    );
+    fs::create_dir_all(home.join(".local/bin")).unwrap();
+    let gh = home.join(".local/bin/gh");
+    fs::write(
+        &gh,
+        r#"#!/bin/sh
+[ "$*" = "auth git-credential get" ] && [ "$GH_PROMPT_DISABLED:$GH_HOST" = 1:github.com ] || exit 1
 echo username=remote
 echo password=dummy
 "#,
@@ -303,6 +348,7 @@ echo password=dummy
     let repo = Repository { root: home.to_owned(), ssh: Some(ssh) };
     let error = repo.sync_command(["-c", &alias(url), "lookup"]).unwrap_err();
     assert!(error.to_string().contains("GitHub credentials unavailable on lab"));
+    assert!(error.to_string().contains("SSH"));
 }
 
 #[test]

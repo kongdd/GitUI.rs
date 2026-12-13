@@ -1,9 +1,9 @@
-use std::{collections::HashMap, path::Path};
+use std::collections::HashMap;
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-use super::{CiStatus, CiSummary, gh_output};
+use super::{CiStatus, CiSummary, Gh};
 
 const QUERY: &str = r#"
 query($owner: String!, $name: String!, $oid: GitObjectID!, $endCursor: String) {
@@ -29,28 +29,25 @@ query($owner: String!, $name: String!, $oid: GitObjectID!, $endCursor: String) {
 }
 "#;
 
-pub(super) fn summary(gh: &Path, url: &str, oid: &str) -> Result<Option<CiSummary>> {
+pub(super) fn summary(gh: &Gh, url: &str, oid: &str) -> Result<Option<CiSummary>> {
     let (owner, name) = url
         .strip_prefix("https://github.com/")
         .and_then(|slug| slug.split_once('/'))
         .context("Invalid GitHub repository URL")?;
-    let json = gh_output(
-        gh,
-        [
-            "api",
-            "graphql",
-            "--paginate",
-            "--slurp",
-            "-f",
-            &format!("query={QUERY}"),
-            "-f",
-            &format!("owner={owner}"),
-            "-f",
-            &format!("name={name}"),
-            "-f",
-            &format!("oid={oid}"),
-        ],
-    )?;
+    let json = gh.output([
+        "api",
+        "graphql",
+        "--paginate",
+        "--slurp",
+        "-f",
+        &format!("query={QUERY}"),
+        "-f",
+        &format!("owner={owner}"),
+        "-f",
+        &format!("name={name}"),
+        "-f",
+        &format!("oid={oid}"),
+    ])?;
     summarize(&json)
 }
 

@@ -1,6 +1,27 @@
-use anyhow::{Result, ensure};
+use std::{path::Path, process::Command};
 
-use super::{Repository, finish, text};
+use anyhow::{Context, Result, ensure};
+
+use super::{Repository, finish, git_command, github::gh_path, text};
+
+#[cfg(all(test, unix))]
+#[path = "../../tests/git/sync.rs"]
+mod tests;
+
+// Append after the user's helpers. Never forward store/erase or retry a push.
+fn local_sync(root: &Path, gh: Option<&Path>) -> Command {
+    let mut git = git_command(root);
+    if let Some(gh) = gh {
+        git.env("GITUI_GH", gh).args([
+            "-c",
+            r#"credential.https://github.com.helper=!lookup() {
+    [ "$1" = get ] || return 0
+    GH_PROMPT_DISABLED=1 GH_DEBUG= "$GITUI_GH" auth git-credential get
+}; lookup"#,
+        ]);
+    }
+    git
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SyncAction {
@@ -150,7 +171,10 @@ impl Repository {
     pub(super) fn sync_command<'a>(&self, args: impl IntoIterator<Item = &'a str>) -> Result<()> {
         let output = match &self.ssh {
             Some(ssh) => ssh.git_sync(self.root(), args)?,
-            None => self.output(args)?,
+            None => local_sync(self.root(), gh_path().ok().as_deref())
+                .args(args)
+                .output()
+                .context("Could not run Git")?,
         };
         if output.status.success() {
             return Ok(());
@@ -158,12 +182,17 @@ impl Repository {
         let (stderr, stdout) = (text(&output.stderr), text(&output.stdout));
         let detail = [stderr.trim_end(), stdout.trim_end()];
         let detail = detail.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
-        if let Some(ssh) = &self.ssh
-            && stderr.contains("could not read Username for 'https://github.com'")
-        {
+        if stderr.contains("could not read Username for 'https://github.com'") {
+            if let Some(ssh) = &self.ssh {
+                anyhow::bail!(
+                    "GitHub credentials unavailable on {}. Check `gh auth status --hostname github.com` \
+                     in the non-interactive SSH session. The remote Git credential helper or keychain \
+                     must be accessible without a prompt.\n{detail}",
+                    ssh.host
+                );
+            }
             anyhow::bail!(
-                "GitHub credentials unavailable on {}. Check `gh auth status` or configure a Git credential helper on that host.\n{detail}",
-                ssh.host
+                "GitHub credentials unavailable on this computer. Run `gh auth login --hostname github.com` or configure a Git credential helper.\n{detail}"
             );
         }
         ensure!(!detail.is_empty(), "Git exited with {}", output.status);
