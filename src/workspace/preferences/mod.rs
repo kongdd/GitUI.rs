@@ -1,5 +1,4 @@
 mod ai;
-mod herdr;
 
 use ai::AiPreferences;
 use anyhow::{Context as _, Result};
@@ -129,16 +128,7 @@ fn settings_window(
                 })
                 .detach();
                 let ai = AiPreferences::new(settings.ai, window, cx);
-                Preferences {
-                    workspace,
-                    focus,
-                    ai,
-                    ssh_refresh,
-                    tab,
-                    herdr: herdr::Installer::default(),
-                    choosing: false,
-                    error: None,
-                }
+                Preferences { workspace, focus, ai, ssh_refresh, tab, choosing: false, error: None }
             });
             cx.new(|cx| Root::new(view, window, cx))
         },
@@ -151,7 +141,6 @@ enum PreferencesTab {
     History,
     Ssh,
     Ai,
-    Herdr,
 }
 
 struct Preferences {
@@ -160,7 +149,6 @@ struct Preferences {
     ai: AiPreferences,
     ssh_refresh: Entity<InputState>,
     tab: PreferencesTab,
-    herdr: herdr::Installer,
     choosing: bool,
     error: Option<String>,
 }
@@ -180,7 +168,6 @@ impl Preferences {
             ("Commit History", PreferencesTab::History),
             ("SSH", PreferencesTab::Ssh),
             ("AI", PreferencesTab::Ai),
-            ("Herdr", PreferencesTab::Herdr),
         ];
         let tabs =
             tabs.into_iter().filter(|&(_, tab)| !cfg!(windows) || tab != PreferencesTab::Apps);
@@ -431,7 +418,6 @@ impl Render for Preferences {
                     .gap_3()
                     .child(self.tabs(cx))
                     .when(self.tab == PreferencesTab::Ai, |body| body.child(self.ai.form(cx)))
-                    .when(self.tab == PreferencesTab::Herdr, |body| body.child(self.herdr.form(cx)))
                     .when(self.tab == PreferencesTab::Ssh, |body| {
                         body.child(self.ssh_form(workspace.is_some(), cx))
                     })

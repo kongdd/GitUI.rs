@@ -46,22 +46,6 @@ jobs:
           node "$RUNNER_TEMP/gitui-vscode/extension/dist/extension.js"
       - uses: actions/upload-artifact@v4
         with: { name: GitUI-VSCode, path: '${{ runner.temp }}/gitui.vsix', if-no-files-found: error }
-      - name: Package Herdr installers
-        if: &package_herdr github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
-        run: |
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          cargo build --release --locked --features trial --bin herdr-gitui \
-            --target aarch64-apple-darwin --target x86_64-apple-darwin
-          for arch in aarch64 x86_64; do
-            mkdir -p "package/$arch"
-            cp herdr/README.md "target/$arch-apple-darwin/release/herdr-gitui" "package/$arch/"
-          done
-      - uses: actions/upload-artifact@v4
-        if: *package_herdr
-        with: { name: herdr-gitui-macOS-arm64, path: package/aarch64, if-no-files-found: error }
-      - uses: actions/upload-artifact@v4
-        if: *package_herdr
-        with: { name: herdr-gitui-macOS-x64, path: package/x86_64, if-no-files-found: error }
 
   linux-ssh-trash:
     name: Test SSH Trash helper (Linux)
@@ -81,21 +65,11 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --all-targets --no-fail-fast
       - name: Build release
-        run: |
-          cargo build --locked --release --features trial
-          Copy-Item herdr/README.md target/release/
+        run: cargo build --locked --release --features trial
       - uses: actions/upload-artifact@v4
         with:
           name: GitUI-Windows-x64
           path: |
             target/release/gitui.exe
             target/release/gitui-launcher.exe
-            target/release/herdr-gitui.exe
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: herdr-gitui-Windows-x64
-          path: |
-            target/release/herdr-gitui.exe
-            target/release/README.md
           if-no-files-found: error

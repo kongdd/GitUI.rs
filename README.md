@@ -5,9 +5,8 @@
 
 用 Rust + GPUI 构建的 macOS / Windows Git 客户端。三栏显示位置、提交历史和详情。支持查看文件 Diff、按文件暂存／取消暂存和提交。冲突仅提示，不在应用内解决。
 
-macOS 上，点击工具栏 GitHub 右侧的 Herdr 按钮，可回到当前仓库在 Herdr App 中已有的 Space 和标签页，支持本地及 SSH 仓库。在 **Settings → Herdr → Install Herdr Plugin** 一键安装[插件](herdr/README.md)后，可点击 Herdr 顶部标签栏或底部状态栏右侧的 **GitUI** 或 **Changes → Open in GitUI** 打开仓库，也可在 **Agents** 中右键会话，选择 **Copy Address** 复制 HC 地址。
+macOS 上，点击工具栏的 Herdr 按钮，可切换到当前仓库在 Herdr 中已有的标签页，支持本地及 SSH 仓库。
 
-只更新 Herdr 插件时，下载[独立安装包](herdr/README.md#独立安装或更新)即可。Windows 解压后双击 `herdr-gitui.exe`，无需重新下载 GitUI。
 在 VS Code 按 **Cmd+Shift+G**（macOS）或 **Ctrl+Shift+G**（Windows）打开当前项目，见 [GitUI 扩展及安装说明](vscode/README.md)。
 
 ```sh
@@ -71,7 +70,7 @@ SIGN_IDENTITY=<证书指纹> ./scripts/deploy-app.sh --no-trial
 
 本地开发使用 `--no-trial`，不检查试用期，也不修改已有记录。CI 发布启用 `--features trial`；手动打包发布版使用 `./scripts/build-app.sh --trial`。
 
-安装后，在终端运行 `gitui` 默认打开当前目录所属的仓库。也可指定 `gitui /path/to/repository`，支持相对路径和多个仓库标签。`gitui` 和 `herdr-gitui` 均安装在 `~/.local/bin`。
+安装后，`~/.local/bin/gitui` 默认打开当前目录所属的仓库。也可指定 `gitui /path/to/repository`，支持相对路径和多个仓库标签。
 通过 SSH 打开远端仓库：`gitui mac:projects/app`（相对远端主目录）、`gitui mac:/srv/app`（绝对路径）或 `gitui mac:`（浏览主目录）。简写中的路径按原样读取；自定义端口可用 `gitui 'ssh://user@mac:2222/srv/app'`，URL 路径支持百分号编码。本地含冒号的目录用 `gitui ./name:part`。已打开的 SSH 仓库会直接切到对应标签页；新地址通过 `gitui` 命令连接时无需额外确认。
 
 ### 通过 SSH 打开仓库

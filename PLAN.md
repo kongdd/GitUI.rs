@@ -26,7 +26,7 @@
 | 模式 | 本地步骤 |
 | --- | --- |
 | `test`（日常） | `npm ci --prefix vscode`、构建 VS Code 扩展、`node --test tests/*.test.mjs`、`cargo fmt --all --check`、`cargo test --locked --workspace --all-targets --no-fail-fast`；macOS 另跑 OpenSSH loopback，Linux SSH Trash helper 用现有 Python 测试验证。 |
-| `full`（macOS 对照云端） | 用 `cargo llvm-cov --workspace --lcov` 替代普通 Rust 测试；保留格式、编辑器与 OpenSSH 测试。额外产出 `.vsix` 和 arm64/x64 Herdr 安装器（`--release --locked --features trial`）。覆盖率、包和日志按运行保存，不上传 Codecov 或 GitHub artifacts。 |
+| `full`（macOS 对照云端） | 用 `cargo llvm-cov --workspace --lcov` 替代普通 Rust 测试；保留格式、编辑器与 OpenSSH 测试。额外产出 `.vsix`。覆盖率、包和日志按运行保存，不上传 Codecov 或 GitHub artifacts。 |
 
 - 直接用当前系统工具，不自动安装、提权或修改全局 Git 配置。启动时显示工具版本及缺项；必需步骤缺依赖即失败，不标绿。当前 macOS arm64 有 Node 26（云端为 24），当前 PATH 未发现 `cargo llvm-cov`；`full` 验收前需核对 Node 24、覆盖率工具及两个 macOS 构建目标。`npm ci` 等仍可能访问依赖源，不承诺离线。
 - macOS 通过不等于 Linux 或 Windows 通过。Linux 原生只承诺现有 SSH Trash job；Windows 原生测试与 trial 构建仍保留按需云端验证，直到有实际 Windows 主机跑通。

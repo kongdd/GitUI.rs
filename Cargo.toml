@@ -13,8 +13,7 @@ name = "gitui-launcher"
 path = "cli/gitui-launcher.rs"
 
 [workspace]
-members = ["crates/craft-license", "crates/gpui-interactions", "crates/herdr-installer"]
-default-members = [".", "crates/herdr-installer"]
+members = ["crates/craft-license", "crates/gpui-interactions"]
 
 [features]
 trial = ["dep:craft-license", "objc2-app-kit/NSAlert", "objc2-app-kit/NSApplication", "windows-sys/Win32_UI_WindowsAndMessaging"]
