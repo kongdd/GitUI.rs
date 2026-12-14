@@ -31,6 +31,9 @@ use menu::HistoryMenu;
 
 impl Workspace {
     pub(super) fn history(&self, tree: &Worktree, window: &Window, cx: &Context<Self>) -> Div {
+        if self.tab().unwrap().files.visible {
+            return self.sidebar(Sidebar::Commits, self.file_list(cx), window, cx);
+        }
         let now = Local::now();
         let content = scroll("commits")
             .track_scroll(&self.tab().unwrap().history_scroll)

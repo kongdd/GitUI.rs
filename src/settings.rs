@@ -21,6 +21,8 @@ pub struct Settings {
     pub locations_width: f32,
     pub commits_width: f32,
     pub show_locations: bool,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub flat_file_lists: BTreeSet<String>,
     pub repository_apps: RepositoryApps,
     pub ai: AiSettings,
     pub ci_scope: CiScope,
@@ -35,6 +37,7 @@ impl Default for Settings {
             locations_width: 171.,
             commits_width: 324.,
             show_locations: true,
+            flat_file_lists: BTreeSet::new(),
             repository_apps: RepositoryApps::default(),
             ai: AiSettings::default(),
             ci_scope: CiScope::default(),
@@ -70,6 +73,19 @@ impl CiScope {
 }
 
 impl Settings {
+    pub fn tree_view(&self, repo: &Repository) -> bool {
+        !self.flat_file_lists.contains(&repository_key(repo))
+    }
+
+    pub fn toggle_tree_view(&mut self, repo: &Repository) -> bool {
+        let key = repository_key(repo);
+        if self.flat_file_lists.remove(&key) {
+            return true;
+        }
+        self.flat_file_lists.insert(key);
+        false
+    }
+
     pub fn history_filter(&self, repo: &Repository) -> HistoryFilter {
         let hidden = self.hidden_branches.get(&repository_key(repo)).cloned().unwrap_or_default();
         HistoryFilter { hidden, ..HistoryFilter::default() }

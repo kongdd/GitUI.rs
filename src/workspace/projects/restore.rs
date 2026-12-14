@@ -82,7 +82,7 @@ impl Workspace {
                     this.push_tab(location, PendingPage::Empty);
                 }
                 if let Some(tree) = restored.loaded {
-                    this.tabs[restored.active].load(tree, window, cx);
+                    this.tabs[restored.active].load(tree, &this.settings, window, cx);
                 }
                 this.last_ssh = restored.last_ssh;
                 this.activate_tab(restored.active, window, cx);

@@ -4,8 +4,10 @@ mod changes;
 mod chrome;
 mod diff;
 mod errors;
+mod file_list;
 mod files;
 mod history;
+mod icons;
 mod push_menu;
 mod review_menu;
 mod sidebar;
@@ -13,6 +15,7 @@ mod summary;
 mod tab_drag;
 
 pub(super) use chrome::WorkspaceHeader;
+pub(super) use file_list::FileList;
 pub(crate) use push_menu::init as init_push_menu;
 pub(super) use summary::Summary;
 pub(super) use tab_drag::TabDrag;
@@ -54,6 +57,9 @@ impl Render for Workspace {
         #[cfg(test)]
         {
             self.render_count += 1;
+        }
+        if let Some(tab) = self.tab_mut() {
+            tab.files.sync(&tab.tree);
         }
         column()
             .size_full()

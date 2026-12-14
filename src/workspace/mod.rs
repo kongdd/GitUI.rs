@@ -54,7 +54,7 @@ use projects::ProjectTab;
 use stage::PendingStage;
 pub use view::WorkspaceWindow;
 pub(crate) use view::init_push_menu;
-use view::{Summary, TabDrag, WorkspaceHeader};
+use view::{FileList, Summary, TabDrag, WorkspaceHeader};
 use worktree::{Page, Worktree};
 
 pub struct Workspace {
@@ -101,6 +101,7 @@ struct Tab {
     fresh_ssh_status: bool,
     ci: ci::CiBadges,
     summary: Summary,
+    files: FileList,
     detail_scroll: ScrollHandle,
     history_scroll: ScrollHandle,
     preview_jobs: HashMap<usize, Task<()>>,
@@ -128,6 +129,15 @@ struct HunkTarget {
 enum Update {
     Refresh,
     Commit(CommitMode, SharedString),
+}
+
+impl Tab {
+    fn expand_file(&mut self, index: usize) {
+        if !self.tree.previews.is_expanded(index) {
+            self.tree.previews.expand(index);
+            self.summary.remeasure_file(index);
+        }
+    }
 }
 
 impl Workspace {
@@ -277,6 +287,17 @@ impl Workspace {
         cx.notify();
     }
 
+    fn reveal_change(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab_mut() else { return };
+        tab.provisional_page = false;
+        tab.tree.detail_file = None;
+        tab.tree.file_selection.select(index);
+        tab.expand_file(index);
+        tab.summary.reveal(index);
+        self.removal.cancel();
+        cx.notify();
+    }
+
     fn select_file(
         &mut self,
         index: usize,
@@ -289,6 +310,7 @@ impl Workspace {
         if let Some(top) = pin {
             tab.summary.align_file(index, top);
         }
+        tab.files.reveal(&tab.tree, index);
         let change = tab.tree.file_selection.click(
             index,
             modifiers.shift,
@@ -317,10 +339,8 @@ impl Workspace {
         let Some(tab) = self.tab_mut() else { return };
         tab.provisional_page = false;
         if let Some(index) = file {
-            if !tab.tree.previews.is_expanded(index) {
-                tab.tree.previews.expand(index);
-                tab.summary.remeasure_file(index);
-            }
+            tab.expand_file(index);
+            tab.files.reveal(&tab.tree, index);
             tab.detail_scroll.scroll_to_item(index);
         }
         tab.tree.detail_file = file;

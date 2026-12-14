@@ -11,12 +11,13 @@ use futures_util::future::Shared;
 use gitui_rs::{
     git::Repository,
     session::{ProjectLocation, Session},
+    settings::Settings,
     ui::{repo_name, tab_after_close},
 };
 use gpui::{AppContext, Context, PromptLevel, ScrollHandle, Task, Window};
 use gpui_component::input::TextareaState;
 
-use super::{Catalog, Summary, Tab, Workspace, Worktree};
+use super::{Catalog, FileList, Summary, Tab, Workspace, Worktree};
 
 #[cfg(test)]
 #[path = "../../tests/workspace/preload.rs"]
@@ -46,9 +47,16 @@ enum PendingPage {
 }
 
 impl ProjectTab {
-    fn load(&mut self, tree: Worktree, window: &mut Window, cx: &mut Context<Workspace>) {
+    fn load(
+        &mut self,
+        tree: Worktree,
+        settings: &Settings,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
         self.location = (&tree.repo).into();
-        let mut tab = Tab::new(tree, window, cx);
+        let tree_view = settings.tree_view(&tree.repo);
+        let mut tab = Tab::new(tree, tree_view, window, cx);
         if tab.tree.repo.is_local() {
             tab.load_commit_stats(cx);
         }
@@ -109,7 +117,7 @@ impl Workspace {
         if let Project::Pending(page) = &mut tab.project {
             if matches!(page, PendingPage::Ready(_)) {
                 let PendingPage::Ready(tree) = std::mem::take(page) else { unreachable!() };
-                tab.load(*tree, window, cx);
+                tab.load(*tree, &self.settings, window, cx);
             } else if let Some(load) =
                 tab.load_page(self.settings.clone(), cx.background_executor())
             {
@@ -133,7 +141,7 @@ impl Workspace {
         self.activate_tab(index, window, cx);
         Self::finish_busy(window, cx, load, move |this, result, window, cx| match result {
             Ok(tree) => {
-                this.tabs[index].load(tree, window, cx);
+                this.tabs[index].load(tree, &this.settings, window, cx);
                 this.show_opened(index, window, cx);
             }
             Err(error) => {
@@ -303,7 +311,7 @@ impl Workspace {
             .repository_tab_index(&tree.repo)
             .unwrap_or_else(|| self.push_tab((&tree.repo).into(), PendingPage::Empty));
         if self.tabs[index].loaded().is_none() {
-            self.tabs[index].load(tree, window, cx);
+            self.tabs[index].load(tree, &self.settings, window, cx);
         }
         index
     }
@@ -322,7 +330,12 @@ impl Workspace {
 }
 
 impl Tab {
-    fn new(tree: Worktree, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+    fn new(
+        tree: Worktree,
+        tree_view: bool,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Self {
         let message = cx
             .new(|cx| TextareaState::new(window, cx).placeholder("Commit Message").auto_grow(2, 5));
         cx.observe(&message, |_, _, cx| cx.notify()).detach();
@@ -333,6 +346,7 @@ impl Tab {
             tree,
             ci: Default::default(),
             summary,
+            files: FileList::new(tree_view),
             detail_scroll: ScrollHandle::new(),
             history_scroll: ScrollHandle::new(),
             preview_jobs: Default::default(),

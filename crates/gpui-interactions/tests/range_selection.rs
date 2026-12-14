@@ -9,10 +9,14 @@ fn ranges_follow_display_positions_and_keep_the_anchor() {
         selection.click(1, true, false, position),
         SelectionChange::Range { positions: 0..=2, additive: false },
     );
+    assert_eq!(selection.active(), Some(1));
     assert_eq!(
         selection.click(2, true, true, position),
         SelectionChange::Range { positions: 2..=3, additive: true },
     );
+    assert_eq!(selection.active(), Some(2));
+    selection.remap(&[Some(2), Some(0)]);
+    assert_eq!(selection.active(), Some(0));
 }
 
 #[test]

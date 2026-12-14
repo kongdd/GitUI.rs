@@ -359,7 +359,7 @@ fn trash_icon() -> Div {
         .child(div().mt(px(1.)).w(px(7.)).h(px(6.)).rounded(px(1.)).bg(rgb(MUTED)))
 }
 
-fn file_label(file: &ChangedFile) -> String {
+pub(super) fn file_label(file: &ChangedFile) -> String {
     match &file.old_path {
         Some(old) => format!("{}{RENAME_ARROW}{}", old.display(), file.path.display()),
         None => file.path.display().to_string(),

@@ -180,6 +180,14 @@ impl Summary {
         })
     }
 
+    pub(in crate::workspace) fn reveal(&self, index: usize) {
+        // Leave space for the sticky group header above the selected file.
+        self.scroll_to(ListOffset {
+            item_ix: self.file_row(index),
+            offset_in_item: -px(group_height(true)),
+        });
+    }
+
     pub(in crate::workspace) fn align_file(&self, index: usize, y: Pixels) {
         if let Some(item) = self.state.bounds_for_item(self.file_rows[index]) {
             self.state.scroll_by(item.top() - y);

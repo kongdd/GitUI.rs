@@ -39,6 +39,8 @@ macro_rules! outline {
     };
 }
 
+pub(super) use outline;
+
 macro_rules! solid {
     ($path:literal) => {
         concat!(
@@ -59,6 +61,8 @@ const PROMPT: &str = solid!("M5 3.5 7 1.5 13.5 8 7 14.5 5 12.5 9.5 8Z");
 const ALERT: &str = solid!("M5 1h3l-.3 9H5.3ZM8.2 13.5a1.7 1.7 0 1 1-3.4 0 1.7 1.7 0 1 1 3.4 0");
 const ADD: &str = outline!("M8 3.5v9M3.5 8h9");
 const CLOSE: &str = outline!("m4.5 4.5 7 7m0-7-7 7");
+const TREE: &str = outline!("M2 2h5v3H2zM4 5v8h4M4 8h4M9 7h5v2H9zM9 12h5v2H9z");
+const LIST: &str = outline!("M2 3h1m3 0h8M2 8h1m3 0h8M2 13h1m3 0h8");
 const SIDEBAR: &str = outline!("M2 3h12v10H2zM6 3v10");
 const REFRESH: &str = outline!("M13 7a5 5 0 1 0-.9 4M13 3.5V7H9.5");
 const UNIFIED_DIFF: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="4" rx="1"/><rect x="2" y="9" width="12" height="4" rx="1"/></svg>"#;
@@ -337,6 +341,19 @@ impl Workspace {
             )
     }
 
+    pub(super) fn tree_mode_button(&self, cx: &Context<Self>) -> Button {
+        let (label, asset) = if self.tab().unwrap().files.tree_view() {
+            ("View as List", LIST)
+        } else {
+            ("View as Tree", TREE)
+        };
+        icon_button("tree-mode", label, asset, true)
+            .ghost()
+            .size(px(23.))
+            .p_0()
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_tree_view(cx)))
+    }
+
     fn diff_mode_button(&self, cx: &Context<Self>) -> Button {
         let (label, asset) = if self.tab().unwrap().split_diff {
             ("Switch to unified diff", SPLIT_DIFF)
@@ -599,6 +616,6 @@ pub(super) fn compact_button(id: impl Into<ElementId>, label: &str, enabled: boo
         .disabled(!enabled)
 }
 
-fn icon(asset: &'static str, size: f32, color: u32) -> Svg {
+pub(super) fn icon(asset: &'static str, size: f32, color: u32) -> Svg {
     svg().data(asset.as_bytes()).size(px(size)).flex_shrink_0().text_color(rgb(color))
 }

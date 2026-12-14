@@ -161,6 +161,42 @@ impl Workspace {
         super::history::tag_context_menu(row, tree, reference, self.sync_available(), cx)
     }
 
+    fn history_tabs(&self, cx: &Context<Self>) -> Div {
+        let files = self.tab().unwrap().files.visible;
+        let tab = |label: &'static str, show_files| {
+            let active = files == show_files;
+            row()
+                .id(label)
+                .role(gpui::Role::Tab)
+                .aria_label(label)
+                .flex_1()
+                .h_full()
+                .justify_center()
+                .cursor_pointer()
+                .border_b_2()
+                .border_color(rgb(if active { 0x0078d4 } else { 0xe4e6e8 }))
+                .text_color(rgb(if active { 0x222c34 } else { 0x606b75 }))
+                .hover(|style| style.bg(rgb(0xeaedf0)))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(tab) = this.tab_mut() {
+                        tab.files.set_visible(show_files, &tab.tree);
+                        cx.notify();
+                    }
+                }))
+        };
+        band(PANE_HEADER_HEIGHT, 0xf5f6f7)
+            .px_0()
+            .relative()
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .child(tab("Commits", false))
+            .child(tab("Files", true))
+            .when(files, |bar| {
+                bar.child(row().absolute().right(px(4.)).child(self.tree_mode_button(cx)))
+            })
+    }
+
     pub(super) fn sidebar_width(&self, pane: Sidebar, viewport: f32) -> f32 {
         let preferred = match pane {
             Sidebar::Locations => self.settings.locations_width,
@@ -176,9 +212,9 @@ impl Workspace {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let (title, background) = match pane {
-            Sidebar::Locations => ("Locations", SIDEBAR),
-            Sidebar::Commits => ("Commits", PANEL),
+        let (header, background) = match pane {
+            Sidebar::Locations => (pane_header("Locations", SIDEBAR), SIDEBAR),
+            Sidebar::Commits => (self.history_tabs(cx), PANEL),
         };
         let width = px(self.sidebar_width(pane, window.viewport_size().width.into()));
         column()
@@ -186,7 +222,7 @@ impl Workspace {
             .w(width)
             .flex_shrink_0()
             .bg(rgb(background))
-            .child(pane_header(title, background))
+            .child(header)
             .child(content)
             .child(
                 resize_handle(("resize-sidebar", pane as usize), Axis::Horizontal)
