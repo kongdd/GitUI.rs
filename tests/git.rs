@@ -473,6 +473,37 @@ fn shows_an_exact_rename_as_one_file_without_text_changes() {
 }
 
 #[test]
+fn rename_with_a_module_name_edit_preserves_the_diff() {
+    let dir = init();
+    let root = dir.path();
+    let old = "dplyr.jl";
+    let new = "TableAlgebra.jl";
+    let source =
+        "module dplyr\n\nusing Base.BinaryPlatforms: HostPlatform\nusing DataFrames\nend\n";
+    fs::write(root.join(old), source).unwrap();
+    git(root, &["add", old]);
+    git(root, &["commit", "-m", "Add module"]);
+    git(root, &["mv", old, new]);
+    fs::write(root.join(new), source.replace("dplyr", "TableAlgebra")).unwrap();
+    git(root, &["add", new]);
+
+    let repo = Repository::open(root).unwrap();
+    let status = repo.status().unwrap();
+    let [rename] = status.changes.as_slice() else { panic!("expected one rename") };
+    assert_eq!(rename.file.code, 'R');
+    assert_eq!(rename.file.old_path.as_deref(), Some(Path::new(old)));
+    assert_eq!(rename.file.path, Path::new(new));
+    assert_eq!(rename.file.stats, Some(LineStats { additions: 1, deletions: 1 }));
+    let patch = repo.diff(rename).unwrap();
+    assert!(patch.contains("-module dplyr\n+module TableAlgebra\n"));
+
+    repo.commit("Rename module").unwrap();
+    let commit = &repo.recent_commits().unwrap()[0];
+    assert!(repo.commit_files(commit).unwrap() == [rename.file.clone()]);
+    assert_eq!(repo.commit_diff(commit, Path::new(new)).unwrap(), patch);
+}
+
+#[test]
 fn stages_and_unstages_both_paths_of_a_rename() {
     let dir = init();
     let root = dir.path();

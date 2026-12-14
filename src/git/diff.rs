@@ -22,7 +22,7 @@ mod tests;
 const COMMIT_SHOW: [&str; 5] =
     ["show", "--diff-merges=first-parent", "--format=", "--no-notes", "--no-show-signature"];
 
-pub(super) const FIND_RENAMES: &str = "--find-renames=100%";
+pub(super) const FIND_RENAMES: &str = "--find-renames";
 
 const DIFF_OPTIONS: [&str; 8] = [
     "--no-ext-diff",
