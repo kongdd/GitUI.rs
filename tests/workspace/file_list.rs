@@ -1,4 +1,4 @@
-use std::fs;
+use std::{fs, path::Path};
 
 use gitui_rs::git::Area;
 use gpui::{MouseButton, TestAppWindow, point, px};
@@ -239,7 +239,7 @@ fn folder_buttons_stage_and_unstage_only_descendants_even_when_collapsed() {
                 .iter()
                 .position(|row| {
                     matches!(row, super::Row::Folder(entry)
-                    if entry.folder.area == Some(area) && entry.label == "src/git")
+                    if entry.folder.area == Some(area) && entry.folder.path == Path::new("src/git"))
                 })
                 .unwrap();
             let bounds = summary.state.bounds_for_item(row).unwrap();
