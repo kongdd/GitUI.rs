@@ -647,6 +647,24 @@ fn highlights_the_file_row_and_only_the_button_under_the_pointer() {
 }
 
 #[test]
+fn f5_refreshes_repository_history() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "initial\n", "initial");
+    let (mut app, mut window) = open_workspace(dir.path(), vec![repo.clone()]);
+    app.run_until_parked();
+    update(&mut window, |this, _, _| {
+        this.watch.take();
+    });
+    commit_file(&repo, "changed\n", "external commit");
+    window.simulate_keystroke("f5");
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        assert_eq!(this.tree().unwrap().catalog.commits[0].subject, "external commit");
+    });
+}
+
+#[test]
 fn refresh_and_discard_keep_the_staged_version() {
     let dir = tempdir().unwrap();
     let repo = repository(&dir.path().join("repo"));
