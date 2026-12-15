@@ -58,8 +58,10 @@ impl Render for Workspace {
         {
             self.render_count += 1;
         }
+        let count_svg_lines = self.settings.count_svg_lines;
+        let row_height = px(self.settings.file_row_height());
         if let Some(tab) = self.tab_mut() {
-            tab.files.sync(&tab.tree);
+            tab.files.sync(&tab.tree, count_svg_lines, row_height);
         }
         column()
             .size_full()
@@ -124,14 +126,18 @@ impl Render for Workspace {
 }
 
 impl Workspace {
-    fn detail(&self, tree: &Worktree, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn compact_detail(&self, window: &Window) -> bool {
         let viewport = window.viewport_size().width.into();
         let locations = if self.settings.show_locations {
             self.sidebar_width(Sidebar::Locations, viewport)
         } else {
             0.
         };
-        let compact = viewport - locations - self.sidebar_width(Sidebar::Commits, viewport) < 520.;
+        viewport - locations - self.sidebar_width(Sidebar::Commits, viewport) < 520.
+    }
+
+    fn detail(&self, tree: &Worktree, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let compact = self.compact_detail(window);
         column().flex_1().min_w_0().min_h_0().child(self.detail_tabs(tree, cx)).child(
             match tree.detail_file {
                 Some(index) => self.focused_file(tree, index, window, cx).into_any_element(),

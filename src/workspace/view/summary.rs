@@ -2,9 +2,13 @@
 #[path = "../../../tests/workspace/summary.rs"]
 mod tests;
 
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 
-use gitui_rs::{git::ChangeGroup, ui::pinned_file_top};
+use gitui_rs::{
+    git::{ChangeGroup, Status},
+    settings::Settings,
+    ui::pinned_file_top,
+};
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Canvas, Context, Div, ListAlignment, ListOffset,
     ListState, Pixels, Stateful, Window, canvas, div, list, point, prelude::*, px,
@@ -134,20 +138,25 @@ impl Summary {
             })
     }
 
+    fn section_at(&self, row: usize) -> Option<Range<usize>> {
+        let next = self.sticky_rows.partition_point(|&header| header <= row);
+        let header = self.sticky_rows[next.checked_sub(1)?];
+        let end = self.sticky_rows.get(next).copied().unwrap_or(self.rows.len());
+        Some(header..end)
+    }
+
     fn pinned_file(
         &self,
         bounds: Bounds<Pixels>,
         compact: bool,
     ) -> Option<(usize, Pixels, Pixels)> {
         let first = self.state.logical_scroll_top().item_ix;
-        let section = self.sticky_rows.partition_point(|&row| row <= first);
-        let header = *self.sticky_rows.get(section.checked_sub(1)?)?;
-        let end = self.sticky_rows.get(section).copied().unwrap_or(self.rows.len());
-        let pin = bounds.top() + px(self.rows[header].sticky_height(compact));
+        let section = self.section_at(first)?;
+        let pin = bounds.top() + px(self.rows[section.start].sticky_height(compact));
         if pin >= bounds.bottom() {
             return None;
         }
-        for row in first.max(header + 1)..end {
+        for row in first.max(section.start + 1)..section.end {
             let item = self.state.bounds_for_item(row)?;
             if item.bottom() <= pin {
                 continue;
@@ -180,12 +189,11 @@ impl Summary {
         })
     }
 
-    pub(in crate::workspace) fn reveal(&self, index: usize) {
-        // Leave space for the sticky group header above the selected file.
-        self.scroll_to(ListOffset {
-            item_ix: self.file_row(index),
-            offset_in_item: -px(group_height(true)),
-        });
+    pub(in crate::workspace) fn reveal(&self, index: usize, compact: bool) {
+        let row = self.file_row(index);
+        let Some(section) = self.section_at(row) else { return };
+        let height = self.rows[section.start].sticky_height(compact);
+        self.scroll_to(ListOffset { item_ix: row, offset_in_item: -px(height) });
     }
 
     pub(in crate::workspace) fn align_file(&self, index: usize, y: Pixels) {
@@ -206,12 +214,17 @@ impl Summary {
         self.state.remeasure();
     }
 
-    fn line_count_width(&self, window: &Window) -> Option<Pixels> {
+    fn line_count_width(
+        &self,
+        status: &Status,
+        settings: &Settings,
+        window: &Window,
+    ) -> Option<Pixels> {
         let style = window.text_style();
         self.sticky_rows
             .iter()
             .filter_map(|&row| match &self.rows[row] {
-                Row::Group(group) => group.lines,
+                Row::Group(group) => settings.group_lines(status, group),
                 _ => None,
             })
             .flat_map(line_count_labels)
@@ -233,7 +246,8 @@ impl Workspace {
     pub(super) fn summary(&self, compact: bool, window: &Window, cx: &Context<Self>) -> Div {
         let tab = self.tab().unwrap();
         let summary = &tab.summary;
-        let line_count_width = summary.line_count_width(window);
+        let line_count_width =
+            summary.line_count_width(&tab.tree.catalog.status, &self.settings, window);
         let workspace = cx.weak_entity();
         let pinned = sticky_layer(move |bounds, cx| {
             workspace
@@ -316,7 +330,9 @@ impl Workspace {
         let tree = &tab.tree;
         match tab.summary.rows[index] {
             Row::Commit(index) => {
-                commit_header(&tree.catalog.commits[index], tree, window, cx).into_any_element()
+                let lines = self.settings.total_lines(tree.commit_files.iter());
+                commit_header(&tree.catalog.commits[index], tree, lines, window, cx)
+                    .into_any_element()
             }
             Row::ChangedFiles | Row::Group(_) => {
                 div().h(px(tab.summary.rows[index].sticky_height(compact))).into_any_element()

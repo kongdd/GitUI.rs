@@ -1,37 +1,54 @@
-use gitui_rs::git::{Area, ChangeGroup, IndexAction, LineStats};
-use gpui::{Context, Div, FontWeight, Pixels, Role, Stateful, div, prelude::*, px, rgb};
-use gpui_component::{button::ButtonVariants, tooltip::Tooltip};
-
-use super::{Folder, FolderRow, Workspace};
-use crate::workspace::view::{
-    ChangeSelection, PAPER, Page,
-    chrome::{compact_button, icon, outline},
-    files::file_label,
-    icons, row,
+use gitui_rs::git::{Area, IndexAction, LineStats, RemovalAction};
+use gpui::{
+    Context, Div, FontWeight, Pixels, Role, Stateful, div, prelude::*, px, rgb, transparent_black,
+};
+use gpui_component::{
+    button::{Button, ButtonCustomVariant, ButtonVariants},
+    tooltip::Tooltip,
 };
 
-pub(super) const HEIGHT: f32 = 22.;
-const INDENT: f32 = 10.;
+use super::{Folder, FolderRow, GroupRow, Workspace};
+use crate::workspace::view::{
+    ChangeSelection, PAPER, Page,
+    chrome::{compact_icon_button, icon, outline},
+    files::file_label,
+    icons, line_count_labels, row,
+};
+
 const HOVER: u32 = 0xe8ebee;
 const ACTIVE: u32 = 0xcde6ff;
 const DOWN: &str = outline!("M3.5 6l4.5 4.5L12.5 6");
 const RIGHT: &str = outline!("M6 3l5 5-5 5");
+const UNDO: &str = outline!("M6 3.5 2.5 7 6 10.5M2.5 7h6a4 4 0 0 1 4 4v1");
+const ACTION_COLOR: u32 = 0x444444;
 
-fn tree_row(id: &'static str, index: usize, selected: bool) -> Stateful<Div> {
+fn index_icon(action: IndexAction) -> Div {
+    let stroke = || div().absolute().bg(rgb(ACTION_COLOR));
     row()
-        .id((id, index))
-        .group("tree-row")
-        .w_full()
-        .h(px(HEIGHT))
-        .pr(px(5.))
         .relative()
-        .text_size(px(13.))
-        .text_color(rgb(0x383a3d))
-        .bg(rgb(if selected { ACTIVE } else { PAPER }))
-        .hover(|style| style.bg(rgb(if selected { ACTIVE } else { HOVER })))
+        .size(px(16.))
+        .justify_center()
+        .child(stroke().w(px(12.)).h(px(1.)))
+        .when(action == IndexAction::Stage, |icon| icon.child(stroke().w(px(1.)).h(px(12.))))
 }
 
-fn title(depth: usize, expanded: Option<bool>) -> Stateful<Div> {
+impl super::FileList {
+    fn tree_row(&self, id: &'static str, index: usize, selected: bool) -> Stateful<Div> {
+        row()
+            .id((id, index))
+            .group("tree-row")
+            .w_full()
+            .h(self.row_height)
+            .pr(px(5.))
+            .relative()
+            .text_size(px(13.))
+            .text_color(rgb(0x383a3d))
+            .bg(rgb(if selected { ACTIVE } else { PAPER }))
+            .hover(|style| style.bg(rgb(HOVER)))
+    }
+}
+
+fn title(depth: usize, expanded: Option<bool>, indent: f32) -> Stateful<Div> {
     let depth = depth.min(7);
     let guides = depth.saturating_sub(usize::from(expanded.is_none()));
     row()
@@ -41,12 +58,12 @@ fn title(depth: usize, expanded: Option<bool>) -> Stateful<Div> {
         .flex_1()
         .min_w_0()
         .relative()
-        .pl(px(4. + INDENT * depth as f32))
+        .pl(px(4. + indent * depth as f32))
         .gap(px(4.))
         .children((0..guides).map(|level| {
             div()
                 .absolute()
-                .left(px(12. + INDENT * level as f32))
+                .left(px(12. + indent * level as f32))
                 .h_full()
                 .w(px(1.))
                 .group_hover("files-pane", |style| style.bg(rgb(0xdde0e3)))
@@ -78,7 +95,7 @@ impl Columns {
 
     fn render(self, stats: Option<LineStats>, status: Div, subdued: bool) -> Div {
         let (added, removed) = if subdued { (0x657d70, 0x90706e) } else { (0x387552, 0xa34b48) };
-        let number = |width, label: String, color| {
+        let number = |width, label, color| {
             div().font_family("Menlo").w(width).text_right().text_color(rgb(color)).child(label)
         };
         row()
@@ -87,11 +104,9 @@ impl Columns {
             .text_size(px(11.))
             .whitespace_nowrap()
             .when_some(stats, |row, stats| {
-                row.child(number(self.added, format!("+{}", stats.additions), added)).child(number(
-                    self.removed,
-                    format!("−{}", stats.deletions),
-                    removed,
-                ))
+                let [minus, plus] = line_count_labels(stats);
+                row.child(number(self.removed, minus, removed))
+                    .child(number(self.added, plus, added))
             })
             .child(row().ml_auto().w(self.status).justify_center().child(status))
     }
@@ -121,51 +136,107 @@ enum Target {
 }
 
 impl Workspace {
-    fn index_action(&self, area: Area, target: Target, cx: &Context<Self>) -> Option<Div> {
-        let (label, asset) = match area.index_action()? {
-            IndexAction::Stage => ("Stage", outline!("M2 8h12M8 2v12")),
-            IndexAction::Unstage => ("Unstage", outline!("M2 8h12")),
+    fn action_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        color: u32,
+        cx: &Context<Self>,
+    ) -> Button {
+        let style = ButtonCustomVariant::new(cx)
+            .color(transparent_black())
+            .foreground(rgb(color).into())
+            .hover(rgb(0xd6dce2).into())
+            .active(rgb(0xc4ccd4).into());
+        compact_icon_button(id, label, !self.busy).custom(style).rounded(px(3.)).size(px(20.)).p_0()
+    }
+
+    fn index_action(&self, area: Area, target: Target, cx: &Context<Self>) -> Option<Button> {
+        let action = area.index_action()?;
+        let label = match action {
+            IndexAction::Stage => "Stage",
+            IndexAction::Unstage => "Unstage",
         };
-        let button = compact_button("index", label, !self.busy)
-            .ghost()
-            .size(px(20.))
-            .p_0()
-            .child(icon(asset, 16., 0x555555))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                let Some(tree) = this.tree().filter(|tree| tree.page == Page::Working) else {
-                    return;
-                };
-                let changes = &tree.catalog.status.changes;
-                let files = match &target {
-                    Target::Selection(selection) => selection.files(changes),
-                    Target::Folder(folder) => folder.changes(changes),
-                };
-                this.change_index(files, window, cx);
-            }));
+        let button = self.action_button("index", label, ACTION_COLOR, cx).child(index_icon(action));
+        Some(button.on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            let Some(tree) = this.tree().filter(|tree| tree.page == Page::Working) else {
+                return;
+            };
+            let changes = &tree.catalog.status.changes;
+            let files = match &target {
+                Target::Selection(selection) => selection.files(changes),
+                Target::Folder(folder) => folder.changes(changes),
+            };
+            this.change_index(files, window, cx);
+        })))
+    }
+
+    fn removal_action(
+        &self,
+        area: Area,
+        selection: ChangeSelection,
+        cx: &Context<Self>,
+    ) -> Option<Button> {
+        let action = area.removal_action()?;
+        let armed = self.removal.is_armed(selection);
+        let label = match (action, armed) {
+            (RemovalAction::Discard, false) => "Discard Changes",
+            (RemovalAction::Discard, true) => "Confirm Discard Changes",
+            (RemovalAction::Delete, false) => "Delete File",
+            (RemovalAction::Delete, true) => "Confirm Delete File",
+        };
+        let color = if armed { 0xb43c3c } else { ACTION_COLOR };
+        Some(
+            self.action_button("remove-change", label, color, cx)
+                .child(icon(UNDO, 16., color))
+                .when(armed, |button| {
+                    button.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        if this.removal.cancel() {
+                            cx.notify();
+                        }
+                    }))
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.press_removal(selection, window, cx);
+                })),
+        )
+    }
+
+    fn tree_row_actions(&self, area: Area, target: Target, cx: &Context<Self>) -> Option<Div> {
+        let removal = match &target {
+            Target::Selection(selection) => self.removal_action(area, *selection, cx),
+            Target::Folder(_) => None,
+        };
+        let index = self.index_action(area, target, cx)?;
         Some(
             row()
                 .absolute()
                 .right(self.tab().unwrap().files.columns.width() + px(5.))
+                .gap(px(1.))
+                .bg(rgb(HOVER))
                 .invisible()
                 .group_hover("tree-row", |style| style.visible())
-                .child(button),
+                .children(removal)
+                .child(index),
         )
     }
 
     pub(super) fn tree_group(
         &self,
         index: usize,
-        group: &ChangeGroup,
+        group: &GroupRow,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let files = &self.tab().unwrap().files;
         let area = group.area;
-        let expanded = !files.layout.group_collapsed(area);
+        let expanded = !files.layout.collapsed.contains(&Folder::root(area));
         let label = match area {
-            Area::Working => "Changes",
-            Area::Staged => "Staged Changes",
-            _ => area.title(),
+            None => "Changed Files",
+            Some(Area::Working) => "Changes",
+            Some(Area::Staged) => "Staged Changes",
+            Some(area) => area.title(),
         };
         let count = div()
             .rounded_full()
@@ -176,16 +247,21 @@ impl Workspace {
             .text_center()
             .text_size(px(11.))
             .line_height(px(16.))
-            .child(group.indices.len().to_string());
-        tree_row("change-group", index, false)
+            .child(group.count.to_string());
+        files
+            .tree_row("change-group", index, false)
+            .h(files.row_height + px(4.))
+            .font_weight(FontWeight::SEMIBOLD)
             .child(
-                title(0, Some(expanded))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(label))
+                title(0, Some(expanded), self.settings.tree_indent())
+                    .child(div().truncate().child(label))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_folder(Folder::root(area), cx)
                     })),
             )
-            .children(self.index_action(area, Target::Selection(ChangeSelection::Group(area)), cx))
+            .children(area.and_then(|area| {
+                self.tree_row_actions(area, Target::Selection(ChangeSelection::Group(area)), cx)
+            }))
             .child(files.columns.render(group.lines, count, false))
     }
 
@@ -198,7 +274,8 @@ impl Workspace {
         let folder = &entry.folder;
         let expanded = !entry.collapsed;
         let target = folder.clone();
-        let name = title(entry.depth + usize::from(folder.area.is_some()), Some(expanded))
+        let indent = self.settings.tree_indent();
+        let name = title(entry.depth + 1, Some(expanded), indent)
             .child(icons::directory(&folder.path, expanded))
             .child(div().truncate().child(entry.label.clone()))
             .tooltip({
@@ -208,15 +285,17 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_folder(target.clone(), cx)));
         let action = folder
             .area
-            .and_then(|area| self.index_action(area, Target::Folder(folder.clone()), cx));
+            .and_then(|area| self.tree_row_actions(area, Target::Folder(folder.clone()), cx));
         let dot = div()
             .size(px(5.))
             .rounded_full()
             .bg(rgb(if folder.area == Some(Area::Working) { 0xb6ba99 } else { 0xa4c29f }));
-        tree_row("folder", index, false)
+        let files = &self.tab().unwrap().files;
+        files
+            .tree_row("folder", index, false)
             .child(name)
-            .children(action.map(|button| button.bg(rgb(HOVER))))
-            .child(self.tab().unwrap().files.columns.render(entry.lines, dot, expanded))
+            .children(action)
+            .child(files.columns.render(entry.lines, dot, expanded))
     }
 
     pub(super) fn tree_file(
@@ -232,7 +311,7 @@ impl Workspace {
         let parent =
             file.path.parent().filter(|dir| !tab.files.tree_view() && !dir.as_os_str().is_empty());
         let selected = tab.tree.detail_file.or(tab.tree.file_selection.active()) == Some(index);
-        let label = title(depth + 1 + usize::from(change.is_some()), None)
+        let label = title(depth + 2, None, self.settings.tree_indent())
             .child(icons::file(&file.path))
             .child(div().min_w_0().truncate().text_color(rgb(status_color(file.code))).child(name))
             .when_some(parent, |row, dir| {
@@ -250,15 +329,20 @@ impl Workspace {
                 move |window, cx| Tooltip::new(path.clone()).build(window, cx)
             });
         let action = change.and_then(|change| {
-            self.index_action(change.area, Target::Selection(ChangeSelection::File(index)), cx)
+            self.tree_row_actions(change.area, Target::Selection(ChangeSelection::File(index)), cx)
         });
-        tree_row("file-header", index, selected)
+        tab.files
+            .tree_row("file-header", index, selected)
             .role(Role::Button)
             .aria_label(path)
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.reveal_change(index, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.reveal_change(index, window, cx)))
             .child(label)
-            .children(action.map(|button| button.bg(rgb(if selected { ACTIVE } else { HOVER }))))
-            .child(tab.files.columns.render(file.stats, marker(file.code), false))
+            .children(action)
+            .child(tab.files.columns.render(
+                self.settings.line_stats(file),
+                marker(file.code),
+                false,
+            ))
     }
 }

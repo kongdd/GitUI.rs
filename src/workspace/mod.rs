@@ -72,6 +72,7 @@ pub struct Workspace {
     pending_ssh: VecDeque<crate::open_request::SshRequest>,
     focus: FocusHandle,
     tab_focus: FocusHandle,
+    files_focus: FocusHandle,
     error_focus: FocusHandle,
     error_panel: Option<ErrorPanel>,
     removal: RemovalConfirmation<(RemovalAction, RemovalPlan)>,
@@ -162,6 +163,7 @@ impl Workspace {
             pending_ssh: VecDeque::new(),
             focus,
             tab_focus: cx.focus_handle(),
+            files_focus: cx.focus_handle(),
             error_focus: cx.focus_handle(),
             error_panel: None,
             removal: RemovalConfirmation::default(),
@@ -287,13 +289,14 @@ impl Workspace {
         cx.notify();
     }
 
-    fn reveal_change(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn reveal_change(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
+        let compact = self.compact_detail(window);
         let Some(tab) = self.tab_mut() else { return };
         tab.provisional_page = false;
         tab.tree.detail_file = None;
         tab.tree.file_selection.select(index);
         tab.expand_file(index);
-        tab.summary.reveal(index);
+        tab.summary.reveal(index, compact);
         self.removal.cancel();
         cx.notify();
     }

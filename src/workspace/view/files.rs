@@ -126,7 +126,9 @@ impl Workspace {
                         disclosure(expanded, 0x758da0).when(!collapsible, |icon| icon.invisible()),
                     )
                     .child(file_identity(file))
-                    .when_some(file.stats, |label, stats| label.child(line_counts(stats))),
+                    .when_some(self.settings.line_stats(file), |label, stats| {
+                        label.child(line_counts(stats))
+                    }),
             )
             .children(self.change_actions(ChangeSelection::File(index), cx));
         let Some(target) = HistoryTarget::for_stage_file(tree).filter(|_| !self.busy) else {

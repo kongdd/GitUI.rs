@@ -4,13 +4,13 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use percent_encoding::{CONTROLS, percent_encode};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     ai::AiSettings,
-    git::{Repository, history::HistoryFilter},
+    git::{ChangeGroup, ChangedFile, LineStats, Repository, Status, history::HistoryFilter},
     repository_app::RepositoryApps,
     storage,
 };
@@ -21,6 +21,9 @@ pub struct Settings {
     pub locations_width: f32,
     pub commits_width: f32,
     pub show_locations: bool,
+    pub file_tree_indent: u32,
+    pub file_row_height: u32,
+    pub count_svg_lines: bool,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub flat_file_lists: BTreeSet<String>,
     pub repository_apps: RepositoryApps,
@@ -37,6 +40,9 @@ impl Default for Settings {
             locations_width: 171.,
             commits_width: 324.,
             show_locations: true,
+            file_tree_indent: 16,
+            file_row_height: DEFAULT_FILE_ROW_HEIGHT,
+            count_svg_lines: false,
             flat_file_lists: BTreeSet::new(),
             repository_apps: RepositoryApps::default(),
             ai: AiSettings::default(),
@@ -73,6 +79,29 @@ impl CiScope {
 }
 
 impl Settings {
+    pub fn line_stats(&self, file: &ChangedFile) -> Option<LineStats> {
+        line_stats(file, self.count_svg_lines)
+    }
+
+    pub fn total_lines<'a>(
+        &self,
+        files: impl IntoIterator<Item = &'a ChangedFile>,
+    ) -> Option<LineStats> {
+        total_lines(files, self.count_svg_lines)
+    }
+
+    pub fn group_lines(&self, status: &Status, group: &ChangeGroup) -> Option<LineStats> {
+        self.total_lines(group.indices.iter().map(|&index| &status.changes[index].file))
+    }
+
+    pub fn tree_indent(&self) -> f32 {
+        self.file_tree_indent.clamp(MIN_TREE_INDENT, MAX_TREE_INDENT) as f32
+    }
+
+    pub fn file_row_height(&self) -> f32 {
+        self.file_row_height.clamp(MIN_FILE_ROW_HEIGHT, MAX_FILE_ROW_HEIGHT) as f32
+    }
+
     pub fn tree_view(&self, repo: &Repository) -> bool {
         !self.flat_file_lists.contains(&repository_key(repo))
     }
@@ -122,6 +151,45 @@ impl Settings {
     pub fn save(&self, path: &Path) -> Result<()> {
         storage::save(path, self)
     }
+}
+
+pub fn line_stats(file: &ChangedFile, count_svg_lines: bool) -> Option<LineStats> {
+    let svg = file.path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("svg"));
+    (count_svg_lines || !svg).then_some(file.stats).flatten()
+}
+
+pub fn total_lines<'a>(
+    files: impl IntoIterator<Item = &'a ChangedFile>,
+    count_svg_lines: bool,
+) -> Option<LineStats> {
+    files.into_iter().filter_map(|file| line_stats(file, count_svg_lines)).reduce(|a, b| {
+        LineStats { additions: a.additions + b.additions, deletions: a.deletions + b.deletions }
+    })
+}
+
+const MIN_TREE_INDENT: u32 = 4;
+const MAX_TREE_INDENT: u32 = 32;
+
+pub const DEFAULT_FILE_ROW_HEIGHT: u32 = 22;
+const MIN_FILE_ROW_HEIGHT: u32 = 20;
+const MAX_FILE_ROW_HEIGHT: u32 = 48;
+
+pub fn parse_tree_indent(value: &str) -> Result<u32> {
+    parse_pixels(value, "indent", MIN_TREE_INDENT, MAX_TREE_INDENT)
+}
+
+pub fn parse_file_row_height(value: &str) -> Result<u32> {
+    parse_pixels(value, "row height", MIN_FILE_ROW_HEIGHT, MAX_FILE_ROW_HEIGHT)
+}
+
+fn parse_pixels(value: &str, name: &str, min: u32, max: u32) -> Result<u32> {
+    let Ok(pixels) = value.trim().parse::<u32>() else {
+        bail!("Enter a whole number of pixels.");
+    };
+    if !(min..=max).contains(&pixels) {
+        bail!("Set {name} to a value between {min} and {max} pixels.");
+    }
+    Ok(pixels)
 }
 
 fn repository_key(repo: &Repository) -> String {

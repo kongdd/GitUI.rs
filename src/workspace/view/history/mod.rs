@@ -7,7 +7,7 @@ pub(super) use tag_menu::tag_context_menu;
 
 use chrono::{DateTime, Local};
 use gitui_rs::{
-    git::{CommitSummary, github::actions::CiStatus},
+    git::{CommitSummary, LineStats, github::actions::CiStatus},
     ui::history_time,
 };
 use gpui::{
@@ -194,6 +194,7 @@ impl Workspace {
 pub(super) fn commit_header(
     commit: &CommitSummary,
     tree: &Worktree,
+    lines: Option<LineStats>,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
@@ -213,10 +214,7 @@ pub(super) fn commit_header(
             if commit.parents.len() > 1 { "Parents" } else { "Parent" },
             hash(&parents),
         ))
-        .child(commit_field(
-            "Stats",
-            change_stats(tree.file_count(), tree.commit_totals(), " changed"),
-        ))
+        .child(commit_field("Stats", change_stats(tree.file_count(), lines, " changed")))
         .child(commit_message(commit, window, cx))
 }
 

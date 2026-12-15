@@ -4,7 +4,10 @@ use std::{
     path::PathBuf,
 };
 
-use gitui_rs::git::{Area, Change, ChangeGroup, ChangedFile, LineStats};
+use gitui_rs::{
+    git::{Area, Change, ChangedFile, LineStats},
+    settings::line_stats,
+};
 
 use super::Row;
 
@@ -15,8 +18,8 @@ pub(super) struct Folder {
 }
 
 impl Folder {
-    pub fn root(area: Area) -> Self {
-        Self { area: Some(area), path: PathBuf::new() }
+    pub fn root(area: Option<Area>) -> Self {
+        Self { area, path: PathBuf::new() }
     }
 
     pub fn changes(&self, changes: &[Change]) -> Vec<Change> {
@@ -53,24 +56,17 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    pub fn group_collapsed(&self, area: Area) -> bool {
-        self.collapsed.contains(&Folder::root(area))
-    }
-
-    pub fn append(&self, group: &ChangeGroup, changes: &[Change], rows: &mut Vec<Row>) {
-        if self.group_collapsed(group.area) {
-            return;
-        }
-        let files = group.indices.iter().map(|&i| (i, &changes[i].file));
-        self.append_files(Some(group.area), files, rows);
-    }
-
     pub fn append_files<'a>(
         &self,
         area: Option<Area>,
         files: impl Iterator<Item = (usize, &'a ChangedFile)>,
+        count_svg_lines: bool,
         rows: &mut Vec<Row>,
     ) {
+        let root_path = Folder::root(area);
+        if self.collapsed.contains(&root_path) {
+            return;
+        }
         if !self.enabled {
             rows.extend(files.map(|(i, _)| Row::File(i, 0)));
             return;
@@ -80,7 +76,7 @@ impl Layout {
             let mut dir = &mut root;
             for component in file.path.parent().unwrap() {
                 dir = dir.children.entry(component).or_default();
-                if let Some(stats) = file.stats {
+                if let Some(stats) = line_stats(file, count_svg_lines) {
                     let total = dir.lines.get_or_insert_default();
                     total.additions += stats.additions;
                     total.deletions += stats.deletions;
@@ -88,7 +84,6 @@ impl Layout {
             }
             dir.files.push(index);
         }
-        let root_path = Folder { area, path: PathBuf::new() };
         self.flatten(root, &root_path, 0, rows);
     }
 

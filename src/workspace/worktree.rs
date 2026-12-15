@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use gitui_rs::git::{Change, ChangedFile, LineStats, Repository, history::HistoryFilter};
+use gitui_rs::git::{Change, ChangedFile, Repository, history::HistoryFilter};
 use gitui_rs::patch::Previews;
 use gpui_interactions::RangeSelection;
 
@@ -61,10 +61,6 @@ impl Worktree {
             file_selection: RangeSelection::default(),
             detail_file: None,
         }
-    }
-
-    pub(super) fn commit_totals(&self) -> Option<LineStats> {
-        LineStats::total(self.commit_files.iter())
     }
 
     pub(super) fn file_count(&self) -> usize {

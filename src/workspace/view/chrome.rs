@@ -604,6 +604,10 @@ fn icon_button(id: &'static str, label: &str, asset: &'static str, enabled: bool
 }
 
 pub(super) fn compact_button(id: impl Into<ElementId>, label: &str, enabled: bool) -> Button {
+    compact_icon_button(id, label, enabled).tooltip(label.to_owned())
+}
+
+pub(super) fn compact_icon_button(id: impl Into<ElementId>, label: &str, enabled: bool) -> Button {
     Button::new(id)
         .small()
         .secondary()
@@ -612,7 +616,6 @@ pub(super) fn compact_button(id: impl Into<ElementId>, label: &str, enabled: boo
         .w(px(30.))
         .h(px(27.))
         .accessibility_label(label.to_owned())
-        .tooltip(label.to_owned())
         .disabled(!enabled)
 }
 

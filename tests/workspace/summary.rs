@@ -307,6 +307,38 @@ fn commit_file_headers_and_diffs_reach_the_list_edge() {
 }
 
 #[test]
+fn files_navigation_aligns_the_file_with_the_sticky_header() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    for index in 0..60 {
+        fs::write(repo.join(format!("{index:02}.txt")), "new file\n").unwrap();
+    }
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    app.run_until_parked();
+    for width in [1280., 800.] {
+        window.update(|_, window, cx| {
+            window.resize(gpui::size(px(width), px(720.)));
+            window.bounds_changed(cx);
+        });
+        window.draw();
+        let header_height = inspect(&window, |this, _| {
+            let summary = &this.tab().unwrap().summary;
+            summary.state.bounds_for_item(0).unwrap().size.height
+        });
+        update(&mut window, |this, window, cx| this.reveal_change(20, window, cx));
+        window.draw();
+        app.run_until_parked();
+        window.draw();
+        inspect(&window, |this, _| {
+            let summary = &this.tab().unwrap().summary;
+            let file = summary.state.bounds_for_item(summary.file_row(20)).unwrap();
+            assert_eq!(file.top(), summary.state.viewport_bounds().top() + header_height);
+            summary.scroll_to(ListOffset::default());
+        });
+    }
+}
+
+#[test]
 fn viewport_previews_skip_overdraw_until_scrolled_into_view() {
     let dir = tempdir().unwrap();
     let repo = repository(&dir.path().join("repo"));

@@ -1,7 +1,38 @@
 use gitui_rs::{
     repository_app::{AppEdit, AppPlacement},
-    settings::{CiScope, Settings},
+    settings::{CiScope, Settings, parse_file_row_height, parse_tree_indent},
 };
+
+#[test]
+fn excludes_svg_line_stats_by_default_and_persists_the_setting() {
+    use gitui_rs::git::{ChangedFile, LineStats};
+
+    let file = |path: &str| ChangedFile {
+        path: path.into(),
+        old_path: None,
+        code: 'M',
+        stats: Some(LineStats { additions: 3, deletions: 1 }),
+    };
+    let stats = Some(LineStats { additions: 3, deletions: 1 });
+    let mut settings = Settings::default();
+    assert!(!settings.count_svg_lines);
+    assert_eq!(settings.line_stats(&file("logo.svg")), None);
+    assert_eq!(settings.line_stats(&file("LOGO.SVG")), None);
+    assert_eq!(settings.line_stats(&file("src/main.rs")), stats);
+    assert_eq!(settings.total_lines([&file("logo.svg"), &file("src/main.rs")]), stats);
+
+    settings.count_svg_lines = true;
+    assert_eq!(settings.line_stats(&file("logo.svg")), stats);
+    assert_eq!(
+        settings.total_lines([&file("logo.svg"), &file("src/main.rs")]),
+        Some(LineStats { additions: 6, deletions: 2 })
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    settings.save(&path).unwrap();
+    assert_eq!(Settings::load(&path).unwrap(), settings);
+}
 
 #[test]
 fn remembers_sidebar_widths_and_visibility() {
@@ -19,6 +50,46 @@ fn remembers_sidebar_widths_and_visibility() {
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), settings);
     }
+}
+
+#[test]
+fn file_row_height_defaults_validates_and_persists() {
+    let mut settings: Settings = serde_json::from_str("{}").unwrap();
+    assert_eq!(settings.file_row_height(), 22.);
+    assert_eq!(parse_file_row_height(" 20 ").unwrap(), 20);
+    assert_eq!(parse_file_row_height("48").unwrap(), 48);
+    for value in ["19", "49", "22.5", ""] {
+        assert!(parse_file_row_height(value).is_err());
+    }
+    settings.file_row_height = 0;
+    assert_eq!(settings.file_row_height(), 20.);
+    settings.file_row_height = 28;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    settings.save(&path).unwrap();
+    assert_eq!(Settings::load(&path).unwrap().file_row_height(), 28.);
+}
+
+#[test]
+fn file_tree_indent_defaults_validates_and_persists() {
+    let mut settings = Settings::default();
+    assert_eq!(settings.file_tree_indent, 16);
+    assert_eq!(settings.tree_indent(), 16.);
+    assert_eq!(parse_tree_indent(" 24 ").unwrap(), 24);
+    assert!(parse_tree_indent("3").is_err());
+    assert!(parse_tree_indent("33").is_err());
+    assert!(parse_tree_indent("").is_err());
+    settings.file_tree_indent = 100;
+    assert_eq!(settings.tree_indent(), 32.);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut settings = Settings::default();
+    settings.file_tree_indent = 20;
+    settings.save(&path).unwrap();
+    let loaded = Settings::load(&path).unwrap();
+    assert_eq!(loaded.file_tree_indent, 20);
+    assert_eq!(loaded.tree_indent(), 20.);
 }
 
 #[test]

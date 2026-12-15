@@ -178,9 +178,14 @@ impl Workspace {
                 .text_color(rgb(if active { 0x222c34 } else { 0x606b75 }))
                 .hover(|style| style.bg(rgb(0xeaedf0)))
                 .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     if let Some(tab) = this.tab_mut() {
                         tab.files.set_visible(show_files, &tab.tree);
+                        if show_files {
+                            this.files_focus.focus(window, cx);
+                        } else {
+                            this.focus.focus(window, cx);
+                        }
                         cx.notify();
                     }
                 }))

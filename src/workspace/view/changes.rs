@@ -46,7 +46,8 @@ impl Workspace {
         let area = group.area;
         let tree = self.tree().unwrap();
         let expanded = tree.previews.all_expanded_in(&group.indices);
-        let stats = group_stats(group, line_count_width);
+        let lines = self.settings.group_lines(&tree.catalog.status, group);
+        let stats = group_stats(group, lines, line_count_width);
         let actions = self
             .change_actions(ChangeSelection::Group(area), cx)
             .map(|actions| actions.block_mouse_except_scroll());
@@ -136,6 +137,9 @@ impl Workspace {
             return self.rebase_actions(cx);
         }
         let stats = tree.catalog.pending_stats.total;
+        let lines = self
+            .settings
+            .total_lines(tree.catalog.status.changes.iter().map(|change| &change.file));
         let tab = self.tab().unwrap();
         let undo = tab.can_restore_message(cx);
         column()
@@ -169,7 +173,7 @@ impl Workspace {
             )
             .when(stats.files > 0 || undo, |composer| {
                 let stats = row().justify_between().when(stats.files > 0, |row| {
-                    row.child(change_stats(stats.files, stats.lines, " changed:").gap_1())
+                    row.child(change_stats(stats.files, lines, " changed:").gap_1())
                 });
                 composer.child(stats.when(undo, |row| row.child(self.undo_ai_button(cx))))
             })
@@ -292,10 +296,14 @@ fn group_header(
         })
 }
 
-fn group_stats(group: &ChangeGroup, line_count_width: Option<Pixels>) -> Div {
+fn group_stats(
+    group: &ChangeGroup,
+    lines: Option<gitui_rs::git::LineStats>,
+    line_count_width: Option<Pixels>,
+) -> Div {
     let files = group.indices.len();
     let unit = if files == 1 { "file" } else { "files" };
-    let (removed, added) = group.lines.map(line_count_chips).unzip();
+    let (removed, added) = lines.map(line_count_chips).unzip();
     row()
         .flex_shrink_0()
         .gap_2()

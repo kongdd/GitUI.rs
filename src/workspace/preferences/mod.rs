@@ -4,7 +4,7 @@ use ai::AiPreferences;
 use anyhow::{Context as _, Result};
 use gitui_rs::{
     repository_app::{AppEdit, AppPlacement, RepositoryApp, RepositoryApps},
-    settings::{CiScope, Settings},
+    settings::{CiScope, Settings, parse_file_row_height, parse_tree_indent},
 };
 use gpui::{
     App, Bounds, Context, Div, Entity, FocusHandle, Stateful, WeakEntity, Window, WindowBounds,
@@ -13,6 +13,7 @@ use gpui::{
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Root, Sizable, TitleBar,
     button::{Button, ButtonVariants},
+    checkbox::Checkbox,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu, PopupMenu, PopupMenuItem},
     tooltip::Tooltip,
@@ -127,8 +128,33 @@ fn settings_window(
                     }
                 })
                 .detach();
+                let tree_indent = cx.new(|cx| {
+                    InputState::new(window, cx).default_value(settings.file_tree_indent.to_string())
+                });
+                let row_height = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .default_value(settings.file_row_height().to_string())
+                });
+                for input in [&tree_indent, &row_height] {
+                    cx.subscribe_in(input, window, |this, _, event, _, cx| {
+                        if matches!(event, InputEvent::PressEnter { .. }) {
+                            this.apply_file_layout(cx);
+                        }
+                    })
+                    .detach();
+                }
                 let ai = AiPreferences::new(settings.ai, window, cx);
-                Preferences { workspace, focus, ai, ssh_refresh, tab, choosing: false, error: None }
+                Preferences {
+                    workspace,
+                    focus,
+                    ai,
+                    ssh_refresh,
+                    tree_indent,
+                    row_height,
+                    tab,
+                    choosing: false,
+                    error: None,
+                }
             });
             cx.new(|cx| Root::new(view, window, cx))
         },
@@ -139,6 +165,7 @@ fn settings_window(
 enum PreferencesTab {
     Apps,
     History,
+    Files,
     Ssh,
     Ai,
 }
@@ -148,6 +175,8 @@ struct Preferences {
     focus: FocusHandle,
     ai: AiPreferences,
     ssh_refresh: Entity<InputState>,
+    tree_indent: Entity<InputState>,
+    row_height: Entity<InputState>,
     tab: PreferencesTab,
     choosing: bool,
     error: Option<String>,
@@ -166,6 +195,7 @@ impl Preferences {
         let tabs = [
             ("Applications", PreferencesTab::Apps),
             ("Commit History", PreferencesTab::History),
+            ("Files", PreferencesTab::Files),
             ("SSH", PreferencesTab::Ssh),
             ("AI", PreferencesTab::Ai),
         ];
@@ -218,6 +248,89 @@ impl Preferences {
             .and_then(|result| result);
         self.error = result.err().map(|error| format!("{error:#}"));
         cx.notify();
+    }
+
+    fn tree_form(&self, enabled: bool, count_svg_lines: bool, cx: &Context<Self>) -> Div {
+        let field = |label: &'static str, input: &Entity<InputState>, hint: &'static str| {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .gap_1()
+                .text_sm()
+                .child(label)
+                .child(Input::new(input).aria_label(label))
+                .child(div().text_color(cx.theme().muted_foreground).child(hint))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(field("File tree indent (px)", &self.tree_indent, "4–32. Default: 16."))
+                    .child(field("Row height (px)", &self.row_height, "20–48. Default: 22."))
+                    .child(
+                        Button::new("save-file-layout")
+                            .primary()
+                            .label("Save")
+                            .disabled(!enabled)
+                            .on_click(cx.listener(|this, _, _, cx| this.apply_file_layout(cx))),
+                    ),
+            )
+            .child(
+                Checkbox::new("count-svg-lines")
+                    .label("Count SVG line changes")
+                    .checked(count_svg_lines)
+                    .disabled(!enabled)
+                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                        this.set_count_svg_lines(*checked, cx)
+                    })),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Include SVG file additions and deletions in +/− totals. Default: off."),
+            )
+    }
+
+    fn set_count_svg_lines(&mut self, checked: bool, cx: &mut Context<Self>) {
+        let result = self
+            .workspace
+            .update(cx, |workspace, cx| {
+                let mut settings = workspace.settings.clone();
+                if settings.count_svg_lines != checked {
+                    settings.count_svg_lines = checked;
+                    workspace.store_preferences(settings, cx)?;
+                }
+                Ok(())
+            })
+            .and_then(|result| result);
+        self.error = result.err().map(|error| format!("{error:#}"));
+        cx.notify();
+    }
+
+    fn apply_file_layout(&mut self, cx: &mut Context<Self>) {
+        self.error = self.save_file_layout(cx).err().map(|error| format!("{error:#}"));
+        cx.notify();
+    }
+
+    fn save_file_layout(&self, cx: &mut Context<Self>) -> Result<()> {
+        let indent = parse_tree_indent(self.tree_indent.read(cx).value().as_ref())?;
+        let height = parse_file_row_height(self.row_height.read(cx).value().as_ref())?;
+        self.workspace.update(cx, |workspace, cx| {
+            let mut settings = workspace.settings.clone();
+            if settings.file_tree_indent != indent || settings.file_row_height != height {
+                settings.file_tree_indent = indent;
+                settings.file_row_height = height;
+                workspace.store_preferences(settings, cx)?;
+            }
+            Ok(())
+        })?
     }
 
     fn ssh_form(&self, enabled: bool, cx: &Context<Self>) -> Div {
@@ -418,6 +531,11 @@ impl Render for Preferences {
                     .gap_3()
                     .child(self.tabs(cx))
                     .when(self.tab == PreferencesTab::Ai, |body| body.child(self.ai.form(cx)))
+                    .when(self.tab == PreferencesTab::Files, |body| {
+                        let count_svg_lines =
+                            workspace.as_ref().is_some_and(|w| w.read(cx).settings.count_svg_lines);
+                        body.child(self.tree_form(workspace.is_some(), count_svg_lines, cx))
+                    })
                     .when(self.tab == PreferencesTab::Ssh, |body| {
                         body.child(self.ssh_form(workspace.is_some(), cx))
                     })
