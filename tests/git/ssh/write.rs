@@ -1,7 +1,7 @@
 use super::*;
 use crate::git::{
-    Change, ChangeSide, CommitMode, HunkAction,
-    history::{HistoryEdit, HistoryOperation, history_edits},
+    Change, ChangeSide, CommitMode, HunkAction, RefGroup,
+    history::{BranchAction, BranchDelete, HistoryEdit, HistoryOperation, history_edits},
     text,
 };
 
@@ -373,4 +373,103 @@ pub(super) fn sync_round_trip(repo: &Repository, directory: &Path) {
     repo.sync(SyncAction::Fetch, &targets).unwrap();
     repo.sync(SyncAction::Pull, &targets).unwrap();
     assert_eq!(repo.head_id().unwrap(), head);
+}
+
+fn git_text(path: &Path, args: &[&str]) -> String {
+    let output = Command::new("git").current_dir(path).args(args).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn force_delete_rejects_a_branch_moved_after_the_ssh_preflight() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let ssh = mock_ssh(
+        &home,
+        r#"
+case "$command" in
+    *"'branch' '-D'"*|*"'update-ref' "*)
+        git -C "${0%/*}"/repo* branch -f topic HEAD || exit ;;
+esac"#,
+    );
+    let repo = check_worktree(&ssh, &home);
+    let root = repo.root();
+    configure_author(root);
+    git(root, &["branch", "topic"]);
+    git(root, &["commit", "--allow-empty", "-qm", "new tip"]);
+    let topic = repo
+        .locations()
+        .unwrap()
+        .iter()
+        .flat_map(RefGroup::branches)
+        .find(|branch| branch.name == "topic")
+        .unwrap();
+    assert!(repo.delete_branch(&topic, true).is_err());
+    assert_eq!(git_text(root, &["rev-parse", "topic"]), git_text(root, &["rev-parse", "HEAD"]));
+}
+
+#[test]
+fn deletes_local_and_remote_branches_through_the_ssh_worktree() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let root = home.join("repo");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    configure_author(&root);
+    fs::write(root.join("file.txt"), "base\n").unwrap();
+    git(&root, &["add", "file.txt"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let bare = home.join("upstream.git");
+    git(&home, &["init", "--bare", "-q", "--initial-branch=main", bare.to_str().unwrap()]);
+    git(&root, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git(&root, &["push", "-q", "origin", "main"]);
+    git(&root, &["switch", "-qc", "topic"]);
+    fs::write(root.join("file.txt"), "topic\n").unwrap();
+    git(&root, &["commit", "-qam", "topic"]);
+    git(&root, &["push", "-q", "origin", "topic"]);
+    git(&root, &["fetch", "-q", "origin"]);
+    git(&root, &["switch", "-q", "main"]);
+    let topic_tip = git_text(&root, &["rev-parse", "topic"]).trim().to_owned();
+
+    let ssh = mock_ssh(&home, r#"printf '%s\n' "$command" >>"${0%/*}/remote-requests""#);
+    let SshVisit::Repository(repo, _) = ssh.visit(&root).unwrap() else {
+        panic!("expected a repository");
+    };
+    let branch = |name: &str| {
+        repo.locations()
+            .unwrap()
+            .iter()
+            .flat_map(RefGroup::branches)
+            .find(|branch| branch.name == name)
+            .unwrap()
+    };
+    let topic = branch("topic");
+    let linked = home.join("linked");
+    git(&root, &["worktree", "add", "-q", linked.to_str().unwrap(), "topic"]);
+    assert!(repo.worktree_branches().unwrap().iter().any(|name| name == "topic"));
+    assert!(repo.act_on_branch(BranchAction::ForceDelete, &topic, "").is_err());
+    git(&linked, &["switch", "-q", "--detach"]);
+    let admin = git_text(&linked, &["rev-parse", "--absolute-git-dir"]);
+    let rebase = Path::new(admin.trim()).join("rebase-merge");
+    fs::create_dir(&rebase).unwrap();
+    fs::write(rebase.join("head-name"), "refs/heads/topic\n").unwrap();
+    assert!(repo.delete_branch(&topic, true).is_err());
+    fs::remove_dir_all(&rebase).unwrap();
+    git(&root, &["worktree", "remove", linked.to_str().unwrap()]);
+    assert_eq!(repo.delete_branch(&topic, false).unwrap(), BranchDelete::NotFullyMerged);
+    assert_eq!(repo.delete_branch(&topic, true).unwrap(), BranchDelete::Deleted);
+    assert_eq!(git_text(&root, &["branch", "--list", "topic"]).trim(), "");
+    assert_eq!(git_text(&bare, &["rev-parse", "refs/heads/topic"]).trim(), topic_tip);
+
+    git(&root, &["push", "-q", "origin", "main:remote-only"]);
+    git(&root, &["fetch", "-q", "origin"]);
+    let remote_topic = branch("origin/remote-only");
+    repo.act_on_branch(BranchAction::Delete, &remote_topic, "").unwrap();
+    assert_eq!(
+        git_text(&bare, &["for-each-ref", "--format=%(refname)", "refs/heads"]).trim(),
+        "refs/heads/main\nrefs/heads/topic"
+    );
+    let requests = fs::read_to_string(home.join("remote-requests")).unwrap();
+    assert!(requests.contains("'branch'") && requests.contains("'push'"));
 }

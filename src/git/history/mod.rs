@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ffi::OsStr};
 
 use anyhow::{Context, Result, ensure};
 
-use super::{CommitSummary, RefGroup, Reference, Repository, Status, text};
+use super::{CommitSummary, RefGroup, Reference, Repository, Status, finish, text};
 
 mod edit;
 mod filter;
@@ -76,6 +76,7 @@ pub enum BranchAction {
     Checkout,
     CreateLocal,
     Delete,
+    ForceDelete,
     Rename,
     Copy,
     SetUpstream,
@@ -84,7 +85,7 @@ pub enum BranchAction {
 }
 
 impl BranchAction {
-    pub const ALL: [Self; 8] = [
+    pub const MENU: [Self; 8] = [
         Self::Checkout,
         Self::CreateLocal,
         Self::Delete,
@@ -94,6 +95,12 @@ impl BranchAction {
         Self::UnsetUpstream,
         Self::Search,
     ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchDelete {
+    Deleted,
+    NotFullyMerged,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,6 +136,7 @@ impl HistoryBranch {
         match action {
             BranchAction::CreateLocal => self.remote,
             BranchAction::Delete | BranchAction::Copy => true,
+            BranchAction::ForceDelete => !self.remote,
             BranchAction::SetUpstream => !self.remote && has_remotes,
             BranchAction::UnsetUpstream => !self.remote && self.upstream,
             _ => !self.remote,
@@ -136,7 +144,15 @@ impl HistoryBranch {
     }
 
     pub fn enabled(&self, action: BranchAction, current: Option<&str>) -> bool {
-        action != BranchAction::Delete || self.remote || current != Some(&self.name)
+        self.enabled_in(action, current, false)
+    }
+
+    pub fn enabled_in(&self, action: BranchAction, current: Option<&str>, occupied: bool) -> bool {
+        match action {
+            BranchAction::Delete => self.remote || (current != Some(&self.name) && !occupied),
+            BranchAction::ForceDelete => !self.remote && current != Some(&self.name) && !occupied,
+            _ => true,
+        }
     }
 }
 
@@ -294,30 +310,36 @@ impl Repository {
         branch: &HistoryBranch,
         value: &str,
     ) -> Result<()> {
+        self.verify_branch(branch)?;
         let reference = branch.reference();
-        self.verify_commit(&branch.id)?;
-        let actual = self.run(["rev-parse", "--verify", "--end-of-options", &reference])?;
-        ensure!(
-            text(&actual).trim_end() == branch.id,
-            "The branch moved. Reopen the menu and try again."
-        );
         match (branch.remote, action) {
             (false, BranchAction::Checkout) => {
-                self.run(["switch", "--no-recurse-submodules", "--no-guess", "--", &branch.name])?
+                self.run(["switch", "--no-recurse-submodules", "--no-guess", "--", &branch.name])?;
             }
-            (true, BranchAction::CreateLocal) => self.run([
-                "switch",
-                "--no-recurse-submodules",
-                "--track",
-                "-c",
-                value,
-                "--",
-                &reference,
-            ])?,
-            (false, BranchAction::Delete) => self.run(["branch", "-d", "--", &branch.name])?,
+            (true, BranchAction::CreateLocal) => {
+                self.run([
+                    "switch",
+                    "--no-recurse-submodules",
+                    "--track",
+                    "-c",
+                    value,
+                    "--",
+                    &reference,
+                ])?;
+            }
+            (false, BranchAction::Delete) => {
+                ensure!(
+                    self.delete_local_branch(branch, false)? == BranchDelete::Deleted,
+                    "The branch {} is not fully merged.",
+                    branch.name
+                );
+            }
+            (false, BranchAction::ForceDelete) => {
+                self.delete_local_branch(branch, true)?;
+            }
             (true, BranchAction::Delete) => return self.delete_remote_branch(branch),
             (false, BranchAction::Rename) => {
-                self.run(["branch", "-m", "--", &branch.name, value])?
+                self.run(["branch", "-m", "--", &branch.name, value])?;
             }
             (false, BranchAction::SetUpstream) => {
                 let upstream = self
@@ -331,13 +353,75 @@ impl Repository {
                     &format!("--set-upstream-to={}", upstream.reference()),
                     "--",
                     &branch.name,
-                ])?
+                ])?;
             }
             (false, BranchAction::UnsetUpstream) => {
-                self.run(["branch", "--unset-upstream", "--", &branch.name])?
+                self.run(["branch", "--unset-upstream", "--", &branch.name])?;
             }
             _ => anyhow::bail!("This action is not available for the selected branch."),
         };
+        Ok(())
+    }
+
+    pub fn delete_branch(&self, branch: &HistoryBranch, force: bool) -> Result<BranchDelete> {
+        ensure!(!branch.remote, "Only local branches support branch deletion.");
+        self.verify_branch(branch)?;
+        self.delete_local_branch(branch, force)
+    }
+
+    fn delete_local_branch(&self, branch: &HistoryBranch, force: bool) -> Result<BranchDelete> {
+        ensure!(
+            self.current_branch()?.as_deref() != Some(branch.name.as_str()),
+            "Cannot delete the current branch: {}",
+            branch.name
+        );
+        ensure!(
+            !self.worktree_branches()?.iter().any(|name| name == &branch.name),
+            "Cannot delete branch {}: it is checked out in another worktree.",
+            branch.name
+        );
+        if force {
+            self.force_delete_branch(branch)?;
+        } else {
+            // Let Git choose the merge target (upstream or HEAD) and reject unsafe deletes.
+            let output = self.output_with(
+                ["branch", "-d", "--", &branch.name],
+                None,
+                &[("LC_ALL", OsStr::new("C"))],
+            )?;
+            if !output.status.success() && text(&output.stderr).contains(" is not fully merged") {
+                return Ok(BranchDelete::NotFullyMerged);
+            }
+            finish(output, false)?;
+        }
+        Ok(BranchDelete::Deleted)
+    }
+
+    fn force_delete_branch(&self, branch: &HistoryBranch) -> Result<()> {
+        // Unlike branch -D, update-ref checks the confirmed tip while holding the ref lock.
+        self.run(["update-ref", "--no-deref", "-d", &branch.reference(), &branch.id])?;
+
+        // Match branch -D's cleanup without treating an unconfigured branch as an error.
+        let section = format!("branch.{}", branch.name);
+        let output = self.output_with(
+            ["config", "--local", "--remove-section", &section],
+            None,
+            &[("LC_ALL", OsStr::new("C"))],
+        )?;
+        if !text(&output.stderr).starts_with("fatal: no such section: ") {
+            finish(output, false).context("Branch deleted, but its configuration remains")?;
+        }
+        Ok(())
+    }
+
+    fn verify_branch(&self, branch: &HistoryBranch) -> Result<()> {
+        self.verify_commit(&branch.id)?;
+        let reference = branch.reference();
+        let actual = self.run(["rev-parse", "--verify", "--end-of-options", &reference])?;
+        ensure!(
+            text(&actual).trim_end() == branch.id,
+            "The branch moved. Reopen the menu and try again."
+        );
         Ok(())
     }
 

@@ -16,9 +16,10 @@ use std::{
 
 use gitui_rs::{
     git::{
-        Area, CommitMode, Repository, SyncAction,
+        Area, CommitMode, RefGroup, Repository, SyncAction,
         history::{
-            CommitAction, HistoryEdit, HistoryOperation, RefScope, ResetMode, history_edits,
+            BranchAction, CommitAction, HistoryEdit, HistoryOperation, RefScope, ResetMode,
+            history_edits,
         },
     },
     patch::Preview,
@@ -922,6 +923,106 @@ fn history_reset_cancels_or_returns_to_the_selected_commit() {
         assert_eq!(tree.catalog.head.as_deref(), Some(first.as_str()));
         assert!(tree.page == Page::Commit(0));
     });
+}
+
+#[test]
+fn branch_force_delete_requires_confirmation_and_keeps_the_remote_branch() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "base\n", "base");
+    let remote = dir.path().join("remote");
+    git(dir.path(), &["init", "--bare", remote.to_str().unwrap()]);
+    git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&repo, &["push", "-u", "origin", "main"]);
+    git(&repo, &["switch", "-c", "topic"]);
+    commit_file(&repo, "topic\n", "topic");
+    git(&repo, &["push", "origin", "topic"]);
+    git(&repo, &["switch", "main"]);
+    let remote_tip = git(&remote, &["rev-parse", "refs/heads/topic"]);
+    let (app, mut window) = open_workspace(dir.path(), vec![repo.clone()]);
+
+    let request = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+        let tree = this.tree().unwrap();
+        let catalog = &tree.catalog;
+        let branch = catalog
+            .locations
+            .iter()
+            .flat_map(RefGroup::branches)
+            .find(|branch| branch.name == "topic")
+            .unwrap();
+        let index = catalog.commits.iter().position(|commit| commit.id() == branch.id).unwrap();
+        let target =
+            HistoryTarget { repo: tree.repo.clone(), catalog: tree.catalog.clone(), index };
+        this.navigate(Page::Commit(index), window, cx);
+        this.history_request(
+            target,
+            HistoryRequest::Branch(BranchAction::ForceDelete, branch),
+            window,
+            cx,
+        );
+    };
+    update(&mut window, request);
+    assert!(app.has_pending_prompt());
+    app.simulate_prompt_answer("Cancel");
+    app.run_until_parked();
+    assert!(!git(&repo, &["branch", "--list", "topic"]).trim().is_empty());
+
+    update(&mut window, request);
+    app.simulate_prompt_answer("Force Delete");
+    app.run_until_parked();
+    assert_eq!(git(&repo, &["branch", "--list", "topic"]).trim(), "");
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/topic"]), remote_tip);
+    assert_eq!(git(&repo, &["rev-parse", "refs/remotes/origin/topic"]), remote_tip);
+    inspect(&window, |this, _| assert!(this.error.is_none(), "{:?}", this.error));
+}
+
+#[test]
+fn unmerged_branch_delete_offers_force_delete_after_git_refuses() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "base\n", "base");
+    git(&repo, &["switch", "-c", "topic"]);
+    commit_file(&repo, "topic\n", "topic");
+    git(&repo, &["switch", "main"]);
+    let (app, mut window) = open_workspace(dir.path(), vec![repo.clone()]);
+    let request = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+        let tree = this.tree().unwrap();
+        let catalog = &tree.catalog;
+        let branch = catalog
+            .locations
+            .iter()
+            .flat_map(RefGroup::branches)
+            .find(|branch| branch.name == "topic")
+            .unwrap();
+        let index = catalog.commits.iter().position(|commit| commit.id() == branch.id).unwrap();
+        let target =
+            HistoryTarget { repo: tree.repo.clone(), catalog: tree.catalog.clone(), index };
+        this.navigate(Page::Commit(index), window, cx);
+        this.history_request(
+            target,
+            HistoryRequest::Branch(BranchAction::Delete, branch),
+            window,
+            cx,
+        );
+    };
+
+    update(&mut window, request);
+    app.simulate_prompt_answer("Delete");
+    app.run_until_parked();
+    assert!(app.has_pending_prompt());
+    assert!(!git(&repo, &["branch", "--list", "topic"]).trim().is_empty());
+    app.simulate_prompt_answer("Cancel");
+    app.run_until_parked();
+    assert!(!git(&repo, &["branch", "--list", "topic"]).trim().is_empty());
+
+    update(&mut window, request);
+    app.simulate_prompt_answer("Delete");
+    app.run_until_parked();
+    assert!(app.has_pending_prompt());
+    app.simulate_prompt_answer("Force Delete");
+    app.run_until_parked();
+    assert_eq!(git(&repo, &["branch", "--list", "topic"]).trim(), "");
+    inspect(&window, |this, _| assert!(this.error.is_none(), "{:?}", this.error));
 }
 
 #[test]

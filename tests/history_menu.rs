@@ -3,8 +3,8 @@ use std::{fs, path::Path, process::Command};
 use gitui_rs::git::{
     RefGroup, Repository,
     history::{
-        BranchAction, BranchSearch, CommitAction, EditPlan, HistoryBranch, HistoryEdit,
-        HistoryFilter, HistoryOperation, RefScope, ResetMode, history_edits,
+        BranchAction, BranchDelete, BranchSearch, CommitAction, EditPlan, HistoryBranch,
+        HistoryEdit, HistoryFilter, HistoryOperation, RefScope, ResetMode, history_edits,
     },
 };
 use gitui_rs::history_graph::HistoryGraph;
@@ -407,7 +407,7 @@ fn branch_menu_distinguishes_local_current_remote_and_upstream() {
     assert_eq!(topic.id, base);
     assert_eq!(remote.id, base);
     let shown = |branch: &HistoryBranch| {
-        BranchAction::ALL
+        BranchAction::MENU
             .into_iter()
             .filter(|&action| branch.shows(action, true))
             .collect::<Vec<_>>()
@@ -415,10 +415,19 @@ fn branch_menu_distinguishes_local_current_remote_and_upstream() {
     assert_eq!(shown(&local), [Checkout, Delete, Rename, Copy, SetUpstream, UnsetUpstream, Search]);
     assert_eq!(shown(&topic), [Checkout, Delete, Rename, Copy, SetUpstream, Search]);
     assert_eq!(shown(&remote), [CreateLocal, Delete, Copy]);
+    assert!(topic.shows(ForceDelete, false));
+    assert!(!remote.shows(ForceDelete, true));
     assert!(!topic.shows(SetUpstream, false));
     assert!(!local.enabled(Delete, Some("main")));
+    assert!(!local.enabled(ForceDelete, Some("main")));
     assert!(topic.enabled(Delete, Some("main")));
+    assert!(topic.enabled(ForceDelete, Some("main")));
     assert!(remote.enabled(Delete, Some("main")));
+    assert!(!remote.enabled(ForceDelete, Some("main")));
+    for action in [Delete, ForceDelete] {
+        assert!(!topic.enabled_in(action, Some("main"), true));
+    }
+    assert!(remote.enabled_in(Delete, Some("main"), true));
     assert!(
         !test
             .repo
@@ -730,7 +739,8 @@ fn remote_checkout_creates_a_tracking_branch_without_replacing_a_local_branch() 
 #[test]
 fn remote_delete_respects_a_lease_and_deletes_only_the_selected_branch() {
     let test = Repo::new();
-    test.commit("a", "base", "base");
+    let base = test.commit("a", "base", "base");
+    test.git(&["branch", "topic", &base]);
     let remote = test.remote();
     test.git(&["push", "origin", "main", "main:topic"]);
     let stale = test.branch("origin/topic");
@@ -741,9 +751,77 @@ fn remote_delete_respects_a_lease_and_deletes_only_the_selected_branch() {
     assert!(repo.act_on_branch(BranchAction::Delete, &stale, "").is_err());
     assert_eq!(git(remote.path(), &["rev-parse", "refs/heads/topic"]), head);
     test.git(&["fetch", "origin"]);
-    repo.act_on_branch(BranchAction::Delete, &test.branch("origin/topic"), "").unwrap();
+    let remote_topic = test.branch("origin/topic");
+    assert!(repo.act_on_branch(BranchAction::ForceDelete, &remote_topic, "").is_err());
+    repo.act_on_branch(BranchAction::Delete, &remote_topic, "").unwrap();
     assert_eq!(
         git(remote.path(), &["for-each-ref", "--format=%(refname)", "refs/heads"]),
         "refs/heads/main"
     );
+    assert_eq!(test.git(&["rev-parse", "refs/heads/topic"]), base);
+}
+
+#[test]
+fn normal_delete_checks_the_upstream_even_when_the_branch_is_merged_into_head() {
+    let test = Repo::new();
+    test.commit("a", "base", "base");
+    test.git(&["branch", "upstream"]);
+    let tip = test.commit("a", "next", "next");
+    test.git(&["branch", "feature/topic"]);
+    test.git(&["branch", "--set-upstream-to=upstream", "feature/topic"]);
+    let branch = test.branch("feature/topic");
+    assert_eq!(test.repo.delete_branch(&branch, false).unwrap(), BranchDelete::NotFullyMerged);
+    assert_eq!(test.git(&["rev-parse", "feature/topic"]), tip);
+}
+
+#[test]
+fn force_delete_removes_an_unmerged_local_branch_without_touching_the_remote() {
+    let test = Repo::new();
+    let base = test.commit("a", "base", "base");
+    let remote = test.remote();
+    test.git(&["push", "origin", "main"]);
+    test.git(&["switch", "-c", "topic"]);
+    let tip = test.commit("b", "topic", "topic");
+    test.git(&["push", "origin", "topic"]);
+    test.git(&["switch", "main"]);
+    let topic = test.branch("topic");
+    let repo = &test.repo;
+    assert_eq!(repo.delete_branch(&topic, false).unwrap(), BranchDelete::NotFullyMerged);
+    assert!(repo.act_on_branch(BranchAction::Delete, &topic, "").is_err());
+    assert_eq!(test.git(&["rev-parse", "refs/heads/topic"]), tip);
+    assert_eq!(git(remote.path(), &["rev-parse", "refs/heads/topic"]), tip);
+    test.git(&["branch", "--set-upstream-to=origin/topic", "topic"]);
+    assert_eq!(repo.delete_branch(&topic, true).unwrap(), BranchDelete::Deleted);
+    assert_eq!(test.git(&["branch", "--list", "topic"]), "");
+    assert!(!test.git(&["config", "--local", "--list"]).contains("branch.topic."));
+    assert_eq!(test.git(&["rev-parse", "refs/remotes/origin/topic"]), tip);
+    assert_eq!(git(remote.path(), &["rev-parse", "refs/heads/topic"]), tip);
+    let other = test.git(&["rev-parse", "refs/heads/main"]);
+    assert_eq!(other, base);
+}
+
+#[test]
+fn branch_deletion_protects_the_current_branch_and_other_worktrees() {
+    let test = Repo::new();
+    let base = test.commit("a", "base", "base");
+    test.git(&["branch", "topic"]);
+    let linked = test._dir.path().join("linked");
+    test.git(&["worktree", "add", linked.to_str().unwrap(), "topic"]);
+    let repo = &test.repo;
+    let main = test.branch("main");
+    let topic = test.branch("topic");
+    assert!(repo.worktree_branches().unwrap().iter().any(|name| name == "topic"));
+    for action in [BranchAction::Delete, BranchAction::ForceDelete] {
+        assert!(repo.act_on_branch(action, &main, "").is_err());
+        assert!(repo.act_on_branch(action, &topic, "").is_err());
+    }
+    assert_eq!(test.git(&["rev-parse", "refs/heads/main"]), base);
+    assert_eq!(test.git(&["rev-parse", "refs/heads/topic"]), base);
+    test.git(&["worktree", "remove", linked.to_str().unwrap()]);
+    let bisect = repo.root().join(".git/BISECT_START");
+    fs::write(&bisect, "topic\n").unwrap();
+    assert!(repo.delete_branch(&topic, true).is_err());
+    fs::remove_file(bisect).unwrap();
+    repo.act_on_branch(BranchAction::Delete, &topic, "").unwrap();
+    assert_eq!(test.git(&["branch", "--list", "topic"]), "");
 }

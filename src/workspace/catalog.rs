@@ -19,6 +19,7 @@ pub(super) struct Catalog {
     pub(super) locations: Arc<[RefGroup]>,
     pub(super) worktrees: Option<Arc<WorktreeList>>,
     pub(super) worktrees_error: Option<Arc<str>>,
+    pub(super) occupied_branches: Arc<HashSet<String>>,
     pub(super) commits: Arc<[CommitSummary]>,
     pub(super) commit_count: Option<usize>,
     pub(super) history_loaded: bool,
@@ -92,6 +93,11 @@ impl Catalog {
             Some(Err(error)) => (None, Some(format!("Worktrees unavailable: {error:#}").into())),
             None => (None, None),
         };
+        let occupied_branches: Arc<HashSet<String>> = worktrees
+            .as_deref()
+            .map(|list| list.occupied_branches().map(str::to_owned).collect::<HashSet<_>>())
+            .unwrap_or_else(|| repo.worktree_branches().unwrap_or_default().into_iter().collect())
+            .into();
         let operation = repo.history_operation()?;
         let author = repo.author_identity().ok();
         let sync = repo.sync_targets()?;
@@ -110,6 +116,7 @@ impl Catalog {
             locations: locations.into(),
             worktrees,
             worktrees_error,
+            occupied_branches,
             operation,
             has_remote_branches,
             author,
@@ -128,6 +135,7 @@ impl Catalog {
             locations: Arc::default(),
             worktrees: None,
             worktrees_error: None,
+            occupied_branches: Arc::default(),
             commits: Arc::default(),
             commit_count: None,
             history_loaded: false,

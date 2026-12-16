@@ -4,8 +4,8 @@ use anyhow::{Context as _, Result};
 use gitui_rs::git::{
     CommitSummary, RefGroup, Repository,
     history::{
-        BranchAction, BranchSearch, CommitAction, EditPlan, HistoryBranch, HistoryEdit,
-        HistoryFilter, RefScope, ResetMode, can_stage_commit_file,
+        BranchAction, BranchDelete, BranchSearch, CommitAction, EditPlan, HistoryBranch,
+        HistoryEdit, HistoryFilter, RefScope, ResetMode, can_stage_commit_file,
     },
 };
 use gpui::{App, AppContext, ClipboardItem, Context, Modifiers, SharedString, Window, prelude::*};
@@ -270,6 +270,14 @@ impl Workspace {
         if !self.tree().is_some_and(|tree| tree.repo.same_location(&target.repo)) {
             return;
         }
+        if let HistoryRequest::Branch(action, branch) = &request
+            && matches!(action, BranchAction::Delete | BranchAction::ForceDelete)
+            && !branch.remote
+        {
+            let (branch, force) = (branch.clone(), *action == BranchAction::ForceDelete);
+            self.delete_local_branch(target, branch, force, window, cx);
+            return;
+        }
         if let HistoryRequest::Branch(BranchAction::Search, branch) = request {
             let query = value.to_owned();
             self.history_filter(window, cx, |filter| {
@@ -280,6 +288,73 @@ impl Workspace {
         }
         let value = value.to_owned();
         self.run_history(target.repo.clone(), window, cx, move || request.apply(&target, &value));
+    }
+
+    fn delete_local_branch(
+        &mut self,
+        target: HistoryTarget,
+        branch: HistoryBranch,
+        force: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.tree().is_some_and(|tree| tree.repo.same_location(&target.repo)) {
+            return;
+        }
+        let Some(tree) = self.tree() else { return };
+        let filter = tree.catalog.filter.clone();
+        let tab = self.tab().unwrap().message.entity_id();
+        let repo = target.repo.clone();
+        let command = if force { "git update-ref --no-deref -d" } else { "git branch -d" };
+        let offer_force = !force;
+        let work_branch = branch.clone();
+        self.run_command(
+            command,
+            window,
+            cx,
+            move || {
+                let outcome = repo.delete_branch(&work_branch, force);
+                let tree =
+                    Worktree::load(repo, filter).context("Refresh failed; use ⌘R to reload.")?;
+                Ok((tree, outcome))
+            },
+            move |this, (tree, outcome), window, cx| {
+                let refresh_ci = this.ci_branch_changed(&tree.catalog);
+                this.replace_tree(tree);
+                if refresh_ci {
+                    this.refresh_ci(cx);
+                }
+                match outcome {
+                    Ok(BranchDelete::Deleted) => {}
+                    Ok(BranchDelete::NotFullyMerged) if offer_force => {
+                        let detail = format!(
+                            "The branch {} is not fully merged. Force deleting removes only the local branch; commits that are not reachable from another branch or tag may be lost. Remote branches are not changed.",
+                            branch.name
+                        );
+                        Self::confirm(
+                            &format!("Force Delete Branch {}?", branch.name),
+                            &detail,
+                            "Force Delete",
+                            window,
+                            cx,
+                            move |this, window, cx| {
+                                this.delete_local_branch(target, branch, true, window, cx);
+                            },
+                        );
+                    }
+                    Ok(BranchDelete::NotFullyMerged) => this.command_failed(
+                        tab,
+                        super::Command::Other(command),
+                        anyhow::anyhow!("The branch is not fully merged."),
+                        window,
+                        cx,
+                    ),
+                    Err(error) => {
+                        this.command_failed(tab, super::Command::Other(command), error, window, cx)
+                    }
+                }
+            },
+        );
     }
 
     pub(super) fn rebase_control(
@@ -473,15 +548,22 @@ impl HistoryRequest {
                 },
                 "Reset",
             ),
-            Self::Branch(BranchAction::Delete, branch) => (
-                format!("Delete {}?", branch.name),
-                if branch.remote {
-                    "This deletes the branch on the remote."
-                } else {
-                    "Git will refuse to delete an unmerged branch."
-                }
-                .into(),
+            Self::Branch(BranchAction::Delete, branch) if branch.remote => (
+                format!("Delete Remote Branch {}?", branch.name),
+                "This deletes the branch on the remote. Local branches are not changed.".into(),
                 "Delete",
+            ),
+            Self::Branch(BranchAction::Delete, branch) => (
+                format!("Delete Branch {}?", branch.name),
+                "This removes only the local branch. Git refuses to delete it if it is not fully merged, and then offers a force delete."
+                    .into(),
+                "Delete",
+            ),
+            Self::Branch(BranchAction::ForceDelete, branch) => (
+                format!("Force Delete Branch {}?", branch.name),
+                "This removes only the local branch, even if it is not fully merged. Commits that are not reachable from another branch or tag may be lost. Remote branches are not changed."
+                    .into(),
+                "Force Delete",
             ),
             _ => return None,
         })

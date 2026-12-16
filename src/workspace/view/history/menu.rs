@@ -47,7 +47,7 @@ impl HistoryMenu {
         let branches = self.target.branches();
         let multiple_local = branches.iter().filter(|branch| !branch.remote).count() > 1;
         for branch in &branches {
-            menu = self.branch_section(menu, branch, multiple_local).separator();
+            menu = self.branch_section(menu, branch, multiple_local, window, cx).separator();
         }
         for (action, label) in [
             (CommitAction::Checkout, "Checkout Commit"),
@@ -120,18 +120,22 @@ impl HistoryMenu {
         mut menu: PopupMenu,
         branch: &HistoryBranch,
         multiple_local: bool,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
         let catalog = &self.target.catalog;
         let name = &branch.name;
-        for action in BranchAction::ALL {
+        let occupied = catalog.occupied_branches.contains(name);
+        for action in BranchAction::MENU {
             if !branch.shows(action, catalog.has_remote_branches) {
                 continue;
             }
-            let request = HistoryRequest::Branch(action, branch.clone());
+            let enabled = branch.enabled_in(action, catalog.status.local_branch(), occupied);
             let label = match action {
                 BranchAction::Checkout => format!("Checkout {name}"),
                 BranchAction::CreateLocal => format!("Create Local Branch from {name}…"),
-                BranchAction::Delete => format!("Delete {name}"),
+                BranchAction::Delete if branch.remote => format!("Delete Remote Branch {name}"),
+                BranchAction::Delete | BranchAction::ForceDelete => format!("Delete Branch {name}"),
                 BranchAction::Rename => format!("Rename {name}…"),
                 BranchAction::Copy => format!("Copy '{name}'"),
                 BranchAction::SetUpstream if multiple_local => format!("Set Upstream for {name}…"),
@@ -143,8 +147,21 @@ impl HistoryMenu {
                 BranchAction::UnsetUpstream => "Unset Upstream".into(),
                 BranchAction::Search => "Search…".into(),
             };
-            let enabled = branch.enabled(action, catalog.status.local_branch());
-            menu = menu.item(self.item(label, request).disabled(!enabled));
+            if action == BranchAction::Delete
+                && enabled
+                && branch.shows(BranchAction::ForceDelete, catalog.has_remote_branches)
+            {
+                let this = self.clone();
+                let branch = branch.clone();
+                menu = menu.submenu(label, window, cx, move |menu, _, _| {
+                    let request = |action| HistoryRequest::Branch(action, branch.clone());
+                    menu.item(this.item("Delete", request(BranchAction::Delete)))
+                        .item(this.item("Force Delete", request(BranchAction::ForceDelete)))
+                });
+            } else {
+                let request = HistoryRequest::Branch(action, branch.clone());
+                menu = menu.item(self.item(label, request).disabled(!enabled));
+            }
         }
         menu
     }

@@ -128,9 +128,12 @@ impl WorktreeEntry {
 
 impl WorktreeList {
     pub fn branch_available(&self, branch: &str) -> bool {
-        !self.entries.iter().any(|entry| {
-            entry.branch.as_deref() == Some(branch)
-                || entry.reserved_branch.as_deref() == Some(branch)
+        !self.occupied_branches().any(|name| name == branch)
+    }
+
+    pub fn occupied_branches(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().flat_map(|entry| {
+            entry.branch.as_deref().into_iter().chain(entry.reserved_branch.as_deref())
         })
     }
 }
@@ -155,6 +158,78 @@ impl Repository {
         }
         let archives = archive::list(&common_dir)?;
         Ok(WorktreeList { common_dir, entries, archives })
+    }
+
+    pub fn worktree_branches(&self) -> Result<Vec<String>> {
+        // A detached HEAD can still reserve branches during a rebase or bisect.
+        // update-ref does not enforce these reservations like branch -D does.
+        let reservations = self.branch_reservations()?;
+        let mut branches: Vec<_> =
+            self.worktree_entries()?.into_iter().filter_map(|entry| entry.branch).collect();
+        branches.extend(
+            reservations
+                .lines()
+                .filter_map(|line| line.strip_prefix("refs/heads/").map(str::to_owned)),
+        );
+        branches.sort_unstable();
+        branches.dedup();
+        Ok(branches)
+    }
+
+    fn branch_reservations(&self) -> Result<String> {
+        let markers = [
+            "rebase-merge/head-name",
+            "rebase-apply/head-name",
+            "rebase-merge/update-refs",
+            "BISECT_START",
+        ];
+        if let Some(ssh) = &self.ssh {
+            let script = r#"
+common=$(git rev-parse --git-common-dir && printf .) || exit
+common=${common%??}
+for dir in "$common" "$common"/worktrees/*; do
+    for marker do
+        file=$dir/$marker
+        [ -f "$file" ] || continue
+        if [ "$marker" = BISECT_START ]; then printf 'refs/heads/'; fi
+        cat "$file" || exit
+        printf '\n'
+    done
+done
+"#;
+            return Ok(text(&ssh.worktree_output(
+                self.root(),
+                &markers.map(OsStr::new),
+                script,
+                None,
+            )?));
+        }
+        let common = self.common_git_dir()?;
+        let mut contents = String::new();
+        let mut read = |dir: &Path| -> Result<()> {
+            for marker in markers {
+                let path = dir.join(marker);
+                if path.try_exists()? {
+                    if marker == "BISECT_START" {
+                        contents.push_str("refs/heads/");
+                    }
+                    contents.push_str(&fs::read_to_string(path)?);
+                    contents.push('\n');
+                }
+            }
+            Ok(())
+        };
+        read(&common)?;
+        let linked = common.join("worktrees");
+        if linked.try_exists()? {
+            for entry in fs::read_dir(linked)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    read(&entry.path())?;
+                }
+            }
+        }
+        Ok(contents)
     }
 
     pub fn add_worktree(
