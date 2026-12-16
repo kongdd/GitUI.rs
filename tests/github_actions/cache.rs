@@ -2,59 +2,53 @@ use tempfile::tempdir;
 
 use super::*;
 
-const NOW: i64 = 100 * DAY;
+const NOW: i64 = 1_700_000_000;
 
 #[test]
-fn shares_one_file_without_mixing_repositories_or_branches() {
+fn shares_commits_across_branches_but_not_repositories_or_hosts() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("ci-cache.json");
     let main = target("app", "main");
     let release = target("app", "release");
     let other = target("other", "main");
-    for (target, status) in
-        [(&main, CiStatus::Passed), (&release, CiStatus::Failed), (&other, CiStatus::Skipped)]
-    {
-        CiCache::update(&path, target, vec![terminal("abc", status)], NOW).unwrap();
-        let cached = CiCache::load(&path, target).get("abc", NOW).unwrap();
-        assert_eq!(Some(cached.summary), terminal("abc", status).1);
-    }
-    assert_eq!(
-        CiCache::load(&path, &main).get("abc", NOW).unwrap().summary.status,
-        CiStatus::Passed
-    );
-    assert_eq!(
-        CiCache::load(&path, &release).get("abc", NOW).unwrap().summary.status,
-        CiStatus::Failed
-    );
-    assert!(CiCache::load(&path, &target("app", "dev")).get("abc", NOW).is_none());
+    CiCache::update(&path, &main, vec![terminal("abc", CiStatus::Passed)], NOW).unwrap();
+    let cached = CiCacheFile::load(&path).take(&release).get("abc", false, NOW).unwrap();
+    assert_eq!(cached.summary, terminal("abc", CiStatus::Passed).1.summary());
+    assert!(CiCacheFile::load(&path).take(&other).get("abc", false, NOW).is_none());
+    assert!(CiCacheFile::load(&path).take(&release).get("def", false, NOW).is_none());
 
     let mut ssh = CiTarget { host: Some("alice@lab".into()), ..main };
-    assert!(CiCache::load(&path, &ssh).get("abc", NOW).is_none());
+    assert!(CiCacheFile::load(&path).take(&ssh).get("abc", false, NOW).is_none());
     CiCache::update(&path, &ssh, vec![terminal("abc", CiStatus::Failed)], NOW).unwrap();
     ssh.host = Some("bob@lab".into());
-    assert!(CiCache::load(&path, &ssh).get("abc", NOW).is_none());
+    assert!(CiCacheFile::load(&path).take(&ssh).get("abc", false, NOW).is_none());
 }
 
 #[test]
-fn expires_freshness_after_a_day_and_prunes_old_entries_on_write() {
+fn keeps_completed_and_empty_history_across_writes() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("ci-cache.json");
-    let target = target("app", "main");
-    CiCache::update(&path, &target, vec![terminal("abc", CiStatus::Passed)], NOW).unwrap();
-    let cache = CiCache::load(&path, &target);
-    assert!(cache.get("abc", NOW).unwrap().is_fresh(NOW + DAY - 1));
-    assert!(!cache.get("abc", NOW + DAY).unwrap().is_fresh(NOW + DAY));
-    assert!(cache.get("abc", NOW + RETENTION).is_none());
-
-    CiCache::update(&path, &target, vec![terminal("def", CiStatus::Passed)], NOW + RETENTION)
-        .unwrap();
-    let cache = CiCache::load(&path, &target);
-    assert!(cache.get("abc", NOW).is_none());
-    assert!(cache.get("def", NOW + RETENTION).is_some());
+    let main = target("app", "main");
+    let history = vec![
+        terminal("a", CiStatus::Passed),
+        ("b".into(), CiChecks::Empty),
+        ("c".into(), CiChecks::Empty),
+        terminal("d", CiStatus::Failed),
+    ];
+    CiCache::update(&path, &main, history.clone(), NOW).unwrap();
+    let later = NOW + 365 * 86_400;
+    CiCache::update(&path, &main, vec![terminal("e", CiStatus::Skipped)], later).unwrap();
+    let cache = CiCacheFile::load(&path).take(&main);
+    for (id, checks) in history {
+        assert_eq!(cache.get(&id, false, later).unwrap().summary, checks.summary());
+    }
+    assert!(cache.get("a", true, later).is_some());
+    assert!(cache.get("d", true, later).is_some());
+    assert!(cache.get("c", true, later).is_none());
 }
 
 #[test]
-fn unfinished_or_missing_runs_invalidate_old_terminal_results() {
+fn pending_invalidates_and_only_empty_head_expires_after_two_minutes() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("ci-cache.json");
     let target = target("app", "main");
@@ -62,11 +56,29 @@ fn unfinished_or_missing_runs_invalidate_old_terminal_results() {
         vec![terminal("abc", CiStatus::Failed), terminal("def", CiStatus::Passed)];
     CiCache::update(&path, &target, terminal_results, NOW).unwrap();
     let unfinished = CiSummary { status: CiStatus::Failed, pending: true, passed: 0, total: 2 };
-    let results = vec![("abc".into(), Some(unfinished)), ("def".into(), None)];
+    let results = vec![("abc".into(), CiChecks::Runs(unfinished)), ("def".into(), CiChecks::Empty)];
     CiCache::update(&path, &target, results, NOW + 1).unwrap();
-    let cache = CiCache::load(&path, &target);
-    assert!(cache.get("abc", NOW + 1).is_none());
-    assert!(cache.get("def", NOW + 1).is_none());
+    let cache = CiCacheFile::load(&path).take(&target);
+    assert!(cache.get("abc", false, NOW + 1).is_none());
+    assert!(cache.get("def", true, NOW + 120).unwrap().summary.is_none());
+    assert!(cache.get("def", true, NOW + 121).is_none());
+    assert!(cache.get("def", false, NOW + 121).unwrap().summary.is_none());
+}
+
+#[test]
+fn missing_commits_and_unverified_legacy_empty_entries_are_not_cache_hits() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("ci-cache.json");
+    let main = target("app", "main");
+    let old = serde_json::json!({"https://github.com/owner/app": {
+        "old": {"summary": null, "checked_at": NOW}
+    }});
+    std::fs::write(&path, old.to_string()).unwrap();
+    CiCache::update(&path, &main, vec![("abc".into(), CiChecks::Empty)], NOW).unwrap();
+    CiCache::update(&path, &main, vec![("abc".into(), CiChecks::Missing)], NOW + 1).unwrap();
+    let cache = CiCacheFile::load(&path).take(&main);
+    assert!(cache.get("old", false, NOW + 1).is_none());
+    assert!(cache.get("abc", false, NOW + 1).is_none());
 }
 
 #[test]
@@ -75,11 +87,11 @@ fn malformed_cache_is_rebuilt_from_new_results() {
     let path = dir.path().join("ci-cache.json");
     let target = target("app", "main");
     std::fs::write(&path, b"{").unwrap();
-    assert!(CiCache::load(&path, &target).get("abc", NOW).is_none());
+    assert!(CiCacheFile::load(&path).take(&target).get("abc", false, NOW).is_none());
     CiCache::update(&path, &target, vec![terminal("abc", CiStatus::Passed)], NOW).unwrap();
     assert_eq!(
-        CiCache::load(&path, &target).get("abc", NOW).unwrap().summary.status,
-        CiStatus::Passed
+        CiCacheFile::load(&path).take(&target).get("abc", false, NOW).unwrap().summary,
+        terminal("abc", CiStatus::Passed).1.summary()
     );
 }
 
@@ -92,14 +104,14 @@ fn legacy_records_without_counts_are_cache_misses() {
         "main": {"abc": {"status": "passed", "checked_at": NOW}}
     }});
     std::fs::write(&path, old.to_string()).unwrap();
-    assert!(CiCache::load(&path, &target).get("abc", NOW).is_none());
+    assert!(CiCacheFile::load(&path).take(&target).get("abc", false, NOW).is_none());
 }
 
 fn target(repo: &str, branch: &str) -> CiTarget {
     CiTarget { host: None, url: format!("https://github.com/owner/{repo}"), branch: branch.into() }
 }
 
-fn terminal(id: &str, status: CiStatus) -> (String, Option<CiSummary>) {
+fn terminal(id: &str, status: CiStatus) -> (String, CiChecks) {
     let passed = usize::from(status == CiStatus::Passed);
-    (id.into(), Some(CiSummary { status, pending: false, passed, total: 1 }))
+    (id.into(), CiChecks::Runs(CiSummary { status, pending: false, passed, total: 1 }))
 }

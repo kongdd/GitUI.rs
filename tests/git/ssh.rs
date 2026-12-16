@@ -271,10 +271,10 @@ fn reads_commit_checks_for_the_ssh_worktree_using_remote_gh() {
         r#"#!/bin/sh
 set -eu
 [ "$ON_REMOTE" = 1 ] && [ "$GH_HOST" = github.com ] || exit 1
-[ "$2" = graphql ]
-[ "${8}" = owner=fork ]
-[ "${10}" = name=app ]
-printf '%s' '[{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{"nodes":[{"__typename":"StatusContext","state":"SUCCESS"}]}}}}}}]'
+[ "$1 $2 $3 $4" = 'api graphql --paginate -f' ]
+[ "$7" = owner=fork ]
+[ "$9" = name=app ]
+printf '%s' '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{"nodes":[{"__typename":"StatusContext","state":"SUCCESS"}]}}}}}}'
 "#,
     )
     .unwrap();
@@ -287,7 +287,7 @@ printf '%s' '[{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{
         format!("https://github.com/fork/app/commit/{head}/checks")
     );
     assert_eq!(
-        query.summary(&head).unwrap(),
+        query.checks(&head).unwrap().summary(),
         Some(CiSummary { status: CiStatus::Passed, pending: false, passed: 1, total: 1 }),
     );
 }

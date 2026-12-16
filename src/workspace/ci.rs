@@ -11,16 +11,17 @@ use std::{
 use anyhow::Context as _;
 use async_channel::{Receiver, RecvError, Sender};
 use chrono::Utc;
+use futures_util::{StreamExt, stream};
 use gitui_rs::{
     git::{
         SyncTargets,
-        github::actions::{CiCache, CiCommit, CiQuery, CiSummary, CiTarget},
+        github::actions::{CiCache, CiCacheFile, CiChecks, CiCommit, CiQuery, CiSummary, CiTarget},
     },
     settings::CiScope,
 };
 use gpui::{AsyncApp, BackgroundExecutor, Context, Task, WeakEntity};
 
-use super::{Catalog, Workspace};
+use super::{Catalog, Tab, Workspace};
 
 const PARALLEL_QUERIES: usize = 4;
 const CI_POLL_SECONDS: i64 = 30;
@@ -120,12 +121,9 @@ impl CiBadges {
         if let Some(at) = self.poll_at(&commit.id, now) {
             return force || now >= at;
         }
-        let Some(cached) = cache.get(&commit.id, now) else { return true };
-        let fresh = cached.is_fresh(now);
-        if fresh || !self.by_commit.contains_key(&commit.id) {
-            self.record(&commit.id, badge(query, commit, Ok(Some(cached.summary))), now);
-        }
-        force || !fresh
+        let Some(cached) = cache.get(&commit.id, commit.is_head, now) else { return true };
+        self.record(&commit.id, badge(query, commit, Ok(cached.summary)), now);
+        force
     }
 
     fn record(&mut self, id: &str, result: anyhow::Result<Option<CiBadge>>, now: i64) -> bool {
@@ -223,32 +221,44 @@ impl Workspace {
         let context = catalog
             .status
             .local_branch()
-            .filter(|_| !catalog.status_pending && scope != CiScope::Off)
+            .filter(|_| scope != CiScope::Off)
             .map(|branch| (scope, branch.to_owned(), catalog.sync.clone()));
         if tab.ci.context != context {
             tab.ci = CiBadges { context, ..Default::default() };
             cx.notify();
         }
-        if tab.ci.context.is_none() {
-            return;
-        }
+        let Some((_, branch, sync)) = tab.ci.context.clone() else { return };
         if pushed.is_some() {
             tab.ci.pushed = pushed;
         }
         let repo = tab.tree.repo.clone();
         let cache_path =
             self.session_path.as_ref().map(|path| path.with_file_name("ci-checks-cache.json"));
-        let executor = cx.background_executor().clone();
+        let cache = cache_path
+            .clone()
+            .map(|path| cx.background_executor().spawn(async move { CiCacheFile::load(&path) }));
+        // The first page can have a HEAD before its remote metadata is ready.
+        let head = catalog.head.clone().filter(|_| !catalog.status_pending);
+        let prepared = cx.background_executor().spawn(async move {
+            let now = Utc::now().timestamp();
+            let query = match head {
+                Some(head) => CiQuery::prepare_at(&repo, scope, now, &branch, &sync, &head),
+                None => CiQuery::prepare(&repo, scope, now),
+            }?;
+            let Some(query) = query else { return Ok::<_, anyhow::Error>(None) };
+            let cache = match cache {
+                Some(file) => file.await.take(query.target()),
+                None => CiCache::default(),
+            };
+            Ok(Some((query, cache)))
+        });
         let (tx, refresh) = async_channel::unbounded();
         tab.ci.refresh = Some(tx);
         self.ci_job = Some(cx.spawn(async move |this, cx| {
-            let prepared = executor
-                .spawn(async move { CiQuery::prepare(&repo, scope, Utc::now().timestamp()) })
-                .await;
-            let poll = match prepared {
-                Ok(Some(query)) => {
+            let poll = match prepared.await {
+                Ok(Some((query, cache))) => {
                     let query = Arc::new(query);
-                    load_badges(&this, cx, &query, cache_path.as_deref(), force).await;
+                    load_badges(&this, cx, &query, cache, cache_path.as_deref(), force).await;
                     let this = this.clone();
                     Some(cx.spawn(async move |cx| {
                         poll_checks(&this, cx, &query, cache_path.as_deref(), refresh).await
@@ -273,21 +283,32 @@ impl Workspace {
     }
 }
 
+fn prioritize_visible<'a>(commits: &mut [&CiCommit], visible: impl Iterator<Item = &'a str>) {
+    let order: HashMap<_, _> = visible.enumerate().map(|(i, id)| (id, i)).collect();
+    commits.sort_by_key(|commit| order.get(commit.id.as_str()).copied().unwrap_or(usize::MAX));
+}
+
+impl Tab {
+    fn prioritize_ci(&self, commits: &mut [&CiCommit]) {
+        let scroll = &self.history_scroll;
+        let catalog = &self.tree.catalog;
+        let header = 1 + usize::from(catalog.filter.search.is_some());
+        let start = scroll.top_item().saturating_sub(header);
+        let end = (scroll.bottom_item() + 1).saturating_sub(header);
+        let rows = catalog.commits.iter().take(end).skip(start);
+        prioritize_visible(commits, rows.map(|commit| commit.id()));
+    }
+}
+
 async fn load_badges(
     this: &WeakEntity<Workspace>,
     cx: &mut AsyncApp,
     query: &Arc<CiQuery>,
+    cache: CiCache,
     cache_path: Option<&Path>,
     force: bool,
 ) {
-    let cache = if let Some(path) = cache_path {
-        let path = path.to_owned();
-        let target = query.target().clone();
-        cx.background_executor().spawn(async move { CiCache::load(&path, &target) }).await
-    } else {
-        CiCache::default()
-    };
-    let Ok((pushed, commits)) = update_badges(this, cx, |ci| {
+    let Ok((pushed, mut commits)) = update_badges(this, cx, |ci| {
         ci.select(query.target(), query.commits());
         let now = Utc::now().timestamp();
         let commits: Vec<_> = query
@@ -299,6 +320,11 @@ async fn load_badges(
     }) else {
         return;
     };
+    let _ = this.read_with(cx, |workspace, _| {
+        if let Some(tab) = workspace.tab() {
+            tab.prioritize_ci(&mut commits);
+        }
+    });
     let retry = pushed.map(|id| {
         let this = this.clone();
         let query = query.clone();
@@ -323,20 +349,24 @@ async fn load_commits(
     cache_path: Option<&Path>,
 ) -> anyhow::Result<()> {
     let executor = cx.background_executor().clone();
-    let mut results = Vec::new();
-    for batch in commits.chunks(parallelism) {
-        let now = Utc::now().timestamp();
-        let jobs: Vec<_> = batch
-            .iter()
-            .filter(|commit| commit.expires_at.is_none_or(|end| now < end))
-            .map(|commit| (*commit, request(&executor, query, commit)))
-            .collect();
-        for (commit, job) in jobs {
-            let result = job.await;
-            if let Ok(summary) = result.as_ref() {
-                results.push((commit.id.clone(), *summary));
-            }
-            record(this, cx, query, commit, result)?;
+    let live = commits
+        .iter()
+        .copied()
+        .filter(|commit| commit.expires_at.is_none_or(|end| Utc::now().timestamp() < end));
+    let mut jobs = stream::iter(live)
+        .map(|commit| {
+            let job = request(&executor, query, commit);
+            async move { (commit, job.await) }
+        })
+        .buffer_unordered(parallelism);
+    let mut results = Vec::with_capacity(parallelism);
+    while let Some((commit, result)) = jobs.next().await {
+        if let Ok(checks) = &result {
+            results.push((commit.id.clone(), *checks));
+        }
+        record(this, cx, query, commit, result.map(CiChecks::summary))?;
+        if results.len() == parallelism {
+            save_cache(&executor, cache_path, query.target(), std::mem::take(&mut results)).await;
         }
     }
     save_cache(&executor, cache_path, query.target(), results).await;
@@ -390,10 +420,10 @@ fn request(
     executor: &BackgroundExecutor,
     query: &Arc<CiQuery>,
     commit: &CiCommit,
-) -> Task<anyhow::Result<Option<CiSummary>>> {
+) -> Task<anyhow::Result<CiChecks>> {
     let query = query.clone();
     let id = commit.id.clone();
-    executor.spawn(async move { query.summary(&id) })
+    executor.spawn(async move { query.checks(&id) })
 }
 
 async fn retry_badge(
@@ -410,14 +440,15 @@ async fn retry_badge(
         async |delay| executor.timer(delay).await,
     )
     .await;
-    let summary = result.as_ref().ok().copied();
+    let checks = result.as_ref().ok().copied();
+    let result = result.map(CiChecks::summary);
     let _ = update_badges(this, cx, |ci| {
         let changed = ci.record(id, badge(&query, commit, result), Utc::now().timestamp());
         ci.pushed = None;
         ((), changed)
     });
-    if let Some(summary) = summary {
-        save_cache(&executor, cache_path, query.target(), vec![(id.to_owned(), summary)]).await;
+    if let Some(checks) = checks {
+        save_cache(&executor, cache_path, query.target(), vec![(id.to_owned(), checks)]).await;
     }
 }
 
@@ -425,7 +456,7 @@ async fn save_cache(
     executor: &BackgroundExecutor,
     path: Option<&Path>,
     target: &CiTarget,
-    results: Vec<(String, Option<CiSummary>)>,
+    results: Vec<(String, CiChecks)>,
 ) {
     let Some(path) = path.filter(|_| !results.is_empty()).map(PathBuf::from) else { return };
     let target = target.clone();
@@ -435,12 +466,12 @@ async fn save_cache(
 }
 
 async fn wait_for_run(
-    mut read: impl AsyncFnMut() -> anyhow::Result<Option<CiSummary>>,
+    mut read: impl AsyncFnMut() -> anyhow::Result<CiChecks>,
     mut wait: impl AsyncFnMut(Duration),
-) -> anyhow::Result<Option<CiSummary>> {
+) -> anyhow::Result<CiChecks> {
     for seconds in [2, 4, 8] {
         match read().await {
-            Ok(None) => wait(Duration::from_secs(seconds)).await,
+            Ok(CiChecks::Missing | CiChecks::Empty) => wait(Duration::from_secs(seconds)).await,
             result => return result,
         }
     }

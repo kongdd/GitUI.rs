@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-use super::{CiStatus, CiSummary, Gh};
+use super::{CiChecks, CiStatus, CiSummary, Gh};
 
 const QUERY: &str = r#"
 query($owner: String!, $name: String!, $oid: GitObjectID!, $endCursor: String) {
@@ -29,7 +29,7 @@ query($owner: String!, $name: String!, $oid: GitObjectID!, $endCursor: String) {
 }
 "#;
 
-pub(super) fn summary(gh: &Gh, url: &str, oid: &str) -> Result<Option<CiSummary>> {
+pub(super) fn summary(gh: &Gh, url: &str, oid: &str) -> Result<CiChecks> {
     let (owner, name) = url
         .strip_prefix("https://github.com/")
         .and_then(|slug| slug.split_once('/'))
@@ -38,7 +38,6 @@ pub(super) fn summary(gh: &Gh, url: &str, oid: &str) -> Result<Option<CiSummary>
         "api",
         "graphql",
         "--paginate",
-        "--slurp",
         "-f",
         &format!("query={QUERY}"),
         "-f",
@@ -122,8 +121,15 @@ impl CheckSuite {
     }
 }
 
-fn summarize(json: &str) -> Result<Option<CiSummary>> {
-    let pages: Vec<Page> = serde_json::from_str(json)?;
+fn summarize(json: &str) -> Result<CiChecks> {
+    // gh --paginate emits consecutive JSON objects. Older gh versions lack --slurp.
+    let pages = serde_json::Deserializer::from_str(json)
+        .into_iter::<Page>()
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    anyhow::ensure!(!pages.is_empty(), "Empty GitHub checks response");
+    if pages.iter().any(|page| page.data.repository.object.is_none()) {
+        return Ok(CiChecks::Missing);
+    }
     let checks = pages
         .iter()
         .filter_map(|page| page.data.repository.object.as_ref()?.status_check_rollup.as_ref())
@@ -153,10 +159,10 @@ fn summarize(json: &str) -> Result<Option<CiSummary>> {
     for (_, result) in latest.into_values() {
         record(&mut summary, result);
     }
-    Ok((summary.total > 0).then_some(summary))
+    Ok(if summary.total > 0 { CiChecks::Runs(summary) } else { CiChecks::Empty })
 }
 
-fn check_result(state: &str) -> CiStatus {
+pub(super) fn check_result(state: &str) -> CiStatus {
     match state {
         "SUCCESS" => CiStatus::Passed,
         "EXPECTED" | "PENDING" => CiStatus::Pending,
@@ -167,7 +173,7 @@ fn check_result(state: &str) -> CiStatus {
     }
 }
 
-fn record(summary: &mut CiSummary, status: CiStatus) {
+pub(super) fn record(summary: &mut CiSummary, status: CiStatus) {
     summary.status = summary.status.max(status);
     summary.pending |= status == CiStatus::Pending;
     summary.passed += usize::from(status == CiStatus::Passed);

@@ -61,6 +61,9 @@ fn selects_current_branch_commits_by_committer_date_or_count() {
     git(path, None, &["switch", "main"]);
     ids.reverse();
     let repo = Repository::open(path).unwrap();
+    let snapshot = branch_commits(&repo, CiScope::Commits5, now, &ids[1]).unwrap();
+    assert_eq!(snapshot[0].id, ids[1]);
+    assert!(snapshot[0].is_head);
     for (scope, count) in [
         (CiScope::Off, 0),
         (CiScope::Hours24, 2),
@@ -70,7 +73,10 @@ fn selects_current_branch_commits_by_committer_date_or_count() {
         (CiScope::Commits10, 10),
         (CiScope::default(), 20),
     ] {
-        let commits = branch_commits(&repo, scope, now).unwrap();
+        let commits = branch_commits(&repo, scope, now, "HEAD").unwrap();
+        for commit in &commits {
+            assert_eq!(commit.is_head, commit.id == ids[0]);
+        }
         assert_eq!(
             commits.into_iter().map(|commit| commit.id).collect::<Vec<_>>(),
             ids[..count],
@@ -117,10 +123,12 @@ fn tracked_branch_queries_the_github_push_target_not_the_fetch_target() {
     git(path, None, &["config", "branch.main.remote", "origin"]);
     git(path, None, &["config", "branch.main.merge", "refs/heads/release"]);
     let repo = Repository::open(path).unwrap();
-    assert_eq!(ci_target(&repo).unwrap().unwrap().url, "https://github.com/upstream/app");
+    let sync = repo.sync_targets().unwrap();
+    let target = ci_target(&repo, "main", &sync).unwrap().unwrap();
+    assert_eq!(target.url, "https://github.com/upstream/app");
 
     git(path, None, &["remote", "set-url", "--push", "origin", "git@github.com:fork/app.git"]);
-    let target = ci_target(&repo).unwrap().unwrap();
+    let target = ci_target(&repo, "main", &sync).unwrap().unwrap();
     assert_eq!(target.url, "https://github.com/fork/app");
     assert_eq!(target.branch, "release");
     assert_eq!(

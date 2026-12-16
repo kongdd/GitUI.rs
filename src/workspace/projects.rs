@@ -177,11 +177,11 @@ impl Workspace {
         self.removal.cancel();
         self.error_panel = None;
         self.active = index;
+        self.refresh_ci(cx);
         self.update_recent_host();
         #[cfg(unix)]
         self.update_warm_hosts();
         self.watch_active(cx);
-        self.refresh_ci(cx);
         self.sync_status = None;
         self.update_title(window);
         self.tab_scroll.scroll_to_item(index);

@@ -13,17 +13,29 @@ impl CiBadges {
 }
 
 #[test]
+fn visible_checks_follow_display_order_before_the_remaining_history() {
+    let commits = ["a", "b", "c", "d"].map(|id| CiCommit {
+        id: id.into(),
+        is_head: id == "a",
+        expires_at: None,
+    });
+    let mut queue = commits.iter().collect::<Vec<_>>();
+    prioritize_visible(&mut queue, ["d", "unrelated", "b"].into_iter());
+    assert_eq!(queue.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["d", "b", "a", "c"]);
+}
+
+#[test]
 fn discovers_the_pushed_run_with_short_delays() {
     let mut app = TestApp::new();
     app.update(|cx| {
         let pending = CiSummary { status: CiStatus::Pending, pending: true, passed: 0, total: 1 };
-        let mut answers = [None, None, Some(pending)].into_iter();
+        let mut answers = [CiChecks::Missing, CiChecks::Empty, CiChecks::Runs(pending)].into_iter();
         let mut delays = Vec::new();
         let status = cx.foreground_executor().block_test(wait_for_run(
             async || Ok(answers.next().unwrap()),
             async |delay: Duration| delays.push(delay.as_secs()),
         ));
-        assert_eq!(status.unwrap(), Some(pending));
+        assert_eq!(status.unwrap(), CiChecks::Runs(pending));
         assert_eq!(delays, [2, 4]);
     });
 }
@@ -36,11 +48,11 @@ fn stops_retrying_when_the_pushed_commit_has_no_workflows() {
         let status = cx.foreground_executor().block_test(wait_for_run(
             async || {
                 requests += 1;
-                Ok(None)
+                Ok(CiChecks::Empty)
             },
             async |_| {},
         ));
-        assert_eq!(status.unwrap(), None);
+        assert_eq!(status.unwrap(), CiChecks::Empty);
         assert_eq!(requests, 4);
     });
 }
@@ -76,7 +88,7 @@ fn expired_badges_stop_polling_even_when_checks_are_pending() {
 #[test]
 fn finished_checks_keep_polling_briefly_for_late_results() {
     let mut ci = CiBadges::default();
-    let commits = [CiCommit { id: "commit".into(), expires_at: None }];
+    let commits = [CiCommit { id: "commit".into(), is_head: true, expires_at: None }];
     ci.record("commit", Ok(Some(fixture_badge(CiStatus::Pending, true))), 0);
     assert!(ci.record("commit", Ok(Some(fixture_badge(CiStatus::Passed, false))), 30));
 

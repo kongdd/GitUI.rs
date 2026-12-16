@@ -32,13 +32,11 @@ fn counts_jobs_and_external_statuses_across_pages_without_counting_old_runs() {
         ("COMPLETED", Some("SUCCESS"), CiStatus::Passed, false, 4),
     ] {
         let latest_windows = job(11, "Windows", state, conclusion);
-        let pages = json!([
-            page(vec![macos.clone(), latest_windows, context("SUCCESS")]),
-            page(vec![old_windows.clone(), context("SUCCESS")]),
-        ]);
+        let first = page(vec![macos.clone(), latest_windows, context("SUCCESS")]);
+        let second = page(vec![old_windows.clone(), context("SUCCESS")]);
         assert_eq!(
-            summarize(&pages.to_string()).unwrap(),
-            Some(CiSummary { status, pending, passed, total: 4 }),
+            summarize(&format!("{first}\n{second}")).unwrap(),
+            CiChecks::Runs(CiSummary { status, pending, passed, total: 4 }),
         );
     }
 }
@@ -53,30 +51,36 @@ fn keeps_distinct_workflows_events_and_apps_with_the_same_job_name() {
     let mut other_app = job(4, "Test", "COMPLETED", Some("SUCCESS"));
     other_app["checkSuite"]["app"]["id"] = json!("external");
     other_app["checkSuite"]["workflowRun"] = Value::Null;
-    let pages = json!([page(vec![push, pull_request, other_workflow, other_app])]);
+    let checks = page(vec![push, pull_request, other_workflow, other_app]);
     assert_eq!(
-        summarize(&pages.to_string()).unwrap(),
-        Some(CiSummary { status: CiStatus::Passed, pending: false, passed: 3, total: 4 }),
+        summarize(&checks.to_string()).unwrap(),
+        CiChecks::Runs(CiSummary { status: CiStatus::Passed, pending: false, passed: 3, total: 4 }),
     );
 }
 
 #[test]
 fn external_statuses_can_fail_or_keep_a_commit_pending() {
-    let pages = json!([page(vec![context("ERROR"), context("EXPECTED")])]);
+    let checks = page(vec![context("ERROR"), context("EXPECTED")]);
     assert_eq!(
-        summarize(&pages.to_string()).unwrap(),
-        Some(CiSummary { status: CiStatus::Failed, pending: true, passed: 0, total: 2 }),
+        summarize(&checks.to_string()).unwrap(),
+        CiChecks::Runs(CiSummary { status: CiStatus::Failed, pending: true, passed: 0, total: 2 }),
     );
 }
 
 #[test]
-fn missing_commits_and_empty_rollups_have_no_badge() {
-    for page in [
-        json!({"data": {"repository": {"object": null}}}),
-        json!({"data": {"repository": {"object": {"statusCheckRollup": null}}}}),
-        page(Vec::new()),
-    ] {
-        assert_eq!(summarize(&json!([page]).to_string()).unwrap(), None);
+fn empty_or_truncated_output_is_not_a_successful_query() {
+    assert!(summarize("").is_err());
+    assert!(summarize(&format!("{}{{", page(vec![context("SUCCESS")]))).is_err());
+}
+
+#[test]
+fn distinguishes_missing_commits_from_empty_rollups() {
+    let missing = json!({"data": {"repository": {"object": null}}});
+    assert_eq!(summarize(&missing.to_string()).unwrap(), CiChecks::Missing);
+    for page in
+        [json!({"data": {"repository": {"object": {"statusCheckRollup": null}}}}), page(Vec::new())]
+    {
+        assert_eq!(summarize(&page.to_string()).unwrap(), CiChecks::Empty);
     }
 }
 
@@ -92,15 +96,18 @@ fn queries_the_exact_commit_with_pagination() {
         r#"#!/bin/sh
 set -eu
 [ "$GH_HOST" = github.com ]
-[ "$1 $2 $3 $4" = 'api graphql --paginate --slurp' ]
-case "$6" in *'statusCheckRollup'*'pageInfo { hasNextPage endCursor }'*) ;; *) exit 1 ;; esac
-[ "${8}" = owner=owner ]
-[ "${10}" = name=repo ]
-[ "${12}" = oid=abc ]
-printf '%s' '[{"data":{"repository":{"object":null}}}]'
+[ "$1 $2 $3 $4" = 'api graphql --paginate -f' ]
+case "$5" in *'statusCheckRollup'*'pageInfo { hasNextPage endCursor }'*) ;; *) exit 1 ;; esac
+[ "$7" = owner=owner ]
+[ "$9" = name=repo ]
+[ "${11}" = oid=abc ]
+printf '%s' '{"data":{"repository":{"object":null}}}'
 "#,
     )
     .unwrap();
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(summary(&Gh::Local(gh), "https://github.com/owner/repo", "abc").unwrap(), None);
+    assert_eq!(
+        summary(&Gh::Local(gh), "https://github.com/owner/repo", "abc").unwrap(),
+        CiChecks::Missing
+    );
 }

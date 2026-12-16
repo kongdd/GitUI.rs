@@ -34,14 +34,18 @@ pub struct GitHub {
 
 impl Repository {
     pub fn github_target(&self) -> Result<GitHubTarget> {
-        let remotes = text(&self.run(["remote"])?);
+        self.github_target_from(&self.remotes()?)
+    }
+
+    fn github_target_from(&self, remotes: &[String]) -> Result<GitHubTarget> {
         if remotes.is_empty() {
             return Ok(GitHubTarget::Publish);
         }
-        let ordered = remotes
-            .lines()
+        let names = remotes.iter().map(String::as_str);
+        let ordered = names
+            .clone()
             .filter(|&name| name == "origin")
-            .chain(remotes.lines().filter(|&name| name != "origin"));
+            .chain(names.filter(|&name| name != "origin"));
         for name in ordered {
             if let Some(url) = self.github_remote(name, false)? {
                 return Ok(GitHubTarget::Open(url));

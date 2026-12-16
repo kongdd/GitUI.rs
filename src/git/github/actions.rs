@@ -3,11 +3,11 @@ use serde::{Deserialize, Serialize};
 
 mod cache;
 mod checks;
-pub use cache::CiCache;
+pub use cache::{CiCache, CiCacheFile};
 
 use super::{Gh, GitHubTarget};
 use crate::{
-    git::{Repository, history::read::HISTORY_LIMIT, text},
+    git::{Repository, SyncTargets, history::read::HISTORY_LIMIT, text},
     settings::CiScope,
 };
 
@@ -31,6 +31,22 @@ pub struct CiSummary {
     pub total: usize,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub enum CiChecks {
+    Missing,
+    Empty,
+    Runs(CiSummary),
+}
+
+impl CiChecks {
+    pub fn summary(self) -> Option<CiSummary> {
+        match self {
+            Self::Runs(summary) => Some(summary),
+            Self::Missing | Self::Empty => None,
+        }
+    }
+}
+
 pub struct CiQuery {
     gh: Gh,
     target: CiTarget,
@@ -46,16 +62,32 @@ pub struct CiTarget {
 
 pub struct CiCommit {
     pub id: String,
+    pub is_head: bool,
     pub expires_at: Option<i64>,
 }
 
 impl CiQuery {
     pub fn prepare(repo: &Repository, scope: CiScope, now: i64) -> Result<Option<Self>> {
-        if scope == CiScope::Off || !has_workflows(repo)? || !repo.has_head()? {
+        if scope == CiScope::Off || !repo.has_head()? {
             return Ok(None);
         }
-        let Some(target) = ci_target(repo)? else { return Ok(None) };
-        let commits = branch_commits(repo, scope, now)?;
+        let Some(branch) = repo.current_branch()? else { return Ok(None) };
+        Self::prepare_at(repo, scope, now, &branch, &repo.sync_targets()?, "HEAD")
+    }
+
+    pub fn prepare_at(
+        repo: &Repository,
+        scope: CiScope,
+        now: i64,
+        branch: &str,
+        sync: &SyncTargets,
+        head: &str,
+    ) -> Result<Option<Self>> {
+        if scope == CiScope::Off || sync.remotes().is_empty() || !has_workflows(repo)? {
+            return Ok(None);
+        }
+        let Some(target) = ci_target(repo, branch, sync)? else { return Ok(None) };
+        let commits = branch_commits(repo, scope, now, head)?;
         if commits.is_empty() {
             return Ok(None);
         }
@@ -70,7 +102,7 @@ impl CiQuery {
         &self.commits
     }
 
-    pub fn summary(&self, id: &str) -> Result<Option<CiSummary>> {
+    pub fn checks(&self, id: &str) -> Result<CiChecks> {
         checks::summary(&self.gh, &self.target.url, id)
     }
 
@@ -79,13 +111,11 @@ impl CiQuery {
     }
 }
 
-fn ci_target(repo: &Repository) -> Result<Option<CiTarget>> {
-    let Some(local) = repo.current_branch()? else { return Ok(None) };
-    let targets = repo.sync_targets()?;
+fn ci_target(repo: &Repository, local: &str, targets: &SyncTargets) -> Result<Option<CiTarget>> {
     let (url, branch) = match targets.upstream_branch() {
         Some((remote, branch)) => (repo.github_remote(remote, true)?, branch.to_owned()),
-        None => match repo.github_target()? {
-            GitHubTarget::Open(url) => (Some(url), local),
+        None => match repo.github_target_from(targets.remotes())? {
+            GitHubTarget::Open(url) => (Some(url), local.to_owned()),
             _ => return Ok(None),
         },
     };
@@ -108,7 +138,12 @@ fn has_workflows(repo: &Repository) -> Result<bool> {
     }))
 }
 
-fn branch_commits(repo: &Repository, scope: CiScope, now: i64) -> Result<Vec<CiCommit>> {
+fn branch_commits(
+    repo: &Repository,
+    scope: CiScope,
+    now: i64,
+    head: &str,
+) -> Result<Vec<CiCommit>> {
     let (limit, days) = match scope {
         CiScope::Off => return Ok(Vec::new()),
         CiScope::Hours24 => (HISTORY_LIMIT, 1),
@@ -119,16 +154,19 @@ fn branch_commits(repo: &Repository, scope: CiScope, now: i64) -> Result<Vec<CiC
         CiScope::Commits20 => (20, 0),
     };
     let limit = format!("--max-count={limit}");
-    let log = text(&repo.run(["rev-list", &limit, "--topo-order", "--timestamp", "HEAD", "--"])?);
+    let log = text(&repo.run(["rev-list", &limit, "--topo-order", "--timestamp", head, "--"])?);
     Ok(log
         .lines()
-        .filter_map(|line| {
+        .enumerate()
+        .filter_map(|(index, line)| {
             let (timestamp, id) = line.split_once(' ')?;
             let timestamp = timestamp.parse::<i64>().ok()?;
             let expires_at = (days != 0).then(|| timestamp.saturating_add(days * 86_400 + 1));
-            expires_at
-                .is_none_or(|expires| (timestamp..expires).contains(&now))
-                .then(|| CiCommit { id: id.to_owned(), expires_at })
+            expires_at.is_none_or(|expires| (timestamp..expires).contains(&now)).then(|| CiCommit {
+                id: id.to_owned(),
+                is_head: index == 0,
+                expires_at,
+            })
         })
         .collect())
 }

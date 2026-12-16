@@ -88,7 +88,7 @@ impl Repository {
         Ok(SyncTargets { remotes, upstream })
     }
 
-    fn remotes(&self) -> Result<Vec<String>> {
+    pub(super) fn remotes(&self) -> Result<Vec<String>> {
         Ok(text(&self.run(["remote"])?).lines().map(str::to_owned).collect())
     }
 
