@@ -76,8 +76,36 @@ fn uses_the_active_tab_when_only_the_space_folder_matches() {
 }
 
 #[test]
-fn rejects_same_name_and_sibling_path() {
-    let spaces =
-        spaces(&[space("project", None, "/elsewhere/project", &[tab("other", true, "t1")])]);
+fn named_space_beats_a_pane_in_another_space_working_in_the_repo() {
+    let spaces = spaces(&[
+        space("herdr-gitui", None, "/home/me", &[tab("plugin", true, "t1")]),
+        space("GitUI.rs", None, "/home/me", &[tab("gitui", true, "t2")]),
+    ]);
+    let cwds = [("t1", "/home/me"), ("t2", "/repos/herdr-gitui")];
+    assert_eq!(find(&spaces, &cwds, "/repos/herdr-gitui", None), Some("plugin"));
+}
+
+#[test]
+fn remote_prefers_the_named_space_on_the_target_host_then_the_closest_tab() {
+    let spaces = spaces(&[
+        space("project", None, "/repos/project", &[tab("local", true, "t1")]),
+        space("home", Some("amd"), "/home/me", &[tab("home", true, "amd/t1")]),
+        space(
+            "project",
+            Some("amd"),
+            "/home/me",
+            &[tab("active", true, "amd/t2"), tab("repo", false, "amd/t3")],
+        ),
+    ]);
+    let cwds =
+        [("t1", "/repos/project"), ("amd/t1", "/repos/project"), ("amd/t3", "/repos/project/src")];
+    let machines = ["amd".to_owned()];
+    assert_eq!(find(&spaces, &cwds, "/repos/project", Some(&machines)), Some("repo"));
+    assert_eq!(find(&spaces, &[], "/repos/project", Some(&machines)), Some("active"));
+}
+
+#[test]
+fn rejects_sibling_path_in_an_unrelated_space() {
+    let spaces = spaces(&[space("other", None, "/elsewhere/project", &[tab("other", true, "t1")])]);
     assert_eq!(find(&spaces, &[("t1", "/repos/project-copy")], "/repos/project", None), None);
 }

@@ -134,8 +134,9 @@ fn matching_tab<'a>(
         .flat_map(|space| {
             let named = root.file_name().is_some_and(|name| name == space.name.as_str());
             space.tabs.iter().filter_map(move |tab| {
-                let rank = tab_rank(tab, space, root, cwds)?;
-                Some(((rank, named, tab.active), tab.id.as_str()))
+                // A pane in another space may have temporarily switched to this project.
+                let rank = tab_rank(tab, space, root, cwds);
+                (named || rank.is_some()).then_some(((named, rank, tab.active), tab.id.as_str()))
             })
         })
         .max_by_key(|(rank, _)| *rank)

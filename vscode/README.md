@@ -6,7 +6,7 @@
 
 - **GitUI**：打开当前项目，支持 macOS 和 Windows。
 - **文件夹**：在 Finder 或系统文件管理器中打开项目根目录。仅本地项目显示。
-- **Herdr**（macOS）：切换到对应项目的已有标签页。支持本地和 Remote - SSH，需要新版 GitUI 启动器、Herdr 和 `hc`。远程项目按 SSH 目标和目录匹配。
+- **Herdr**（macOS）：切换到对应项目的已有标签页。支持本地和 Remote - SSH，需要新版 GitUI 启动器、Herdr 和 `hc`。先区分本机和 SSH 目标，再优先选择与项目同名的 Space，按目录和活动状态定位标签页。
 
 资源监控参考 [resmon](https://github.com/kongdd/resmon)，采用 `systeminformation` 6。即使连接 Remote - SSH，状态栏显示的也始终是**本机**数据。默认每 5 秒刷新 CPU 占用率、频率、内存和电量；无电池或传感器时自动隐藏对应项。
 
