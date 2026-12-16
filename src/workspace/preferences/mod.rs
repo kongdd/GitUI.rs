@@ -335,14 +335,31 @@ impl Preferences {
 
     fn ssh_form(&self, enabled: bool, cx: &Context<Self>) -> Div {
         let label = "Auto-refresh interval (seconds)";
-        div().flex().flex_col().gap_2()
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
             .child(div().text_sm().child(label))
-            .child(div().flex().items_center().gap_2()
-                .child(div().w(px(120.)).child(Input::new(&self.ssh_refresh).aria_label(label)))
-                .child(Button::new("save-ssh-refresh").primary().label("Save").disabled(!enabled)
-                    .on_click(cx.listener(|this, _, _, cx| this.apply_ssh_refresh(cx)))))
-            .child(div().text_sm().text_color(cx.theme().muted_foreground)
-                .child("Only the active SSH worktree is refreshed automatically. Set 0 for manual refresh (⌘R)."))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(120.)).child(Input::new(&self.ssh_refresh).aria_label(label)))
+                    .child(
+                        Button::new("save-ssh-refresh")
+                            .primary()
+                            .label("Save")
+                            .disabled(!enabled)
+                            .on_click(cx.listener(|this, _, _, cx| this.apply_ssh_refresh(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("SSH tabs refresh when activated. Set 0 to disable periodic refresh."),
+            )
     }
 
     fn apply_ssh_refresh(&mut self, cx: &mut Context<Self>) {

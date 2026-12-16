@@ -54,6 +54,36 @@ fn ssh_initial_history_and_stats_load_even_when_polling_is_off() {
 }
 
 #[test]
+fn ssh_reactivation_refreshes_files_once_without_polling_or_blocking() {
+    let dir = tempdir().unwrap();
+    let root = repository(&dir.path().join("repo"));
+    commit_file(&root, "before\n", "Initial file");
+    let (app, mut window) = open_workspace(dir.path(), vec![root.clone()]);
+    app.run_until_parked();
+
+    // Replace the local watcher so only the SSH activation can observe this change.
+    update(&mut window, |this, _, cx| {
+        this.watch = None;
+        fs::write(root.join("late.txt"), "new change").unwrap();
+        let tab = this.tab_mut().unwrap();
+        assert!(tab.tree.catalog.history_loaded);
+        let repo = tab.tree.repo.clone();
+        let initial = tab.ssh_initial_refresh();
+        this.watch = Some(cx.spawn(async move |this, cx| {
+            watch_ssh(this, cx, repo, initial, None).await.unwrap();
+        }));
+        assert!(!this.busy);
+        assert!(!this.tree().unwrap().catalog.status.has_changes());
+    });
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        let changes = &this.tree().unwrap().catalog.status.changes;
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].file.path, Path::new("late.txt"));
+    });
+}
+
+#[test]
 fn ssh_history_reuses_the_first_scan_only_once() {
     let dir = tempdir().unwrap();
     let root = repository(&dir.path().join("repo"));

@@ -63,9 +63,6 @@ impl Workspace {
                 }));
             }
             let initial = tab.ssh_initial_refresh();
-            if initial.is_none() && interval.is_none() {
-                return None;
-            }
             Some(cx.spawn(async move |this, cx| {
                 let _ = watch_ssh(this, cx, repo, initial, interval).await;
             }))
@@ -135,6 +132,9 @@ async fn watch_ssh(
     if let Some(refresh) = initial {
         reload(&this, cx, &repo, refresh).await?;
         load_line_stats(&this, cx, &repo).await?;
+    } else {
+        // Catch changes made while the tab was inactive, even with polling disabled.
+        reload(&this, cx, &repo, Refresh::SshPoll).await?;
     }
     if let Some(interval) = interval {
         poll_worktree(this, cx, repo, interval).await?;
