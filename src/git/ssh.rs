@@ -496,6 +496,14 @@ exec gh "$@"
         ssh_output(&mut command, SSH_TIMEOUT)
     }
 
+    pub(super) fn check_fallback(&self, slug: &str, oid: &str, page: &str) -> Result<String> {
+        let script = include_str!("ssh/checks.sh").replace('\r', "");
+        let args = [slug, oid, page].map(OsString::from);
+        let mut command = self.command(&args, [GH_PATH, &script].concat())?;
+        let bytes = finish(ssh_output(&mut command, SSH_TIMEOUT)?, false)?;
+        Ok(String::from_utf8(bytes)?.trim().to_owned())
+    }
+
     pub(super) fn git_sync(
         &self,
         directory: &Path,

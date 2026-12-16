@@ -58,11 +58,25 @@ fn stops_retrying_when_the_pushed_commit_has_no_workflows() {
 }
 
 #[test]
+fn failed_checks_remain_visible_until_the_same_commit_recovers() {
+    let mut ci = CiBadges::default();
+    let failure = || Err(anyhow::anyhow!("GitHub Actions unavailable on mac"));
+    assert!(ci.record("first", failure(), 0));
+    assert_eq!(ci.issue().unwrap().message, "GitHub Actions unavailable on mac");
+    assert!(!ci.record("first", failure(), 0));
+    assert!(ci.record("second", Ok(Some(fixture_badge(CiStatus::Failed, false))), 0));
+    assert!(ci.issue().is_some());
+    assert!(ci.record("first", Ok(None), 0));
+    assert!(ci.issue().is_none());
+}
+
+#[test]
 fn a_failed_request_keeps_its_cached_badge_and_does_not_affect_other_commits() {
     let mut ci = CiBadges::default();
     let known = fixture_badge(CiStatus::Passed, false);
     assert!(ci.record("old", Ok(Some(known)), 0));
-    assert!(!ci.record("old", Err(anyhow::anyhow!("network error")), 0));
+    assert!(ci.record("old", Err(anyhow::anyhow!("network error")), 0));
+    assert!(!ci.issue().unwrap().desktop);
     assert_eq!(ci.get("old", 0).unwrap().summary.status, CiStatus::Passed);
 
     let new = fixture_badge(CiStatus::Failed, false);
@@ -80,7 +94,7 @@ fn expired_badges_stop_polling_even_when_checks_are_pending() {
     assert_eq!(ci.poll_at("commit", 0), None);
     assert!(ci.record("commit", Ok(Some(failed_and_pending)), 0));
     assert_eq!(ci.poll_at("commit", 0), Some(30));
-    assert!(!ci.record("commit", Err(anyhow::anyhow!("network error")), 30));
+    assert!(ci.record("commit", Err(anyhow::anyhow!("network error")), 30));
     assert_eq!(ci.poll_at("commit", 39), Some(60));
     assert_eq!(ci.poll_at("commit", 40), None);
 }
@@ -99,13 +113,13 @@ fn finished_checks_keep_polling_briefly_for_late_results() {
         assert_eq!(ci.poll_plan(&commits, at).0.len(), 1);
 
         if at == 120 {
-            assert!(!ci.record("commit", Err(anyhow::anyhow!("network error")), at));
+            assert!(ci.record("commit", Err(anyhow::anyhow!("network error")), at));
             continue;
         }
         let mut completed = fixture_badge(CiStatus::Passed, false);
         completed.summary.passed = 3;
         completed.summary.total = 3;
-        assert_eq!(ci.record("commit", Ok(Some(completed)), at), at == 60);
+        assert_eq!(ci.record("commit", Ok(Some(completed)), at), matches!(at, 60 | 240));
         let summary = ci.get("commit", at).unwrap().summary;
         assert_eq!((summary.passed, summary.total), (3, 3));
     }

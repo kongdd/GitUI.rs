@@ -83,6 +83,8 @@ macOS 工具栏可打开已有的 GitHub 仓库，也可在 VS Code（需安装 
 
 删除或丢弃整个文件需在远端安装 Python 3。原文件备份在远端 Git 目录的 `gitui-trash/item.*/` 中，可手动找回（`path` 为原相对路径，`file` 为原文件）。通过 SSH 发布到 GitHub 需要远端安装并登录 `gh`。HTTPS 同步优先使用远端 Git 凭据助手，缺少凭据时再调用远端 `gh`。请从运行 GitUI 的机器执行 `ssh -T <主机> 'gh auth status --hostname github.com'`，确认非交互会话也能使用该账号。
 
+- **远端 CI**：优先使用远端 `gh`。授权不可用时，公开仓库可通过远端 `curl` 匿名查询。若仓库在 Mac 上，且私有仓库或限流导致查询失败，可点击 **Request Mac Access…**，在那台 Mac 的 GitUI 中确认。仅共享该仓库的检查状态和数量，不传令牌；退出 Mac 上的 GitUI 后临时授权失效。
+
 仅提供 Git 传输的地址（如 `git@github.com:org/repo.git`）选「Clone to Local…」。标准 SSH URL 支持 `%20` 等路径转义，`ssh://host:/…` 和 `ssh://host:~/…` 则按原样读取路径。SSH 使用系统配置和密钥，不弹出认证对话框；首次连接请先在终端确认主机指纹，并确保密钥可用。
 
 运行真实 SSH 集成测试：`cargo test --locked --lib real_ssh_git_round_trip -- --ignored`。测试启动临时本机 `sshd`，无需外部服务器、不修改系统配置。

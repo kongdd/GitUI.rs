@@ -1,5 +1,6 @@
 use std::{
-    collections::{HashMap, HashSet},
+    cell::Cell,
+    collections::{BTreeMap, HashMap, HashSet},
     future::poll_fn,
     path::{Path, PathBuf},
     pin::pin,
@@ -15,7 +16,10 @@ use futures_util::{StreamExt, stream};
 use gitui_rs::{
     git::{
         SyncTargets,
-        github::actions::{CiCache, CiCacheFile, CiChecks, CiCommit, CiQuery, CiSummary, CiTarget},
+        github::actions::{
+            CheckAccessError, CiCache, CiCacheFile, CiChecks, CiCommit, CiQuery, CiSummary,
+            CiTarget,
+        },
     },
     settings::CiScope,
 };
@@ -32,8 +36,15 @@ pub(super) struct CiBadges {
     context: Option<(CiScope, String, Arc<SyncTargets>)>,
     target: Option<CiTarget>,
     by_commit: HashMap<String, CiBadge>,
+    errors: BTreeMap<String, CiIssue>,
     pushed: Option<String>,
     refresh: Option<Sender<String>>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct CiIssue {
+    pub(super) message: String,
+    pub(super) desktop: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -126,16 +137,29 @@ impl CiBadges {
         force
     }
 
+    pub(super) fn issue(&self) -> Option<&CiIssue> {
+        self.errors.values().find(|issue| issue.desktop).or_else(|| self.errors.values().next())
+    }
+
     fn record(&mut self, id: &str, result: anyhow::Result<Option<CiBadge>>, now: i64) -> bool {
         let mut previous = self.by_commit.get_mut(id);
         let poll = previous.as_mut().and_then(|badge| {
             badge.poll = badge.poll.and_then(|poll| poll.advance(now));
             badge.poll
         });
-        let mut badge = match result {
-            Ok(Some(badge)) => badge,
-            Ok(None) => return self.by_commit.remove(id).is_some(),
-            Err(_) => return false,
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                let desktop = error.downcast_ref::<CheckAccessError>().is_some_and(|e| e.desktop);
+                let issue = CiIssue { message: error.to_string(), desktop };
+                let changed = self.errors.get(id) != Some(&issue);
+                self.errors.insert(id.to_owned(), issue);
+                return changed;
+            }
+        };
+        let recovered = self.errors.remove(id).is_some();
+        let Some(mut badge) = result else {
+            return self.by_commit.remove(id).is_some() || recovered;
         };
         badge.poll = if badge.summary.pending {
             Some(CiPoll::pending(now))
@@ -148,7 +172,7 @@ impl CiBadges {
             poll
         };
         if previous.as_deref() == Some(&badge) {
-            return false;
+            return recovered;
         }
         self.by_commit.insert(id.to_owned(), badge);
         true
@@ -172,6 +196,35 @@ impl Catalog {
 impl Workspace {
     pub(super) fn ci_branch_changed(&self, next: &Catalog) -> bool {
         self.tree().is_some_and(|tree| tree.catalog.ci_branch_changed(next))
+    }
+
+    pub(super) fn request_ci_desktop(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab() else { return };
+        let Some(target) = tab.ci.target.clone() else { return };
+        let repo = tab.tree.repo.clone();
+        let task = cx.background_executor().spawn(async move {
+            let result = target.request_desktop(&repo);
+            (target, result)
+        });
+        cx.spawn(async move |this, cx| {
+            let (target, result) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(tab) = this.tab_mut() else { return };
+                if tab.ci.target.as_ref() != Some(&target) {
+                    return;
+                }
+                match result {
+                    Ok(()) => this.refresh_ci(cx),
+                    Err(err) => {
+                        for issue in tab.ci.errors.values_mut().filter(|issue| issue.desktop) {
+                            issue.message = err.to_string();
+                        }
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn refresh_ci(&mut self, cx: &mut Context<Self>) {
@@ -266,6 +319,7 @@ impl Workspace {
                 }
                 Ok(None) => {
                     let _ = update_badges(&this, cx, |ci| {
+                        ci.errors.clear();
                         ci.target = None;
                         ci.pushed = None;
                         ci.by_commit.clear();
@@ -273,7 +327,15 @@ impl Workspace {
                     });
                     None
                 }
-                Err(_) => None,
+                Err(error) => {
+                    let _ = update_badges(&this, cx, |ci| {
+                        let issue =
+                            CiIssue { message: format!("GitHub Actions: {error}"), desktop: false };
+                        ci.errors.insert(String::new(), issue);
+                        ((), true)
+                    });
+                    None
+                }
             };
             expire_badges(&this, cx).await;
             if let Some(poll) = poll {
@@ -309,6 +371,7 @@ async fn load_badges(
     force: bool,
 ) {
     let Ok((pushed, mut commits)) = update_badges(this, cx, |ci| {
+        ci.errors.clear();
         ci.select(query.target(), query.commits());
         let now = Utc::now().timestamp();
         let commits: Vec<_> = query
@@ -349,8 +412,11 @@ async fn load_commits(
     cache_path: Option<&Path>,
 ) -> anyhow::Result<()> {
     let executor = cx.background_executor().clone();
+    // A batch shares one anonymous quota. Drain in-flight requests but start no new ones.
+    let limited = Cell::new(false);
     let live = commits
         .iter()
+        .take_while(|_| !limited.get())
         .copied()
         .filter(|commit| commit.expires_at.is_none_or(|end| Utc::now().timestamp() < end));
     let mut jobs = stream::iter(live)
@@ -361,8 +427,12 @@ async fn load_commits(
         .buffer_unordered(parallelism);
     let mut results = Vec::with_capacity(parallelism);
     while let Some((commit, result)) = jobs.next().await {
-        if let Ok(checks) = &result {
-            results.push((commit.id.clone(), *checks));
+        match &result {
+            Ok(checks) => results.push((commit.id.clone(), *checks)),
+            Err(error) if error.downcast_ref::<CheckAccessError>().is_some_and(|e| e.limited) => {
+                limited.set(true);
+            }
+            Err(_) => {}
         }
         record(this, cx, query, commit, result.map(CiChecks::summary))?;
         if results.len() == parallelism {

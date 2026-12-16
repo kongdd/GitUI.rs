@@ -255,7 +255,8 @@ fn reads_commit_checks_for_the_ssh_worktree_using_remote_gh() {
     git(&root, &["remote", "set-url", "--push", "origin", "git@github.com:fork/app.git"]);
     git(&root, &["config", "branch.main.remote", "origin"]);
     git(&root, &["config", "branch.main.merge", "refs/heads/release"]);
-    let ssh = mock_ssh(&root, r#"export PATH="${0%/*}:$PATH" ON_REMOTE=1"#);
+    let ssh =
+        mock_ssh(&root, r#"unset GH_TOKEN GITHUB_TOKEN; export PATH="${0%/*}:$PATH" ON_REMOTE=1"#);
     let SshVisit::Repository(repo, _) = ssh.visit(&root).unwrap() else {
         panic!("expected a worktree")
     };
@@ -274,7 +275,12 @@ set -eu
 [ "$1 $2 $3 $4" = 'api graphql --paginate -f' ]
 [ "$7" = owner=fork ]
 [ "$9" = name=app ]
-printf '%s' '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{"nodes":[{"__typename":"StatusContext","state":"SUCCESS"}]}}}}}}'
+if [ -f "${0%/*}/denied" ]; then
+    echo 'gh: API rate limit exceeded (HTTP 403)' >&2
+    exit 1
+fi
+printf '%s\n' '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{"nodes":[{"__typename":"StatusContext","state":"SUCCESS"}]}}}}}}'
+printf '%s\n' '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{"nodes":[{"__typename":"StatusContext","state":"FAILURE"}]}}}}}}'
 "#,
     )
     .unwrap();
@@ -286,9 +292,57 @@ printf '%s' '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{"
         query.checks_url(&head),
         format!("https://github.com/fork/app/commit/{head}/checks")
     );
+    // An SSH login may not have access to the remote desktop's keychain.
+    let denied = root.join("denied");
+    fs::write(&denied, "").unwrap();
+    let curl = root.join("curl");
+    fs::write(&curl, r#"#!/bin/sh
+set -eu
+[ "$1" = -q ] && [ "$ON_REMOTE" = 1 ] || exit 1
+for url do :; done
+case "$url" in
+    https://api.github.com/repos/fork/app/commits/*/check-runs\?*)
+        printf '%s' '{"total_count":1,"check_runs":[{"status":"completed","conclusion":"success"}]}|200' ;;
+    https://api.github.com/repos/fork/app/commits/*/status\?*)
+        printf '%s' '{"total_count":0,"statuses":[]}|200' ;;
+    *) exit 1 ;;
+esac
+"#).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(query.checks(&head).unwrap().summary().unwrap().passed, 1);
+    fs::write(&curl, "#!/bin/sh\nprintf '%s' '{}|403'\n").unwrap();
+    let error = query.checks(&head).unwrap_err();
+    assert!(error.to_string().contains("on lab"));
+    assert!(error.to_string().contains("quota exhausted"));
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let dir = root.join(".config/gitui/ssh-checks");
+        fs::create_dir_all(&dir).unwrap();
+        let listener = UnixListener::bind(dir.join("socket")).unwrap();
+        let response = std::thread::spawn(move || {
+            let (mut client, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            BufReader::new(&client).read_line(&mut request).unwrap();
+            writeln!(client, r#"gitui-ci:"Empty""#).unwrap();
+            request
+        });
+        // A working authenticated gh takes precedence even when a relay is present.
+        fs::remove_file(&denied).unwrap();
+        assert_eq!(query.checks(&head).unwrap().summary().unwrap().total, 2);
+        fs::write(&denied, "").unwrap();
+        assert_eq!(query.checks(&head).unwrap(), crate::git::github::actions::CiChecks::Empty);
+        assert_eq!(response.join().unwrap(), format!("fork/app {head}\n"));
+    }
+
+    // An absent or stale socket must not prevent normal SSH queries.
+    fs::remove_file(denied).unwrap();
     assert_eq!(
         query.checks(&head).unwrap().summary(),
-        Some(CiSummary { status: CiStatus::Passed, pending: false, passed: 1, total: 1 }),
+        Some(CiSummary { status: CiStatus::Failed, pending: false, passed: 1, total: 2 }),
     );
 }
 

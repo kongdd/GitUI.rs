@@ -1,4 +1,38 @@
-# 手动测试：仓库标签拖放延迟
+# 手动测试
+
+## 远程 GitHub Actions
+
+选一个最近五次提交中有 GitHub 检查记录的仓库。测试通过 GitUI 的 SSH 和 `gh` 查询路径实时读取，不使用缓存。两种方式任选其一：
+
+```sh
+# 本机 → 仓库主机
+GITUI_TEST_SSH_REPO=ssh://host/absolute/path cargo test --test github live_ssh_checks -- --ignored --nocapture
+
+# 本机编译，另一台同架构的 Mac 作为客户端 → 仓库主机
+sh tests/manual/ssh_checks.sh client ssh://host/absolute/path
+```
+
+第二种方式需要本机有 `jq`，客户端配置好到仓库主机的 SSH 连接。脚本只临时传送测试程序，退出后删除。`status: Failed` 表示成功读到失败的检查；查询失败或找不到检查记录时，测试才失败。授权错误请检查仓库主机 **SSH 会话** 中的 `gh auth status`，而非桌面会话。
+
+### macOS：SSH 会话无法读取登录钥匙串
+
+先确认仓库所在 Mac 的桌面终端 `gh auth status` 正常。SSH 查询优先使用远端 `gh`，授权不可用时，已获准的仓库由桌面代查，其他仓库尝试匿名 REST。用未获准的私有仓库测试：
+
+1. 两端打开新版 GitUI，在客户端错误栏点击 **Request Mac Access…**。拒绝或等待 20 秒，确认没有返回私有数据。
+2. 再次点击并在仓库所在 Mac 确认。客户端应自动重试，其他仓库仍未授权。退出 Mac 上的 GitUI 后该授权失效。
+3. 恢复 SSH 会话的 `gh` 授权，关闭桌面端，确认仍可查询。
+
+以下仅用于长期授权，不是必需步骤。在仓库所在 Mac 上创建仅本人可访问的目录，并将 `owner/repo` 逐行写入 `repos`：
+
+```sh
+dir="$HOME/.config/gitui/ssh-checks"
+mkdir -m 700 -p "$dir"
+printf '%s\n' owner/repo >> "$dir/repos"
+```
+
+桌面端仅为指定仓库和完整提交 ID 返回检查状态及计数。删除 `repos` 中的对应行即可撤销长期授权；如有临时授权，退出桌面端即可撤销。
+
+## 仓库标签拖放延迟
 
 仅在本机运行，不进入 Cargo 测试或 CI。需要 macOS 14+、Orca 的前台输入权限，以及命令行的屏幕录制权限。
 

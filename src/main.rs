@@ -68,6 +68,10 @@ fn main() {
     });
     app.run(move |cx| {
         init_ui(cx);
+        #[cfg(target_os = "macos")]
+        if let Err(error) = gitui_rs::git::github::actions::relay::start() {
+            eprintln!("SSH checks: {error:#}");
+        }
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus(vec![
             Menu {

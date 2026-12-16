@@ -94,6 +94,22 @@ impl Render for Workspace {
                     .chain(self.tab().and_then(|tab| tab.refresh_error.as_ref()))
                     .map(|error| div().p_2().bg(rgb(0xfae6e8)).child(error.clone())),
             )
+            .when_some(self.tab().and_then(|tab| tab.ci.issue()), |root, issue| {
+                root.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .p_2()
+                        .bg(rgb(0xfae6e8))
+                        .child(div().flex_1().child(issue.message.clone()))
+                        .when(issue.desktop, |row| {
+                            row.child(button("ci-desktop", "Request Mac Access…", true).on_click(
+                                cx.listener(|this, _, _, cx| this.request_ci_desktop(cx)),
+                            ))
+                        }),
+                )
+            })
             .child(match self.tree() {
                 Some(tree) => div()
                     .flex()

@@ -1,9 +1,13 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 mod cache;
 mod checks;
+#[cfg(target_os = "macos")]
+pub mod relay;
+mod rest;
 pub use cache::{CiCache, CiCacheFile};
+pub use rest::CheckAccessError;
 
 use super::{Gh, GitHubTarget};
 use crate::{
@@ -103,11 +107,37 @@ impl CiQuery {
     }
 
     pub fn checks(&self, id: &str) -> Result<CiChecks> {
-        checks::summary(&self.gh, &self.target.url, id)
+        match checks::summary(&self.gh, &self.target.url, id) {
+            Err(error) if rest::auth_failure(&error) && let Gh::Remote(ssh) = &self.gh => {
+                rest::checks(ssh, self.target.slug(), id).map_err(|fallback| {
+                    let reason = fallback.to_string();
+                    fallback.context(format!("GitHub Actions on {}: {reason}", self.gh.host()))
+                })
+            }
+            result => result.with_context(|| format!(
+                "GitHub Actions unavailable on {}. Check the connection and run `gh auth status` there.",
+                self.gh.host()
+            )),
+        }
     }
 
     pub fn checks_url(&self, id: &str) -> String {
         format!("{}/commit/{id}/checks", self.target.url)
+    }
+}
+
+impl CiTarget {
+    fn slug(&self) -> &str {
+        self.url.trim_start_matches("https://github.com/")
+    }
+
+    pub fn request_desktop(&self, repo: &Repository) -> Result<()> {
+        let ssh = repo.ssh.as_ref().context("Not an SSH repository")?;
+        match ssh.check_fallback(self.slug(), "", "approve")?.as_str() {
+            "approved" => Ok(()),
+            "denied" => anyhow::bail!("Desktop access was declined or timed out."),
+            _ => anyhow::bail!("Open the latest GitUI on {} and try again.", ssh.host),
+        }
     }
 }
 

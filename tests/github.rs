@@ -41,6 +41,30 @@ esac
     GitHub::authenticate(gh).unwrap()
 }
 
+// GITUI_TEST_SSH_REPO=ssh://host/absolute/path cargo test --test github live_ssh_checks -- --ignored --nocapture
+#[test]
+#[ignore = "requires an SSH worktree with GitHub checks and authenticated remote gh"]
+fn live_ssh_checks() -> anyhow::Result<()> {
+    use anyhow::Context;
+    use gitui_rs::{
+        git::{github::actions::CiQuery, ssh::SshLocation},
+        settings::CiScope,
+    };
+
+    let location: SshLocation = std::env::var("GITUI_TEST_SSH_REPO")?.parse()?;
+    let (repo, _) = location.open_repository()?;
+    let query = CiQuery::prepare(&repo, CiScope::Commits5, 0)?
+        .context("Expected a GitHub branch with workflows and commits")?;
+    for commit in query.commits() {
+        if let Some(checks) = query.checks(&commit.id)?.summary() {
+            anyhow::ensure!(checks.total > 0 && checks.passed <= checks.total);
+            println!("{} {}: {checks:?}", location.hostname(), commit.id);
+            return Ok(());
+        }
+    }
+    anyhow::bail!("No GitHub checks found on the latest five commits")
+}
+
 #[test]
 fn github_target_prefers_origin_and_normalizes_ssh_and_https() {
     let dir = tempdir().unwrap();
