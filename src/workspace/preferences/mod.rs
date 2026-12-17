@@ -250,7 +250,8 @@ impl Preferences {
         cx.notify();
     }
 
-    fn tree_form(&self, enabled: bool, count_svg_lines: bool, cx: &Context<Self>) -> Div {
+    fn tree_form(&self, settings: Option<&Settings>, cx: &Context<Self>) -> Div {
+        let enabled = settings.is_some();
         let field = |label: &'static str, input: &Entity<InputState>, hint: &'static str| {
             div()
                 .flex()
@@ -284,10 +285,10 @@ impl Preferences {
             .child(
                 Checkbox::new("count-svg-lines")
                     .label("Count SVG line changes")
-                    .checked(count_svg_lines)
+                    .checked(settings.is_some_and(|s| s.count_svg_lines))
                     .disabled(!enabled)
                     .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                        this.set_count_svg_lines(*checked, cx)
+                        this.update_file_settings(|s| s.count_svg_lines = *checked, cx)
                     })),
             )
             .child(
@@ -296,15 +297,24 @@ impl Preferences {
                     .text_color(cx.theme().muted_foreground)
                     .child("Include SVG file additions and deletions in +/− totals. Default: off."),
             )
+            .child(
+                Checkbox::new("show-svg-code")
+                    .label("Show SVG code in Git Changes")
+                    .checked(settings.is_none_or(|s| s.show_svg_code))
+                    .disabled(!enabled)
+                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                        this.update_file_settings(|s| s.show_svg_code = *checked, cx)
+                    })),
+            )
     }
 
-    fn set_count_svg_lines(&mut self, checked: bool, cx: &mut Context<Self>) {
+    fn update_file_settings(&mut self, edit: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
         let result = self
             .workspace
             .update(cx, |workspace, cx| {
                 let mut settings = workspace.settings.clone();
-                if settings.count_svg_lines != checked {
-                    settings.count_svg_lines = checked;
+                edit(&mut settings);
+                if settings != workspace.settings {
                     workspace.store_preferences(settings, cx)?;
                 }
                 Ok(())
@@ -549,9 +559,8 @@ impl Render for Preferences {
                     .child(self.tabs(cx))
                     .when(self.tab == PreferencesTab::Ai, |body| body.child(self.ai.form(cx)))
                     .when(self.tab == PreferencesTab::Files, |body| {
-                        let count_svg_lines =
-                            workspace.as_ref().is_some_and(|w| w.read(cx).settings.count_svg_lines);
-                        body.child(self.tree_form(workspace.is_some(), count_svg_lines, cx))
+                        let settings = workspace.as_ref().map(|w| &w.read(cx).settings);
+                        body.child(self.tree_form(settings, cx))
                     })
                     .when(self.tab == PreferencesTab::Ssh, |body| {
                         body.child(self.ssh_form(workspace.is_some(), cx))

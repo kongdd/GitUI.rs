@@ -24,6 +24,7 @@ pub struct Settings {
     pub file_tree_indent: u32,
     pub file_row_height: u32,
     pub count_svg_lines: bool,
+    pub show_svg_code: bool,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub flat_file_lists: BTreeSet<String>,
     pub repository_apps: RepositoryApps,
@@ -43,6 +44,7 @@ impl Default for Settings {
             file_tree_indent: 16,
             file_row_height: DEFAULT_FILE_ROW_HEIGHT,
             count_svg_lines: false,
+            show_svg_code: true,
             flat_file_lists: BTreeSet::new(),
             repository_apps: RepositoryApps::default(),
             ai: AiSettings::default(),
@@ -79,6 +81,10 @@ impl CiScope {
 }
 
 impl Settings {
+    pub fn show_image_patch(&self, path: &Path) -> bool {
+        self.show_svg_code || !is_svg(path)
+    }
+
     pub fn line_stats(&self, file: &ChangedFile) -> Option<LineStats> {
         line_stats(file, self.count_svg_lines)
     }
@@ -153,9 +159,12 @@ impl Settings {
     }
 }
 
+fn is_svg(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+}
+
 pub fn line_stats(file: &ChangedFile, count_svg_lines: bool) -> Option<LineStats> {
-    let svg = file.path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("svg"));
-    (count_svg_lines || !svg).then_some(file.stats).flatten()
+    (count_svg_lines || !is_svg(&file.path)).then_some(file.stats).flatten()
 }
 
 pub fn total_lines<'a>(

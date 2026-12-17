@@ -4,6 +4,20 @@ use gitui_rs::{
 };
 
 #[test]
+fn svg_code_defaults_to_visible_and_can_be_hidden_independently() {
+    let mut settings: Settings = serde_json::from_str("{}").unwrap();
+    assert!(settings.show_image_patch("logo.svg".as_ref()));
+
+    settings.show_svg_code = false;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    settings.save(&path).unwrap();
+    let settings = Settings::load(&path).unwrap();
+    assert!(!settings.show_image_patch("LOGO.SVG".as_ref()));
+    assert!(settings.show_image_patch("logo.png".as_ref()));
+}
+
+#[test]
 fn excludes_svg_line_stats_by_default_and_persists_the_setting() {
     use gitui_rs::git::{ChangedFile, LineStats};
 

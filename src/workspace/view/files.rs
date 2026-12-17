@@ -175,9 +175,15 @@ impl Workspace {
                             false,
                         )),
                 )
-                .when_some(patch.as_ref(), |view, patch| {
-                    view.child(self.text_preview(tree, index, patch, scroll, window, cx))
-                })
+                .when_some(
+                    patch.as_ref().filter(|_| {
+                        let (file, change) = tree.file(index);
+                        change.is_none() || self.settings.show_image_patch(&file.path)
+                    }),
+                    |view, patch| {
+                        view.child(self.text_preview(tree, index, patch, scroll, window, cx))
+                    },
+                )
                 .into_any_element(),
             Preview::Ready(Ok(FilePreview::Text(patch))) => {
                 self.text_preview(tree, index, patch, scroll, window, cx)
