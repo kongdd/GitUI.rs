@@ -112,6 +112,7 @@ impl Render for Workspace {
             })
             .child(match self.tree() {
                 Some(tree) => div()
+                    .relative()
                     .flex()
                     .flex_1()
                     .min_h_0()
@@ -119,7 +120,8 @@ impl Render for Workspace {
                         body.child(self.locations(tree, window, cx))
                     })
                     .child(self.history(tree, window, cx))
-                    .child(self.detail(tree, window, cx)),
+                    .child(self.detail(tree, window, cx))
+                    .child(self.sidebar_handles(window, cx)),
                 None => div()
                     .flex()
                     .flex_1()
@@ -142,13 +144,17 @@ impl Render for Workspace {
 }
 
 impl Workspace {
-    pub(super) fn compact_detail(&self, window: &Window) -> bool {
-        let viewport = window.viewport_size().width.into();
-        let locations = if self.settings.show_locations {
+    fn locations_width(&self, viewport: f32) -> f32 {
+        if self.settings.show_locations {
             self.sidebar_width(Sidebar::Locations, viewport)
         } else {
             0.
-        };
+        }
+    }
+
+    pub(super) fn compact_detail(&self, window: &Window) -> bool {
+        let viewport = window.viewport_size().width.into();
+        let locations = self.locations_width(viewport);
         viewport - locations - self.sidebar_width(Sidebar::Commits, viewport) < 520.
     }
 

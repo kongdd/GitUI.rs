@@ -6,7 +6,7 @@ use gpui::{
 use gpui_component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
-    resizable::{HandleEdge, resize_handle},
+    resizable::resize_handle,
 };
 
 use super::{
@@ -229,31 +229,47 @@ impl Workspace {
             .bg(rgb(background))
             .child(header)
             .child(content)
-            .child(
-                resize_handle(("resize-sidebar", pane as usize), Axis::Horizontal)
-                    .inside(HandleEdge::Trailing)
-                    .on_drag(pane, |_, _, _, cx| cx.new(|_| SidebarDrag))
-                    .on_drag_move(cx.listener(
-                        move |this, event: &DragMoveEvent<Sidebar>, window, cx| {
-                            if *event.drag(cx) != pane {
-                                return;
-                            }
-                            let left = event.bounds.right() - width;
-                            let requested = (event.event.position.x - left).into();
-                            let next =
-                                pane.fit_width(requested, window.viewport_size().width.into());
-                            let preferred = match pane {
-                                Sidebar::Locations => &mut this.settings.locations_width,
-                                Sidebar::Commits => &mut this.settings.commits_width,
-                            };
-                            if *preferred != next {
-                                *preferred = next;
-                                this.settings_dirty = true;
-                                cx.notify();
-                            }
-                        },
-                    )),
-            )
+    }
+
+    pub(super) fn sidebar_handles(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let viewport = window.viewport_size().width.into();
+        let locations = self.locations_width(viewport);
+        let commits = self.sidebar_width(Sidebar::Commits, viewport);
+
+        // Paint after all panes so both sides of each divider receive pointer events.
+        div()
+            .absolute()
+            .inset_0()
+            .when(self.settings.show_locations, |layer| {
+                layer.child(self.sidebar_handle(Sidebar::Locations, 0., locations, cx))
+            })
+            .child(self.sidebar_handle(Sidebar::Commits, locations, commits, cx))
+    }
+
+    fn sidebar_handle(&self, pane: Sidebar, left: f32, width: f32, cx: &Context<Self>) -> Div {
+        div().absolute().left(px(left + width)).h_full().child(
+            resize_handle(("resize-sidebar", pane as usize), Axis::Horizontal)
+                .on_drag(pane, |_, _, _, cx| cx.new(|_| SidebarDrag))
+                .on_drag_move(cx.listener(
+                    move |this, event: &DragMoveEvent<Sidebar>, window, cx| {
+                        if *event.drag(cx) != pane {
+                            return;
+                        }
+                        let viewport = window.viewport_size().width.into();
+                        let requested = (event.event.position.x - px(left)).into();
+                        let next = pane.fit_width(requested, viewport);
+                        let preferred = match pane {
+                            Sidebar::Locations => &mut this.settings.locations_width,
+                            Sidebar::Commits => &mut this.settings.commits_width,
+                        };
+                        if *preferred != next {
+                            *preferred = next;
+                            this.settings_dirty = true;
+                            cx.notify();
+                        }
+                    },
+                )),
+        )
     }
 
     pub(super) fn finish_resize(

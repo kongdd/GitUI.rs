@@ -623,7 +623,10 @@ fn highlights_the_file_row_and_only_the_button_under_the_pointer() {
         .min_by_key(|button| button.left())
         .copied()
         .unwrap();
-    let row_edge = point(first.left() + px(2.), first.center().y);
+    // The divider owns the first few pixels, not the file row.
+    window.simulate_mouse_move(point(first.left() + px(2.), first.center().y));
+    assert!(fills(&mut window, highlight.into()).is_empty());
+    let row_edge = point(first.left() + px(5.), first.center().y);
     window.simulate_mouse_move(row_edge);
     assert_eq!(fills(&mut window, highlight.into()), [first]);
     assert_eq!(fills(&mut window, row_color.into()), [second]);
@@ -641,7 +644,7 @@ fn highlights_the_file_row_and_only_the_button_under_the_pointer() {
 
     let outside = point(px(0.), px(0.));
     window.simulate_mouse_up(outside, MouseButton::Left);
-    window.simulate_click(row_edge, MouseButton::Left);
+    window.simulate_click(point(first.right() - px(2.), first.center().y), MouseButton::Left);
     window.simulate_mouse_move(outside);
     assert_eq!(fills(&mut window, highlight.into()), [first]);
     assert_eq!(fills(&mut window, button_color), buttons);
@@ -1566,6 +1569,39 @@ fn tab_bounds(window: &TestAppWindow<Root>, index: usize) -> Bounds<Pixels> {
 
 fn tab_point(bounds: Bounds<Pixels>) -> Point<Pixels> {
     point(bounds.left() + px(10.), bounds.center().y)
+}
+
+#[test]
+fn sidebar_dividers_accept_drags_from_both_sides() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "first\n", "First commit");
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    app.run_until_parked();
+
+    for locations in [true, false] {
+        for offset in [-3., 3.] {
+            let edge = inspect(&window, |this, _| {
+                let settings = &this.settings;
+                settings.locations_width + if locations { 0. } else { settings.commits_width }
+            });
+            let start = point(px(edge + offset), px(160.));
+            window.simulate_mouse_move(start);
+            window.simulate_mouse_down(start, MouseButton::Left);
+            let end = start + point(px(12.), px(0.));
+            window.simulate_event(MouseMoveEvent {
+                position: end,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            });
+            assert_eq!(
+                inspect(&window, |_, cx| cx.active_drag_cursor_style()),
+                Some(gpui::CursorStyle::ResizeColumn),
+                "edge={edge}, offset={offset}"
+            );
+            window.simulate_mouse_up(end, MouseButton::Left);
+        }
+    }
 }
 
 fn drag_tab(
