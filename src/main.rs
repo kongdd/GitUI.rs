@@ -4,10 +4,12 @@ mod open_request;
 #[cfg(any(windows, all(feature = "trial", not(debug_assertions))))]
 mod startup_error;
 #[cfg(windows)]
+mod windows_cli;
+#[cfg(windows)]
 mod windows_instance;
 mod workspace;
 
-use std::time::Duration;
+use std::{ffi::OsString, time::Duration};
 
 use gpui::{
     App, AppContext, Bounds, KeyBinding, Menu, MenuItem, WindowBounds, WindowOptions, actions, px,
@@ -34,9 +36,47 @@ actions!(
     ]
 );
 
+fn cli_args() -> Vec<OsString> {
+    #[cfg(windows)]
+    return windows_cli::args();
+    #[cfg(not(windows))]
+    std::env::args_os().skip(1).collect()
+}
+
+fn exit_with_error(message: &str) -> ! {
+    #[cfg(windows)]
+    windows_cli::fail(message);
+    #[cfg(not(windows))]
+    {
+        eprintln!("{message}");
+        std::process::exit(2);
+    }
+}
+
 fn main() {
     #[cfg(windows)]
-    let instance = match windows_instance::acquire() {
+    windows_cli::attach_console();
+    let args = cli_args();
+    let request = match gitui_rs::cli::parse(args.clone()) {
+        Ok(gitui_rs::cli::Command::Open(targets)) => OpenRequest::from_targets(targets),
+        Ok(gitui_rs::cli::Command::Help) => {
+            println!("{}", gitui_rs::cli::USAGE);
+            return;
+        }
+        Ok(gitui_rs::cli::Command::Version) => {
+            println!("{}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        Ok(gitui_rs::cli::Command::FocusHerdr(_)) => {
+            exit_with_error("gitui --focus-herdr is available on macOS only.")
+        }
+        Err(error) => exit_with_error(&format!("{error:#}")),
+    };
+
+    #[cfg(windows)]
+    windows_cli::detach_console();
+    #[cfg(windows)]
+    let instance = match windows_instance::acquire(&args) {
         Ok(Some(instance)) => instance,
         Ok(None) => return,
         Err(error) => windows_startup_error(error),
@@ -48,7 +88,7 @@ fn main() {
         std::process::exit(1);
     }
 
-    let OpenRequest { paths, ssh } = OpenRequest::from_args(std::env::args_os().skip(1));
+    let OpenRequest { paths, ssh } = request;
     let startup = Startup::start(paths);
     let (incoming, requests) = async_channel::unbounded();
     #[cfg(windows)]

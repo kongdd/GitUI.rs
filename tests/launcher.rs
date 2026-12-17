@@ -49,27 +49,20 @@ fn opens_current_directory_or_the_requested_paths_and_ssh_urls() {
 
     let ssh = "ssh://dev@[::1]:2222/仓库 raw\n%20%23%2525?#'+.git";
     let relative = "other repo #%.git";
+    fs::create_dir(cwd.join(relative)).unwrap();
     let relative_path = cwd.join(relative);
     let relative_path = relative_path.to_str().unwrap();
+    let another = root.join("another repo");
+    fs::create_dir(&another).unwrap();
+    let another = another.to_str().unwrap();
     for (entry, app, args, targets) in [
         (&resource_launcher, "", &[][..], vec![cwd.to_str().unwrap()]),
-        (
-            &legacy_launcher,
-            "",
-            &[relative, "/another/repo"][..],
-            vec![relative_path, "/another/repo"],
-        ),
+        (&legacy_launcher, "", &[relative, another][..], vec![relative_path, another]),
         (
             &legacy_launcher,
             "/tmp/User Apps/GitUI.app",
-            &[ssh, "mac:/srv/repo", "mac:projects/app", relative, "/another/repo"][..],
-            vec![
-                ssh,
-                "ssh://mac:/srv/repo",
-                "ssh://mac:~/projects/app",
-                relative_path,
-                "/another/repo",
-            ],
+            &[ssh, "mac:/srv/repo", "mac:projects/app", relative, another][..],
+            vec![ssh, "ssh://mac:/srv/repo", "ssh://mac:~/projects/app", relative_path, another],
         ),
     ] {
         let output = Command::new(entry)

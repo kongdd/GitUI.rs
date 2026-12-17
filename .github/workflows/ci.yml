@@ -71,5 +71,4 @@ jobs:
           name: GitUI-Windows-x64
           path: |
             target/release/gitui.exe
-            target/release/gitui-launcher.exe
           if-no-files-found: error

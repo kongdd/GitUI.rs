@@ -47,7 +47,7 @@ const MAX_REQUEST: usize = 512 * 1024;
 const ACCEPTED: u8 = 1;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub(super) fn acquire() -> io::Result<Option<File>> {
+pub(super) fn acquire(args: &[OsString]) -> io::Result<Option<File>> {
     let sid = user_sid()?;
     let name = format!(r"\\.\pipe\GitUI-{sid}");
     let deadline = Instant::now() + CONNECT_TIMEOUT;
@@ -63,7 +63,7 @@ pub(super) fn acquire() -> io::Result<Option<File>> {
         }
         match connect(&name, &sid) {
             Ok(mut pipe) => {
-                forward(&mut pipe, std::env::args_os().skip(1))?;
+                forward(&mut pipe, args.iter().cloned())?;
                 return Ok(None);
             }
             Err(error)

@@ -1,6 +1,6 @@
 use std::{ffi::OsString, path::PathBuf};
 
-use gitui_rs::git::ssh::cli_address;
+use gitui_rs::{cli::Target, git::ssh::cli_address};
 use percent_encoding::percent_decode_str;
 use url::Url;
 
@@ -24,6 +24,18 @@ pub(crate) struct OpenRequest {
 }
 
 impl OpenRequest {
+    pub(crate) fn from_targets(targets: impl IntoIterator<Item = Target>) -> Self {
+        let mut request = Self::default();
+        for target in targets {
+            match target {
+                Target::Path(path) => request.paths.push(path),
+                Target::Ssh(address) => request.ssh.push(SshRequest::Direct(address)),
+            }
+        }
+        request
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn from_args(args: impl IntoIterator<Item = OsString>) -> Self {
         let mut request = Self::default();
         for arg in args {
