@@ -195,6 +195,17 @@ impl Catalog {
         self.status.has_changes() || self.operation == Some(HistoryOperation::Rebase)
     }
 
+    pub(super) fn commit_page(&self, id: &str) -> Option<Page> {
+        self.commits.iter().position(|commit| commit.id() == id).map(Page::Commit)
+    }
+
+    pub(super) fn pull_page(&self, selected: Option<&str>) -> Page {
+        if self.commits.is_empty() {
+            return Page::Working;
+        }
+        selected.and_then(|id| self.commit_page(id)).unwrap_or(Page::Commit(0))
+    }
+
     pub(super) fn initial_page(&self) -> Page {
         if self.shows_working_changes() {
             Page::Working

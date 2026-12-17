@@ -14,7 +14,7 @@ use gpui_component::{
     input::{Input, InputState, Textarea, TextareaState},
 };
 
-use super::{Catalog, Page, Workspace, Worktree};
+use super::{Catalog, Page, Tab, Workspace, Worktree};
 
 mod tag;
 pub(super) use tag::TagTarget;
@@ -100,6 +100,13 @@ pub(super) enum HistoryRequest {
     ShowBranches,
 }
 
+impl Tab {
+    pub(super) fn scroll_to_commit(&self, index: usize) {
+        let header = 1 + usize::from(self.tree.catalog.filter.search.is_some());
+        self.history_scroll.scroll_to_item(index + header);
+    }
+}
+
 impl Workspace {
     pub(super) fn select_history(
         &mut self,
@@ -161,9 +168,7 @@ impl Workspace {
     }
 
     fn focus_tag_commit(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let tab = self.tab().unwrap();
-        let header = 1 + usize::from(tab.tree.catalog.filter.search.is_some());
-        tab.history_scroll.scroll_to_item(index + header);
+        self.tab().unwrap().scroll_to_commit(index);
         self.select_history(Page::Commit(index), Modifiers::default(), window, cx);
         self.focus.focus(window, cx);
     }

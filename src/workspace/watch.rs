@@ -422,12 +422,7 @@ impl Tab {
     fn refresh_commit(&mut self, before: &Catalog, index: usize) {
         let tree = &mut self.tree;
         let id = before.commits[index].id();
-        let page = tree
-            .catalog
-            .commits
-            .iter()
-            .position(|commit| commit.id() == id)
-            .map_or(Page::Working, Page::Commit);
+        let page = tree.catalog.commit_page(id).unwrap_or(Page::Working);
         if page == tree.page {
             return;
         }

@@ -651,11 +651,52 @@ fn highlights_the_file_row_and_only_the_button_under_the_pointer() {
 }
 
 #[test]
+fn pull_keeps_the_selected_commit_and_falls_back_to_the_first_row() {
+    let dir = tempdir().unwrap();
+    let remote = repository(&dir.path().join("remote"));
+    commit_file(&remote, "first", "first");
+    let selected = git(&remote, &["rev-parse", "HEAD"]);
+    commit_file(&remote, "second", "second");
+    git(dir.path(), &["clone", "remote", "local"]);
+    let repo = dir.path().join("local");
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    app.run_until_parked();
+    update(&mut window, |this, window, cx| {
+        this.select_history(Page::Commit(1), Modifiers::default(), window, cx);
+    });
+    app.run_until_parked();
+
+    commit_file(&remote, "third", "third");
+    commit_file(&remote, "fourth", "fourth");
+    update(&mut window, |this, window, cx| this.sync(SyncAction::Pull, window, cx));
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        let tree = this.tree().unwrap();
+        assert!(tree.page == Page::Commit(3));
+        assert_eq!(tree.catalog.commits[3].id(), selected.trim());
+        assert!(tree.catalog.pull_page(Some("missing")) == Page::Commit(0));
+    });
+
+    update(&mut window, |this, window, cx| {
+        this.select_history(Page::Working, Modifiers::default(), window, cx);
+    });
+    app.run_until_parked();
+    commit_file(&remote, "fifth", "fifth");
+    update(&mut window, |this, window, cx| this.sync(SyncAction::Pull, window, cx));
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        let tree = this.tree().unwrap();
+        assert!(tree.page == Page::Commit(0));
+        assert_eq!(tree.catalog.commits[0].subject, "fifth");
+    });
+}
+
+#[test]
 fn f5_refreshes_repository_history() {
     let dir = tempdir().unwrap();
     let repo = repository(&dir.path().join("repo"));
     commit_file(&repo, "initial\n", "initial");
-    let (mut app, mut window) = open_workspace(dir.path(), vec![repo.clone()]);
+    let (app, mut window) = open_workspace(dir.path(), vec![repo.clone()]);
     app.run_until_parked();
     update(&mut window, |this, _, _| {
         this.watch.take();

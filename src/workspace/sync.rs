@@ -7,7 +7,7 @@ use gitui_rs::{
 };
 use gpui::{Context, Window};
 
-use super::{Catalog, Command, Workspace, Worktree};
+use super::{Catalog, Command, Page, Workspace, Worktree};
 
 impl Workspace {
     pub(super) fn push_in_progress(&self) -> bool {
@@ -75,19 +75,35 @@ impl Workspace {
             SyncAction::Pull => "Pull complete",
             _ => return self.run_push(action, repo, catalog, window, cx),
         };
-        let tab = self.tab().unwrap().message.entity_id();
+        let tab = self.tab().unwrap();
+        let selected = match tab.tree.page {
+            Page::Commit(index) => Some(tab.tree.catalog.commits[index].id().to_owned()),
+            Page::Working => None,
+        };
+        let tab = tab.message.entity_id();
         let command = Command::Sync(action, catalog.sync.clone());
         self.run_result(
             window,
             cx,
             move || {
                 repo.sync(action, &catalog.sync)?;
-                Ok(Worktree::load(repo, catalog.filter.clone())
-                    .context("Sync completed; use ⌘R to reload."))
+                let tree = Worktree::load_with_page(repo, catalog.filter.clone(), |next| {
+                    if action == SyncAction::Pull {
+                        next.pull_page(selected.as_deref())
+                    } else {
+                        next.initial_page()
+                    }
+                });
+                Ok(tree.context("Sync completed; use ⌘R to reload."))
             },
             move |this, result, window, cx| match result {
                 Ok(Ok(tree)) => {
-                    this.replace_tree(tree);
+                    let tab = this.replace_tree(tree);
+                    if action == SyncAction::Pull
+                        && let Page::Commit(index) = tab.tree.page
+                    {
+                        tab.scroll_to_commit(index);
+                    }
                     this.refresh_ci(cx);
                     this.sync_status = Some(status);
                 }

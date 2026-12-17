@@ -29,12 +29,21 @@ pub(super) struct Worktree {
 
 impl Worktree {
     pub(super) fn load(repo: Repository, filter: HistoryFilter) -> Result<Self> {
+        Self::load_with_page(repo, filter, Catalog::initial_page)
+    }
+
+    pub(super) fn load_with_page(
+        repo: Repository,
+        filter: HistoryFilter,
+        select: impl FnOnce(&Catalog) -> Page,
+    ) -> Result<Self> {
         let catalog = Catalog::load(&repo, filter, None)?;
-        let mut tree = Self::from_catalog(repo, catalog);
-        if let Page::Commit(index) = tree.page {
-            tree.commit_files = tree.repo.commit_files(&tree.catalog.commits[index])?.into();
-        }
-        Ok(tree)
+        let page = select(&catalog);
+        let files = match page {
+            Page::Working => Vec::new(),
+            Page::Commit(index) => repo.commit_files(&catalog.commits[index])?,
+        };
+        Ok(Self::new(repo, Arc::new(catalog), page, files))
     }
 
     pub(super) fn from_catalog(repo: Repository, catalog: Catalog) -> Self {
