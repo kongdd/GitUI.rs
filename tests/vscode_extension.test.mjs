@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
 import test from "node:test";
 
 import extension from "../vscode/dist/extension.js";
@@ -39,12 +41,31 @@ function editor(folders, { active, remoteName, choose } = {}) {
 test("passes the directory as one argument to the platform launcher", () => {
   const mac = "/workspace/项目 & repo";
   const windows = "C:\\workspace\\项目 & repo";
-  assert.deepEqual(launchCommand(mac, "darwin"), ["/usr/bin/open", ["-b", "io.github.kongdd.gitui", "--", mac]]);
-  assert.deepEqual(launchCommand(windows, "win32"), ["gitui-launcher.exe", [windows]]);
+  assert.deepEqual(launchCommand(mac, "darwin"), [
+    "/usr/bin/open", ["-b", "io.github.kongdd.gitui", "--", mac],
+  ]);
+  assert.deepEqual(launchCommand(windows, "win32"), ["gitui.exe", [windows]]);
   const ssh = "ssh://server/srv/app";
-  assert.deepEqual(launchCommand(ssh, "darwin"), ["/Applications/GitUI.app/Contents/MacOS/gitui-launcher", [ssh]]);
-  assert.deepEqual(launchCommand(ssh, "win32"), ["gitui-launcher.exe", [ssh]]);
+  assert.deepEqual(launchCommand(ssh, "darwin"), ["/Applications/GitUI.app/Contents/MacOS/gitui", [ssh]]);
+  assert.deepEqual(launchCommand(ssh, "win32"), ["gitui.exe", [ssh]]);
   assert.throws(() => launchCommand(mac, "linux"), /macOS and Windows/);
+});
+
+test("Windows waits for launch, not GUI exit, and reports spawn errors", async (t) => {
+  const child = Object.assign(new EventEmitter(), { unref: t.mock.fn() });
+  const spawn = t.mock.method(childProcess, "spawn", () => child);
+  const target = "C:\\my repo";
+  const launched = extension.launchGitUI(target, "win32");
+  assert.deepEqual(spawn.mock.calls[0].arguments, [
+    "gitui.exe", [target], { detached: true, stdio: "ignore" },
+  ]);
+  child.emit("spawn");
+  await launched;
+  assert.equal(child.unref.mock.callCount(), 1);
+
+  const failed = extension.launchGitUI(target, "win32");
+  child.emit("error", new Error("ENOENT"));
+  await assert.rejects(failed, /ENOENT/);
 });
 
 test("opens the only folder without an active editor", async () => {

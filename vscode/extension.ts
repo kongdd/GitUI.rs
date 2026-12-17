@@ -1,4 +1,5 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { promisify } from "node:util";
 import type * as vscode from "vscode";
 
@@ -8,17 +9,15 @@ import { sshTarget } from "./ssh";
 type VSCode = typeof vscode;
 
 const run = promisify(execFile);
-const macLauncher = "/Applications/GitUI.app/Contents/MacOS/gitui-launcher";
+const macCli = "/Applications/GitUI.app/Contents/MacOS/gitui";
 
 export function launchCommand(target: string, platform: NodeJS.Platform): [string, string[]] {
   switch (platform) {
     case "darwin":
-      if (target.startsWith("ssh://")) {
-        return [macLauncher, [target]];
-      }
+      if (target.startsWith("ssh://")) return [macCli, [target]];
       return ["/usr/bin/open", ["-b", "io.github.kongdd.gitui", "--", target]];
     case "win32":
-      return ["gitui-launcher.exe", [target]];
+      return ["gitui.exe", [target]];
     default:
       throw new Error("GitUI is available on macOS and Windows.");
   }
@@ -46,8 +45,14 @@ function projectTarget(uri: vscode.Uri, remoteName: string | undefined) {
   }
 }
 
-function launchGitUI(target: string) {
-  return run(...launchCommand(target, process.platform));
+export async function launchGitUI(target: string, platform = process.platform) {
+  const [file, args] = launchCommand(target, platform);
+  if (platform !== "win32") return run(file, args);
+
+  // The first Windows process owns the GUI until the user closes it.
+  const child = spawn(file, args, { detached: true, stdio: "ignore" });
+  await once(child, "spawn");
+  child.unref();
 }
 
 export async function openProject(
@@ -117,7 +122,7 @@ export function activate(context: vscode.ExtensionContext, api: VSCode = require
     }),
     commands.registerCommand("gitui.focusHerdr", () => {
       if (process.platform === "darwin") {
-        return openProject(api, target => run(macLauncher, ["--focus-herdr", target]));
+        return openProject(api, target => run(macCli, ["--focus-herdr", target]));
       }
     }),
     monitorResources(api),

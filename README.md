@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>用 Rust 写的原生 Git 客户端</b><br/>
-  把 ADE、IDE、Explorer 和 Git 连成一体<br/>
+  万物互联：ADE、IDE、Git、Explorer 一线打通，多个应用、多台设备一处管理<br/>
   macOS · Windows · 本地仓库 · SSH 远端仓库
 </p>
 
@@ -17,15 +17,22 @@
 
 ---
 
-## 一处操作，四处联动
+## 万物互联
 
-查看改动、跳到代码、回到终端、开目录——都不用来回切窗口。
+查看改动、跳到代码、回到终端、开目录——一次操作，四处联动，不用来回切窗口。
 
-- **Git**：三栏布局，左看位置，中看历史，右看详情。暂存、提交、改写历史、管理分支、标签和工作树。
-- **IDE**：右键文件或 diff，在 **VS Code** / **Zed** 打开并跳到那一行，本地和 SSH 都支持。
-- **ADE**：工具栏一键切到 **Herdr** 里该仓库的标签页，本地和 SSH 都认。
-- **Explorer**：本地仓库直接在 Finder / 资源管理器打开目录。
-- **给 AI 的地址**：右击 diff 复制相对地址（`src/main.rs:12-18` 或 `src/main.rs:15`），丢给 AI 就能定位。
+- **Git ↔ IDE**：右键文件或 diff，在 **VS Code** / **Zed** 打开并跳到那一行，本地和 SSH 都支持。
+- **Git ↔ ADE**：工具栏一键切到 **Herdr** 里该仓库的标签页，本地和 SSH 都认。
+- **Git ↔ Explorer**：本地仓库直接在 Finder / 资源管理器打开目录。
+- **Git ↔ AI**：右击 diff 复制相对地址（`src/main.rs:12-18` 或 `src/main.rs:15`），丢给 AI 就能定位。
+- **Git ↔ 设备**：本地与多台远端设备同处一个列表，切标签即切设备。
+- **文件列表**：⇧ 单击选择范围，右键复制相对路径，IDE 直接跳到那一行。
+
+## 多台设备，一处管理
+
+把 `gitui mac:projects/app` 丢进终端，或者 ⌘O 选一个 `ssh://` 地址。本地仓库和任意多台远端设备并排显示，切标签就换了设备。
+
+远端的 Git 在远端跑，用的是远端的身份、签名、钩子和凭据——不用把项目搬到本机。macOS 按主机、用户和端口复用 SSH 连接，Windows 不复用。SSH 工作区默认每 60 秒刷新一次，可在 **Settings → SSH** 调整。网络卷也支持轮询刷新。
 
 ## 三栏，一眼看清
 
@@ -33,25 +40,16 @@
 
 - **原生体验**：GPUI 绘制，启动快，滚动丝滑，跟随系统明暗主题。
 - **顺手到几乎不用学**：⌘O 加仓库，⌘W 关标签，⌘R 刷新，重启后恢复上次的标签。
-- **文件列表玩得转**：⇧ 单击选择范围，右键复制相对路径（`src/main.rs:12-18`），VS Code / Zed 直接跳到那一行。
 
-## 本地和 SSH，一样好使
-
-把 `gitui mac:projects/app` 丢进终端，或者 ⌘O 选一个 `ssh://` 地址。
-
-远端的 Git 在远端跑，用的是远端的身份、签名、钩子和凭据——不用把项目搬到本机。一台主机共享一条连接，切标签不掉线；网络卷照常轮询刷新，间隔自己定，默认 60 秒。
-
-## 该有的都有
+## 日常 Git
 
 **暂存与提交**：按文件、按差异块暂存，自动高亮源码，Markdown 保留完整链接。
 
 **历史改写**：右键 **Edit** 修改提交、合并、换序或丢弃。先不动其他分支、工作区和暂存区，也不自动推送。
 
-**分支与标签**：删除、强制删除都带确认；远端分支在远端删。标签可单独推送。
+**分支、标签与工作树**：删除、强制删除都带确认；标签可单独推送；工作树的 **Locations → Worktrees** 一处管理。
 
-**工作树**：新建、锁定、移动、修复、清理归档，全都摆在 **Locations → Worktrees** 里。
-
-**丢不了东西**：整文件丢弃点两次确认，原文件移入废纸篓，编辑器改回来的内容不会被覆盖。
+**丢弃整文件**：需两次确认。本地原文件移入废纸篓或回收站，SSH 远端原文件备份在远端 Git 目录的 `gitui-trash/item.*/` 下。
 
 ## 写提交信息，交给 AI
 
@@ -65,13 +63,15 @@
 
 ### macOS
 
+**Apple 芯片 Mac**：打开 `GitUI-trial-arm64.dmg`，将 `GitUI.app` 拖入「应用程序」。安装包由 KongDD 自签，无需自行签名。若首次启动被拦截，请先确认来源可信，再到「系统设置 → 隐私与安全性」选择「仍要打开」。
+
+**从源码安装（开发者）**：运行 `security find-identity -v -p codesigning` 查看本机签名证书，再执行：
+
 ```sh
-SIGN_IDENTITY=889212A448F34BC42B2424035BB9485DE4942F52 ./scripts/deploy-app.sh --no-trial
+SIGN_IDENTITY="你的证书指纹" ./scripts/deploy-app.sh --no-trial
 ```
 
-`.app` 已自签，无需公证；其他 Mac 首次打开可能收到一次系统安全提示。
-
-装完以后，`~/.local/bin/gitui` 默认打开当前目录所在的仓库：
+部署脚本会创建 `~/.local/bin/gitui`。从磁盘映像安装时，可直接运行 `/Applications/GitUI.app/Contents/MacOS/gitui`。命令示例：
 
 ```sh
 gitui                       # 当前目录
@@ -81,11 +81,11 @@ gitui mac:projects/app      # SSH 远端仓库
 
 ### Windows x64
 
-装好 [Git for Windows](https://gitforwindows.org/) 并把 `git.exe` 加进 PATH，从 CI 产物 `GitUI-Windows-x64` 下载 `gitui.exe` 和 `gitui-launcher.exe`，放在同一目录并加入 PATH：
+装好 [Git for Windows](https://gitforwindows.org/) 并把 `git.exe` 加进 PATH，从 CI 产物 `GitUI-Windows-x64` 下载 `gitui.exe` 并加入 PATH：
 
 ```bat
-gitui-launcher C:\path\to\repo
-gitui-launcher ssh://user@host:2222/srv/repo
+gitui C:\path\to\repo
+gitui ssh://user@host:2222/srv/repo
 ```
 
 用 **Ctrl** 代替 ⌘。

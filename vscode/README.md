@@ -27,7 +27,7 @@
 
 ## 安装
 
-需要 VS Code 1.98 或更高版本。资源监控和文件夹按钮可独立使用。打开 GitUI 或切换 Herdr 标签页前，先安装匹配的 GitUI 桌面应用。macOS 需安装 `GitUI.app`；Windows 需将 `gitui-launcher.exe` 和 `gitui.exe` 放在同一目录，并加入 `PATH` 后重启 VS Code。
+需要 VS Code 1.98 或更高版本。资源监控和文件夹按钮可独立使用。打开 GitUI 或切换 Herdr 标签页前，先安装匹配的 GitUI 桌面应用。macOS 需安装 `GitUI.app`；Windows 需将 `gitui.exe` 加入 `PATH` 后重启 VS Code。
 
 从 [GitHub Actions](https://github.com/kongdd/GitUI.rs/actions/workflows/ci.yml) 下载 `GitUI-VSCode` 构建产物，解压后在 VS Code 扩展面板选择 **Install from VSIX…**。也可在仓库根目录打包并安装：
 
