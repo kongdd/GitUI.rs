@@ -1,2 +1,2 @@
-# Embedded verbatim and executed by the remote POSIX shell.
-src/git/ssh/worktree.sh text eol=lf
+# Local shebangs and scripts sent verbatim over SSH require Unix line endings.
+*.sh text eol=lf
