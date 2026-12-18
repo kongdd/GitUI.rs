@@ -107,7 +107,7 @@ printf '%s' '{"data":{"repository":{"object":null}}}'
     .unwrap();
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(
-        summary(&Gh::Local(gh), "https://github.com/owner/repo", "abc").unwrap(),
+        summary(&Gh::Local(gh), "https://github.com/owner/repo", "abc", None).unwrap(),
         CiChecks::Missing
     );
 }

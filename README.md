@@ -100,4 +100,5 @@ gitui ssh://user@host:2222/srv/repo
 - **macOS**：AI Token 存钥匙串；支持在 VS Code / Zed 中打开文件并跳转行。
 - **Windows**：AI 密钥走环境变量（如 `GITUI_AI_DEEPSEEK_API_KEY`），名称见 **Settings → AI**；设置与会话存 `%LOCALAPPDATA%\GitUI`。
 - **SSH**：需系统 OpenSSH，首次连接请先在终端确认主机指纹。删除或丢弃整个文件需远端 Python 3，发布到 GitHub 需远端 `gh`。
-- **远端 CI**：优先使用远端 `gh`。授权不可用时，公开仓库可通过远端 `curl` 匿名查询。若仓库在 Mac 上，且私有仓库或限流导致查询失败，可点击 **Request Mac Access…**，在那台 Mac 的 GitUI 中确认。仅共享该仓库的检查状态和数量，不传令牌；退出 Mac 上的 GitUI 后临时授权失效。
+- **远端 CI**：优先使用远端 `gh`。若 SSH 无法读取 Mac 钥匙串，在远端登录桌面，完成 `gh auth login` 并打开一次 `/Applications/GitUI.app`。此后即使退出 GitUI，`launchd` 也可按需代查，空闲 60 秒后退出。仅限同一系统账号，按桌面 `gh` 的仓库权限返回检查状态和计数，不传令牌，不执行 Git 写操作。没有代理时，公开仓库可通过匿名 API 查询。
+- **停用 Mac 代查**：在远端桌面执行 `launchctl disable gui/$(id -u)/io.github.kongdd.gitui.checks` 和 `launchctl bootout gui/$(id -u)/io.github.kongdd.gitui.checks`。

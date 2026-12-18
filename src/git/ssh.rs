@@ -321,6 +321,7 @@ impl SshDirectory {
 #[derive(Clone)]
 pub(super) struct Connection {
     pub(super) host: Host,
+    pub(super) anonymous_reset: std::sync::Arc<std::sync::atomic::AtomicI64>,
     #[cfg(unix)]
     socket: Arc<tempfile::TempDir>,
     #[cfg(test)]
@@ -333,6 +334,7 @@ impl Connection {
             #[cfg(unix)]
             socket: warm::socket_for(&host)?,
             host,
+            anonymous_reset: Default::default(),
             #[cfg(test)]
             client: "ssh".into(),
         })
@@ -496,9 +498,10 @@ exec gh "$@"
         ssh_output(&mut command, SSH_TIMEOUT)
     }
 
-    pub(super) fn check_fallback(&self, slug: &str, oid: &str, page: &str) -> Result<String> {
+    pub(super) fn check_fallback(&self, slug: &str, oid: &str, page: usize) -> Result<String> {
         let script = include_str!("ssh/checks.sh").replace('\r', "");
-        let args = [slug, oid, page].map(OsString::from);
+        let reset = self.anonymous_reset.load(std::sync::atomic::Ordering::Relaxed);
+        let args = [slug.into(), oid.into(), page.to_string().into(), reset.to_string().into()];
         let mut command = self.command(&args, [GH_PATH, &script].concat())?;
         let bytes = finish(ssh_output(&mut command, SSH_TIMEOUT)?, false)?;
         Ok(String::from_utf8(bytes)?.trim().to_owned())
@@ -597,6 +600,14 @@ fn git_script(env: &[(&str, &OsStr)], script: &str) -> Result<OsString> {
 }
 
 fn ssh_output(command: &mut Command, timeout: Duration) -> Result<Output> {
+    timed_output(command, timeout, "SSH operation")
+}
+
+pub(super) fn timed_output(
+    command: &mut Command,
+    timeout: Duration,
+    operation: &str,
+) -> Result<Output> {
     // Files allow the child to emit both streams without blocking on full pipes.
     let mut stdout = tempfile::tempfile()?;
     let mut stderr = tempfile::tempfile()?;
@@ -608,7 +619,7 @@ fn ssh_output(command: &mut Command, timeout: Duration) -> Result<Output> {
         .stdout(stdout.try_clone()?)
         .stderr(stderr.try_clone()?)
         .spawn()
-        .context("Could not start SSH operation")?;
+        .with_context(|| format!("Could not start {operation}"))?;
     #[cfg(windows)]
     windows::attach(&job, &mut child).context("Could not attach SSH process to its job")?;
     let status = match child.wait_timeout(timeout) {
@@ -622,8 +633,8 @@ fn ssh_output(command: &mut Command, timeout: Duration) -> Result<Output> {
             #[cfg(windows)]
             drop(job);
             let _ = child.wait();
-            result.context("Could not wait for SSH operation")?;
-            bail!("SSH operation timed out after {timeout:?}.");
+            result.with_context(|| format!("Could not wait for {operation}"))?;
+            bail!("{operation} timed out after {timeout:?}.");
         }
     };
     let read = |file: &mut fs::File| -> Result<Vec<u8>> {

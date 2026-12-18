@@ -1,7 +1,13 @@
-use gitui_rs::git::github::actions::CiStatus;
+use std::time::Duration;
+
+use async_channel::Receiver;
+use gitui_rs::git::github::actions::{CiChecks, CiStatus};
 use gpui::TestApp;
 
-use super::*;
+use super::{
+    refresh::{retry_setup, wait_for_run},
+    *,
+};
 
 impl CiBadges {
     pub(in crate::workspace) fn seed_refresh_menu(&mut self, id: &str) -> Receiver<String> {
@@ -20,8 +26,43 @@ fn visible_checks_follow_display_order_before_the_remaining_history() {
         expires_at: None,
     });
     let mut queue = commits.iter().collect::<Vec<_>>();
-    prioritize_visible(&mut queue, ["d", "unrelated", "b"].into_iter());
+    prioritize(&mut queue, None, ["d", "unrelated", "b"].into_iter());
     assert_eq!(queue.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["d", "b", "a", "c"]);
+    prioritize(&mut queue, Some("c"), ["d", "b"].into_iter());
+    assert_eq!(queue.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["c", "d", "b", "a"]);
+    prioritize(&mut queue, Some("b"), ["d", "b"].into_iter());
+    assert_eq!(queue[0].id, "b");
+}
+
+#[test]
+fn setup_retries_transient_errors_but_stops_when_ci_is_absent() {
+    TestApp::new().update(|cx| {
+        let mut delays = Vec::new();
+        let mut replies = [Err(anyhow::anyhow!("SSH unavailable")), Ok(None)].into_iter();
+        let result = cx.foreground_executor().block_test(retry_setup(
+            || replies.next().unwrap(),
+            |delay| std::future::ready(delays.push(delay.as_secs())),
+        ));
+        assert!(result.unwrap().is_none());
+        assert_eq!(delays, [2]);
+    });
+}
+
+#[test]
+fn setup_retries_are_bounded_and_report_the_last_error() {
+    TestApp::new().update(|cx| {
+        let mut attempts = 0;
+        let mut delays = Vec::new();
+        let result = cx.foreground_executor().block_test(retry_setup(
+            || {
+                attempts += 1;
+                anyhow::bail!("failure {attempts}")
+            },
+            |delay| std::future::ready(delays.push(delay.as_secs())),
+        ));
+        assert_eq!(result.err().unwrap().to_string(), "failure 4");
+        assert_eq!(delays, [2, 4, 8]);
+    });
 }
 
 #[test]
@@ -62,12 +103,30 @@ fn failed_checks_remain_visible_until_the_same_commit_recovers() {
     let mut ci = CiBadges::default();
     let failure = || Err(anyhow::anyhow!("GitHub Actions unavailable on mac"));
     assert!(ci.record("first", failure(), 0));
-    assert_eq!(ci.issue().unwrap().message, "GitHub Actions unavailable on mac");
-    assert!(!ci.record("first", failure(), 0));
+    assert!(ci.issue().is_none());
+    assert_eq!(ci.poll_at("first", 0), Some(30));
+    ci.record("first", failure(), 30);
+    assert!(ci.issue().is_none());
+    assert_eq!(ci.poll_at("first", 30), Some(90));
+    ci.record("first", failure(), 90);
+    assert_eq!(ci.issue().unwrap(), "GitHub Actions unavailable on mac");
     assert!(ci.record("second", Ok(Some(fixture_badge(CiStatus::Failed, false))), 0));
     assert!(ci.issue().is_some());
     assert!(ci.record("first", Ok(None), 0));
     assert!(ci.issue().is_none());
+}
+
+#[test]
+fn deferred_checks_resume_without_a_badge_or_a_spurious_error() {
+    let mut ci = CiBadges::default();
+    let commits = [CiCommit { id: "new".into(), is_head: true, expires_at: None }];
+    ci.defer(commits.iter(), 100);
+    assert!(ci.issue().is_none());
+    assert_eq!(ci.poll_plan(&commits, 99).1, Some(100));
+    assert_eq!(ci.poll_plan(&commits, 100).0.len(), 1);
+    ci.record("new", Ok(None), 100);
+    assert!(ci.poll_plan(&commits, 101).0.is_empty());
+    assert_eq!(ci.poll_plan(&commits, 101).1, None);
 }
 
 #[test]
@@ -76,7 +135,7 @@ fn a_failed_request_keeps_its_cached_badge_and_does_not_affect_other_commits() {
     let known = fixture_badge(CiStatus::Passed, false);
     assert!(ci.record("old", Ok(Some(known)), 0));
     assert!(ci.record("old", Err(anyhow::anyhow!("network error")), 0));
-    assert!(!ci.issue().unwrap().desktop);
+    assert!(ci.issue().is_none());
     assert_eq!(ci.get("old", 0).unwrap().summary.status, CiStatus::Passed);
 
     let new = fixture_badge(CiStatus::Failed, false);
@@ -96,7 +155,13 @@ fn expired_badges_stop_polling_even_when_checks_are_pending() {
     assert_eq!(ci.poll_at("commit", 0), Some(30));
     assert!(ci.record("commit", Err(anyhow::anyhow!("network error")), 30));
     assert_eq!(ci.poll_at("commit", 39), Some(60));
+    let commits = [CiCommit { id: "commit".into(), is_head: true, expires_at: Some(40) }];
+    assert_eq!(ci.expire(&commits, 39), (Some(40), false));
+    assert_eq!(ci.expire(&commits, 40), (None, true));
     assert_eq!(ci.poll_at("commit", 40), None);
+    let (due, next) = ci.poll_plan(&commits, 40);
+    assert!(due.is_empty());
+    assert_eq!(next, None);
 }
 
 #[test]
@@ -106,7 +171,7 @@ fn finished_checks_keep_polling_briefly_for_late_results() {
     ci.record("commit", Ok(Some(fixture_badge(CiStatus::Pending, true))), 0);
     assert!(ci.record("commit", Ok(Some(fixture_badge(CiStatus::Passed, false))), 30));
 
-    for at in [60, 120, 240, 360] {
+    for at in [60, 120, 150, 240, 360] {
         let (due, next) = ci.poll_plan(&commits, at - 1);
         assert!(due.is_empty());
         assert_eq!(next, Some(at));
@@ -119,7 +184,7 @@ fn finished_checks_keep_polling_briefly_for_late_results() {
         let mut completed = fixture_badge(CiStatus::Passed, false);
         completed.summary.passed = 3;
         completed.summary.total = 3;
-        assert_eq!(ci.record("commit", Ok(Some(completed)), at), matches!(at, 60 | 240));
+        assert_eq!(ci.record("commit", Ok(Some(completed)), at), matches!(at, 60 | 150));
         let summary = ci.get("commit", at).unwrap().summary;
         assert_eq!((summary.passed, summary.total), (3, 3));
     }

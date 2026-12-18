@@ -36,10 +36,20 @@ fn rate_limits_and_incomplete_results_never_become_empty_checks() {
         let error = read_pages(|_| Ok(format!("error Darwin {code}"))).unwrap_err();
         let access = error.downcast_ref::<CheckAccessError>().unwrap();
         assert!(access.desktop);
-        assert_eq!(access.limited, code != "404");
+        assert_eq!(access.retry_at.is_some(), code != "404");
     }
     let empty = r#"{"total_count":0,"check_runs":[]} {"total_count":0,"statuses":[]}"#;
     assert_eq!(read_pages(|_| Ok(empty.into())).unwrap(), CiChecks::Empty);
+}
+
+#[test]
+fn anonymous_quota_uses_the_server_deadline_but_relay_errors_do_not() {
+    let reset = chrono::Utc::now().timestamp() + 600;
+    let error = read_pages(|_| Ok(format!("error Darwin 403 {reset}"))).unwrap_err();
+    assert_eq!(error.downcast_ref::<CheckAccessError>().unwrap().retry_at, Some(reset));
+    let error = read_pages(|_| Ok("error Darwin relay".into())).unwrap_err();
+    assert_eq!(error.downcast_ref::<CheckAccessError>().unwrap().retry_at, None);
+    assert!(!error.to_string().contains("Anonymous"));
 }
 
 #[test]

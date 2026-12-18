@@ -5,7 +5,8 @@ cd "$(dirname "$0")/.."
 app=/Applications/GitUI.app
 
 app_running() {
-    pgrep -q -u "$(id -u)" -f '^/Applications/GitUI[.]app/Contents/MacOS/gitui(-rs)?($| )'
+    pgrep -u "$(id -u)" -fl '^/Applications/GitUI[.]app/Contents/MacOS/gitui(-rs)?($| )' |
+        grep -qv ' --serve-ssh-checks$'
 }
 
 quit_installed_app() {

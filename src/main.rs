@@ -57,6 +57,17 @@ fn main() {
     #[cfg(windows)]
     windows_cli::attach_console();
     let args = cli_args();
+    #[cfg(target_os = "macos")]
+    if args.len() == 1 && args[0] == gitui_rs::git::github::actions::relay::ARG {
+        #[cfg(all(feature = "trial", not(debug_assertions)))]
+        if let Err(error) = check_trial() {
+            exit_with_error(&error.to_string());
+        }
+        if let Err(error) = gitui_rs::git::github::actions::relay::serve() {
+            exit_with_error(&error.to_string());
+        }
+        return;
+    }
     let request = match gitui_rs::cli::parse(args.clone()) {
         Ok(gitui_rs::cli::Command::Open(targets)) => OpenRequest::from_targets(targets),
         Ok(gitui_rs::cli::Command::Help) => {
@@ -109,9 +120,11 @@ fn main() {
     app.run(move |cx| {
         init_ui(cx);
         #[cfg(target_os = "macos")]
-        if let Err(error) = gitui_rs::git::github::actions::relay::start() {
-            eprintln!("SSH checks: {error:#}");
-        }
+        std::thread::spawn(|| {
+            if let Err(error) = gitui_rs::git::github::actions::relay::start() {
+                eprintln!("SSH checks: {error:#}");
+            }
+        });
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus(vec![
             Menu {

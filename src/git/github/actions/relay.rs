@@ -1,16 +1,15 @@
-//! Opt-in, same-user bridge for macOS SSH sessions with a locked login keychain.
-//! Only the desktop constructs the GraphQL query. Never forward arguments to gh.
+//! Same-user bridge for macOS SSH sessions with a locked login keychain.
+//! The desktop constructs the GraphQL query and returns only the CI summary.
 use std::{
-    collections::HashSet,
     fs::{self, DirBuilder},
     io::{BufRead, BufReader, ErrorKind, Read, Write},
-    os::unix::{
-        fs::{DirBuilderExt, FileTypeExt, MetadataExt},
-        net::{UnixListener, UnixStream},
+    os::{
+        fd::AsRawFd,
+        unix::{
+            fs::{DirBuilderExt, FileTypeExt, MetadataExt},
+            net::{UnixListener, UnixStream},
+        },
     },
-    path::Path,
-    process::Command,
-    sync::{Arc, Mutex},
     thread,
     time::Duration,
 };
@@ -20,10 +19,15 @@ use anyhow::{Context, Result, ensure};
 use super::{Gh, checks};
 use crate::git::github::{gh_path, valid_name};
 
+mod agent;
+pub use agent::ARG;
+
+// Leave time for the socket reply before the SSH client's 15-second deadline.
+const GH_TIMEOUT: Duration = Duration::from_secs(12);
+
 pub fn start() -> Result<()> {
-    let dir =
-        std::env::home_dir().context("Missing home directory")?.join(".config/gitui/ssh-checks");
-    let repos = dir.join("repos");
+    let home = std::env::home_dir().context("Missing home directory")?;
+    let dir = home.join(".config/gitui/ssh-checks");
     DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
     let meta = dir.symlink_metadata()?;
     ensure!(
@@ -32,6 +36,10 @@ pub fn start() -> Result<()> {
         dir.display()
     );
     let path = dir.join("socket");
+    if agent::register(&home, &path)? {
+        return Ok(());
+    }
+    // Without launchd, keep serving while the desktop is open.
     if let Ok(meta) = path.symlink_metadata() {
         ensure!(meta.file_type().is_socket(), "{} is not a socket", path.display());
         match UnixStream::connect(&path) {
@@ -40,78 +48,68 @@ pub fn start() -> Result<()> {
             Err(e) => return Err(e.into()),
         }
     }
-    let gh = gh_path()?;
-    let listener = Arc::new(UnixListener::bind(path)?);
-    let session = Arc::new(Mutex::new(HashSet::new()));
-    for _ in 0..4 {
-        let session = session.clone();
-        let listener = listener.clone();
-        let repos = repos.clone();
-        let gh = Gh::Local(gh.clone());
-        thread::spawn(move || {
-            while let Ok((mut stream, _)) = listener.accept() {
-                // Closing without a reply leaves the SSH session's normal gh path intact.
-                let _ = respond(&mut stream, &repos, &gh, &session, confirm);
-            }
-        });
-    }
+    run(UnixListener::bind(path)?, -1)
+}
+
+pub fn serve() -> Result<()> {
+    // Stay warm across bursts: launchd throttles jobs that exit immediately.
+    run(agent::listener()?, 60_000)
+}
+
+fn run(listener: UnixListener, idle_ms: i32) -> Result<()> {
+    listener.set_nonblocking(true)?;
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| worker(&listener, idle_ms));
+        }
+    });
     Ok(())
 }
 
-// Only an explicit request from the client can prompt the desktop user. Never pass
-// the repository name as script source, and default to denial on timeout or error.
-fn confirm(slug: &str) -> bool {
-    const SCRIPT: &str = r#"on run argv
-        set repo to item 1 of argv
-        set msg to "Allow SSH sessions under your Mac account to read check counts and status for " & repo & " until GitUI quits?"
-        set answer to display dialog msg with title "GitUI · GitHub Actions" buttons {"Cancel", "Allow"} default button "Cancel" cancel button "Cancel" giving up after 20
-        return not (gave up of answer) and (button returned of answer is "Allow")
-    end run"#;
-    Command::new("/usr/bin/osascript")
-        .args(["-e", SCRIPT, "--", slug])
-        .output()
-        .is_ok_and(|out| out.status.success() && out.stdout == b"true\n")
+fn worker(listener: &UnixListener, idle_ms: i32) {
+    let mut fd = libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: the borrowed listener stays open and fd is a single pollfd.
+    while unsafe { libc::poll(&mut fd, 1, idle_ms) } > 0 {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = respond(&mut stream, || gh_path().map(Gh::Local));
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => continue,
+            Err(_) => break,
+        }
+    }
 }
 
-fn respond(
-    stream: &mut UnixStream,
-    repos: &Path,
-    gh: &Gh,
-    session: &Mutex<HashSet<String>>,
-    confirm: impl FnOnce(&str) -> bool,
-) -> Result<()> {
+fn respond(stream: &mut UnixStream, gh: impl FnOnce() -> Result<Gh>) -> Result<()> {
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: the connected socket stays open and both output pointers are valid.
+    let status = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
+    ensure!(status == 0 && uid == unsafe { libc::geteuid() }, "Not the desktop user");
+
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut line = String::new();
     BufReader::new(stream.take(256)).read_line(&mut line)?;
-    let (slug, oid) =
-        line.strip_suffix('\n').and_then(|s| s.split_once(' ')).context("Invalid request")?;
-    ensure!(valid_slug(slug), "Invalid repository");
-    let key = slug.to_ascii_lowercase();
-    let configured = fs::read_to_string(repos).unwrap_or_default();
-    if oid == "approve" {
-        static PROMPT: Mutex<()> = Mutex::new(());
-        let _prompt = PROMPT.try_lock().map_err(|_| anyhow::anyhow!("Approval in progress"))?;
-        let approved = session.lock().unwrap().contains(&key) || confirm(slug);
-        if approved {
-            session.lock().unwrap().insert(key);
-        }
-        let answer = if approved { "approved" } else { "denied" };
-        writeln!(stream, "{answer}")?;
-        return Ok(());
+    let (slug, oid) = parse_request(&line)?;
+    let result = gh().and_then(|gh| {
+        checks::summary(&gh, &format!("https://github.com/{slug}"), oid, Some(GH_TIMEOUT))
+    });
+    match result {
+        Ok(summary) => writeln!(stream, "gitui-ci:{}", serde_json::to_string(&summary)?)?,
+        Err(_) => writeln!(stream, "error Darwin relay")?,
     }
-    ensure!(oid.len() == 40 && oid.bytes().all(|b| b.is_ascii_hexdigit()), "Invalid commit");
-    ensure!(session.lock().unwrap().contains(&key) || allowed(&configured, slug), "Denied");
-    let summary = checks::summary(gh, &format!("https://github.com/{slug}"), oid)?;
-    writeln!(stream, "gitui-ci:{}", serde_json::to_string(&summary)?)?;
     Ok(())
 }
 
-fn valid_slug(slug: &str) -> bool {
-    slug.split_once('/').is_some_and(|(owner, name)| valid_name(owner) && valid_name(name))
-}
-
-fn allowed(repos: &str, slug: &str) -> bool {
-    repos.lines().any(|repo| repo.trim().eq_ignore_ascii_case(slug))
+fn parse_request(line: &str) -> Result<(&str, &str)> {
+    let (slug, oid) =
+        line.strip_suffix('\n').and_then(|s| s.split_once(' ')).context("Invalid request")?;
+    ensure!(
+        slug.split_once('/').is_some_and(|(owner, name)| valid_name(owner) && valid_name(name)),
+        "Invalid repository"
+    );
+    ensure!(oid.len() == 40 && oid.bytes().all(|b| b.is_ascii_hexdigit()), "Invalid commit");
+    Ok((slug, oid))
 }
 
 #[cfg(test)]

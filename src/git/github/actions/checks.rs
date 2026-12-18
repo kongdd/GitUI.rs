@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -29,24 +29,32 @@ query($owner: String!, $name: String!, $oid: GitObjectID!, $endCursor: String) {
 }
 "#;
 
-pub(super) fn summary(gh: &Gh, url: &str, oid: &str) -> Result<CiChecks> {
+pub(super) fn summary(
+    gh: &Gh,
+    url: &str,
+    oid: &str,
+    timeout: Option<Duration>,
+) -> Result<CiChecks> {
     let (owner, name) = url
         .strip_prefix("https://github.com/")
         .and_then(|slug| slug.split_once('/'))
         .context("Invalid GitHub repository URL")?;
-    let json = gh.output([
-        "api",
-        "graphql",
-        "--paginate",
-        "-f",
-        &format!("query={QUERY}"),
-        "-f",
-        &format!("owner={owner}"),
-        "-f",
-        &format!("name={name}"),
-        "-f",
-        &format!("oid={oid}"),
-    ])?;
+    let json = gh.run(
+        [
+            "api",
+            "graphql",
+            "--paginate",
+            "-f",
+            &format!("query={QUERY}"),
+            "-f",
+            &format!("owner={owner}"),
+            "-f",
+            &format!("name={name}"),
+            "-f",
+            &format!("oid={oid}"),
+        ],
+        timeout,
+    )?;
     summarize(&json)
 }
 

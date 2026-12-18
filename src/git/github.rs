@@ -1,4 +1,4 @@
-use std::{env, path::PathBuf, process::Stdio};
+use std::{env, path::PathBuf, process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use url::Url;
@@ -197,16 +197,25 @@ impl Gh {
     }
 
     fn output<const N: usize>(&self, args: [&str; N]) -> Result<String> {
+        self.run(args, None)
+    }
+
+    fn run<const N: usize>(&self, args: [&str; N], timeout: Option<Duration>) -> Result<String> {
         let output = match self {
             Self::Remote(ssh) => ssh.gh_output(args)?,
-            Self::Local(path) => crate::process::command(path)
-                .args(args)
-                .env("GH_HOST", "github.com")
-                .env("GH_PROMPT_DISABLED", "1")
-                .env_remove("GH_DEBUG")
-                .stdin(Stdio::null())
-                .output()
-                .context("Could not run GitHub CLI")?,
+            Self::Local(path) => {
+                let mut command = crate::process::command(path);
+                command
+                    .args(args)
+                    .env("GH_HOST", "github.com")
+                    .env("GH_PROMPT_DISABLED", "1")
+                    .env_remove("GH_DEBUG")
+                    .stdin(Stdio::null());
+                match timeout {
+                    Some(limit) => super::ssh::timed_output(&mut command, limit, "GitHub CLI")?,
+                    None => command.output().context("Could not run GitHub CLI")?,
+                }
+            }
         };
         if !output.status.success() {
             let detail = text(&output.stderr);

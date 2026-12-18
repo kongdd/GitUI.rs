@@ -16,21 +16,11 @@ sh tests/manual/ssh_checks.sh client ssh://host/absolute/path
 
 ### macOS：SSH 会话无法读取登录钥匙串
 
-先确认仓库所在 Mac 的桌面终端 `gh auth status` 正常。SSH 查询优先使用远端 `gh`，授权不可用时，已获准的仓库由桌面代查，其他仓库尝试匿名 REST。用未获准的私有仓库测试：
+先确认 Mac 桌面 `gh auth status` 正常，SSH 会话中的 `gh` 无法认证。
 
-1. 两端打开新版 GitUI，在客户端错误栏点击 **Request Mac Access…**。拒绝或等待 20 秒，确认没有返回私有数据。
-2. 再次点击并在仓库所在 Mac 确认。客户端应自动重试，其他仓库仍未授权。退出 Mac 上的 GitUI 后该授权失效。
-3. 恢复 SSH 会话的 `gh` 授权，关闭桌面端，确认仍可查询。
-
-以下仅用于长期授权，不是必需步骤。在仓库所在 Mac 上创建仅本人可访问的目录，并将 `owner/repo` 逐行写入 `repos`：
-
-```sh
-dir="$HOME/.config/gitui/ssh-checks"
-mkdir -m 700 -p "$dir"
-printf '%s\n' owner/repo >> "$dir/repos"
-```
-
-桌面端仅为指定仓库和完整提交 ID 返回检查状态及计数。删除 `repos` 中的对应行即可撤销长期授权；如有临时授权，退出桌面端即可撤销。
+1. 启动一次 `/Applications/GitUI.app`，退出主界面。通过 SSH 查询私有仓库已推送的提交，应与桌面结果一致。未推送的提交无状态，不应报错。
+2. 空闲 60 秒后，`launchctl print gui/$(id -u)/io.github.kongdd.gitui.checks` 应显示 `state = not running`。再次查询应自动唤醒代理，不打开窗口。
+3. 换用其他系统账号，不应能访问该用户的代理。恢复 SSH 会话的 `gh` 授权，确认仍优先使用 SSH 会话。
 
 ## 仓库标签拖放延迟
 

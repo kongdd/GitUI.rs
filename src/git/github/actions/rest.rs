@@ -10,15 +10,21 @@ use crate::git::ssh::Connection;
 
 #[derive(Debug)]
 pub struct CheckAccessError {
-    pub desktop: bool,
-    pub limited: bool,
+    desktop: bool,
+    retry_at: Option<i64>,
     reason: &'static str,
+}
+
+impl CheckAccessError {
+    pub fn reset_at(error: &anyhow::Error) -> Option<i64> {
+        error.downcast_ref::<Self>()?.retry_at
+    }
 }
 
 impl std::fmt::Display for CheckAccessError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let action = if self.desktop {
-            "Open GitUI on the Mac to approve access."
+            "Open the latest GitUI on the Mac and check desktop `gh auth status`."
         } else {
             "Check `gh auth status` in the SSH session."
         };
@@ -44,21 +50,34 @@ pub(super) fn auth_failure(error: &anyhow::Error) -> bool {
 
 pub(super) fn checks(ssh: &Connection, slug: &str, oid: &str) -> Result<CiChecks> {
     ensure!(oid.len() == 40 && oid.bytes().all(|b| b.is_ascii_hexdigit()), "Invalid commit ID");
-    read_pages(|page| ssh.check_fallback(slug, oid, &page.to_string()))
+    let result = read_pages(|page| ssh.check_fallback(slug, oid, page));
+    if let Err(error) = &result
+        && let Some(at) = CheckAccessError::reset_at(error)
+    {
+        ssh.anonymous_reset.fetch_max(at, std::sync::atomic::Ordering::Relaxed);
+    }
+    result
 }
 
-fn unavailable(system: &str, code: &str) -> anyhow::Error {
+fn unavailable(system: &str, response: &str) -> anyhow::Error {
+    let (code, reset) = response.split_once(' ').unwrap_or((response, ""));
+    let retry_at = matches!(code, "403" | "429").then(|| {
+        let now = chrono::Utc::now().timestamp();
+        reset.parse().ok().filter(|at| (now + 1..=now + 3600).contains(at)).unwrap_or(now + 60)
+    });
     let reason = match code {
         "403" | "429" => "Anonymous GitHub API quota exhausted or access denied.",
-        "404" => "Repository not public or commit not found.",
+        "404" => "Anonymous access unavailable. Check the repository and commit.",
+        "relay" => "The Mac could not read GitHub checks.",
         "no-curl" => "Install curl on the SSH host to read public checks.",
         "network" => "Cannot reach the GitHub API from the SSH host.",
         _ => "GitHub could not return public checks.",
     };
     CheckAccessError {
         reason,
-        desktop: system == "Darwin" && matches!(code, "401" | "403" | "404" | "429" | "no-curl"),
-        limited: matches!(code, "403" | "429"),
+        desktop: system == "Darwin"
+            && matches!(code, "401" | "403" | "404" | "429" | "no-curl" | "relay"),
+        retry_at,
     }
     .into()
 }

@@ -310,26 +310,31 @@ esac
 "#).unwrap();
     fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(query.checks(&head).unwrap().summary().unwrap().passed, 1);
+    #[cfg(target_os = "macos")]
+    {
+        let response = fake_checks_relay(&root, "error Darwin relay");
+        assert_eq!(query.checks(&head).unwrap().summary().unwrap().passed, 1);
+        assert_eq!(response.join().unwrap(), format!("fork/app {head}\n"));
+
+        fs::write(&curl, "#!/bin/sh\nprintf '%s' '{}|404'\n").unwrap();
+        let response = fake_checks_relay(&root, "error Darwin relay");
+        let error = query.checks(&head).unwrap_err();
+        assert!(error.to_string().contains("Mac could not read GitHub checks"));
+        response.join().unwrap();
+    }
     fs::write(&curl, "#!/bin/sh\nprintf '%s' '{}|403'\n").unwrap();
     let error = query.checks(&head).unwrap_err();
     assert!(error.to_string().contains("on lab"));
     assert!(error.to_string().contains("quota exhausted"));
 
+    // A second batch should not spend more anonymous requests, even on another SHA.
+    fs::write(&curl, "#!/bin/sh\nexit 1\n").unwrap();
+    let error = query.checks(&"a".repeat(40)).unwrap_err();
+    assert!(error.to_string().contains("quota exhausted"));
+
     #[cfg(target_os = "macos")]
     {
-        use std::io::{BufRead, BufReader, Write};
-        use std::os::unix::net::UnixListener;
-
-        let dir = root.join(".config/gitui/ssh-checks");
-        fs::create_dir_all(&dir).unwrap();
-        let listener = UnixListener::bind(dir.join("socket")).unwrap();
-        let response = std::thread::spawn(move || {
-            let (mut client, _) = listener.accept().unwrap();
-            let mut request = String::new();
-            BufReader::new(&client).read_line(&mut request).unwrap();
-            writeln!(client, r#"gitui-ci:"Empty""#).unwrap();
-            request
-        });
+        let response = fake_checks_relay(&root, r#"gitui-ci:"Empty""#);
         // A working authenticated gh takes precedence even when a relay is present.
         fs::remove_file(&denied).unwrap();
         assert_eq!(query.checks(&head).unwrap().summary().unwrap().total, 2);
@@ -344,6 +349,25 @@ esac
         query.checks(&head).unwrap().summary(),
         Some(CiSummary { status: CiStatus::Failed, pending: false, passed: 1, total: 2 }),
     );
+}
+
+#[cfg(target_os = "macos")]
+fn fake_checks_relay(root: &Path, reply: &'static str) -> std::thread::JoinHandle<String> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+
+    let dir = root.join(".config/gitui/ssh-checks");
+    fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("socket");
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        let mut request = String::new();
+        BufReader::new(&client).read_line(&mut request).unwrap();
+        writeln!(client, "{reply}").unwrap();
+        fs::remove_file(socket).unwrap();
+        request
+    })
 }
 
 #[test]
