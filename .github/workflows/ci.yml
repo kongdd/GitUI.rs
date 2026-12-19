@@ -64,11 +64,33 @@ jobs:
         run: git config --global core.autocrlf false
       - name: Run tests
         run: cargo test --workspace --all-targets --no-fail-fast
-      - name: Build release
-        run: cargo build --locked --release --features trial
+      - name: Use the original v0.1.0 trial binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.1.0 --pattern gitui.exe --dir target/release
+          if ((Get-FileHash target/release/gitui.exe).Hash -ne '5a3df82611f21ab83df7a6df6f7e13d2198da45916a5bdd38b79f3db649c3827') {
+            throw 'The Windows executable does not match the published v0.1.0 asset.'
+          }
+      - name: Package and test Windows installer
+        id: installer
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $packages = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages
+          $version = ($packages | Where-Object name -eq 'gitui-rs').version
+          $object = Join-Path $env:RUNNER_TEMP 'GitUI.wixobj'
+          $msi = Join-Path $env:RUNNER_TEMP "GitUI-v$version-trial-windows-x64.msi"
+          candle.exe -arch x64 "-dVersion=$version" -out $object scripts/windows/GitUI.wxs
+          light.exe -out $msi $object
+          ./tests/packaging/windows.ps1 -Msi $msi -Version $version
+          "msi=$msi" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GitUI-Windows-x64-Installer
+          path: ${{ steps.installer.outputs.msi }}
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: GitUI-Windows-x64
-          path: |
-            target/release/gitui.exe
+          path: target/release/gitui.exe
           if-no-files-found: error
