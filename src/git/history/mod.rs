@@ -293,7 +293,7 @@ impl Repository {
                     head == Some(id) && !value.trim().is_empty(),
                     "Select HEAD and enter a commit message."
                 );
-                self.run(["commit", "--amend", "--only", "-m", value])?
+                return self.run_commit(&["commit", "--amend", "--only", "-m", value]);
             }
             CommitAction::Reset(mode) => {
                 ensure!(branch.is_some(), "No current branch to reset.");

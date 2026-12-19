@@ -150,7 +150,15 @@ impl Repository {
         } else {
             args.extend(["-m", message]);
         }
-        self.run(args)?;
+        self.run_commit(&args)
+    }
+
+    fn run_commit(&self, args: &[&str]) -> Result<()> {
+        let output = match &self.ssh {
+            Some(ssh) => ssh.git_commit(&self.root, args)?,
+            None => self.output(args)?,
+        };
+        finish(output, false)?;
         Ok(())
     }
 

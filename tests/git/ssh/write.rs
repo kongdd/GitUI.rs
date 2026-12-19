@@ -1,7 +1,9 @@
 use super::*;
 use crate::git::{
     Change, ChangeSide, CommitMode, HunkAction, RefGroup,
-    history::{BranchAction, BranchDelete, HistoryEdit, HistoryOperation, history_edits},
+    history::{
+        BranchAction, BranchDelete, CommitAction, HistoryEdit, HistoryOperation, history_edits,
+    },
     text,
 };
 
@@ -122,15 +124,27 @@ fn moves_a_committed_addition_to_staged_over_ssh() {
 
 #[test]
 fn ssh_commits_use_remote_hooks_and_support_amend_and_no_verify() {
-    let (_temp, repo) = worktree();
+    let (temp, repo) = worktree();
+    let bin = temp.path().join(".local/bin");
     let hooks = repo.root().join(".git/hooks");
-    fs::create_dir_all(&hooks).unwrap();
-    let hook = hooks.join("pre-commit");
-    fs::write(&hook, "#!/bin/sh\necho 'rejected by remote hook' >&2\nexit 1\n").unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
-    let before = repo.head_id().unwrap();
-    assert!(repo.commit("rejected").unwrap_err().to_string().contains("rejected by remote hook"));
-    assert_eq!(repo.head_id().unwrap(), before);
+    for (path, script) in [
+        (bin.join("gitui-test-hook-tool"), "#!/bin/sh\necho 'rejected by remote tool'\nexit 1\n"),
+        (hooks.join("pre-commit"), "#!/bin/sh\nexec gitui-test-hook-tool\n"),
+    ] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let before = repo.head_id().unwrap().unwrap();
+    for mode in [CommitMode::Normal, CommitMode::Amend] {
+        let error = repo.commit_with_mode(mode, "rejected").unwrap_err();
+        assert!(error.to_string().contains("rejected by remote tool"), "{error}");
+    }
+    let error = repo
+        .act_on_commit(CommitAction::EditMessage, &before, Some(&before), Some("main"), "rejected")
+        .unwrap_err();
+    assert!(error.to_string().contains("rejected by remote tool"), "{error}");
+    assert_eq!(repo.head_id().unwrap().as_deref(), Some(before.as_str()));
     assert_eq!(
         repo.changes().unwrap().iter().filter(|change| change.area == Area::Staged).count(),
         1

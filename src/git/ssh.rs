@@ -33,7 +33,8 @@ pub use warm::WarmHost;
 mod windows;
 
 // Non-interactive SSH shells often omit user tools and Homebrew from PATH.
-const GH_PATH: &str = r#"export PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"; "#;
+const TOOL_PATH: &str =
+    r#"export PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"; "#;
 
 const SSH_OPTIONS: &[&str] = &[
     "-T",
@@ -446,6 +447,11 @@ done
         ssh_output(&mut command, SSH_TIMEOUT)
     }
 
+    pub(super) fn git_commit(&self, root: &Path, args: &[&str]) -> Result<Output> {
+        let script = [TOOL_PATH, r#"exec git "$@""#].concat();
+        ssh_output(&mut self.git_command(root, args, script)?, SSH_TIMEOUT)
+    }
+
     pub(super) fn git_limited(
         &self,
         directory: &Path,
@@ -494,7 +500,7 @@ unset GH_DEBUG
 export GH_HOST=github.com GH_PROMPT_DISABLED=1
 exec gh "$@"
 "#;
-        let mut command = self.command(&args.map(OsString::from), [GH_PATH, script].concat())?;
+        let mut command = self.command(&args.map(OsString::from), [TOOL_PATH, script].concat())?;
         ssh_output(&mut command, SSH_TIMEOUT)
     }
 
@@ -502,7 +508,7 @@ exec gh "$@"
         let script = include_str!("ssh/checks.sh").replace('\r', "");
         let reset = self.anonymous_reset.load(std::sync::atomic::Ordering::Relaxed);
         let args = [slug.into(), oid.into(), page.to_string().into(), reset.to_string().into()];
-        let mut command = self.command(&args, [GH_PATH, &script].concat())?;
+        let mut command = self.command(&args, [TOOL_PATH, &script].concat())?;
         let bytes = finish(ssh_output(&mut command, SSH_TIMEOUT)?, false)?;
         Ok(String::from_utf8(bytes)?.trim().to_owned())
     }
@@ -520,7 +526,7 @@ exec git -c 'credential.https://github.com.helper=!lookup() {
     GH_HOST=github.com GH_PROMPT_DISABLED=1 GH_DEBUG= gh auth git-credential get
 }; lookup' "$@"
 "#;
-        let mut command = self.git_command(directory, args, [GH_PATH, script].concat())?;
+        let mut command = self.git_command(directory, args, [TOOL_PATH, script].concat())?;
         ssh_output(&mut command, CLONE_TIMEOUT)
     }
 
