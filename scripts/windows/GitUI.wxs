@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="GitUI Trial (x64)" Language="1033"
+           Version="$(var.Version)" Manufacturer="KongDD"
+           UpgradeCode="C8ECA270-A7CE-4ABD-9863-B13E07638B9A">
+    <Package InstallerVersion="500" InstallScope="perUser" Compressed="yes" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of GitUI is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramMenuFolder" />
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="INSTALLFOLDER" Name="GitUI Trial">
+          <Component Id="GitUI" Guid="10847758-636C-41E8-913E-022EAB29AC57" Win64="yes">
+            <File Id="GitUIExe" Name="gitui.exe" Source="target\release\gitui.exe" />
+            <Shortcut Id="StartMenuGitUI" Directory="ProgramMenuFolder" Name="GitUI Trial"
+                      Target="[#GitUIExe]" WorkingDirectory="INSTALLFOLDER" />
+            <Environment Id="GitUIPath" Name="PATH" Action="set" Part="first"
+                         Value="[INSTALLFOLDER]" />
+            <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+            <RegistryValue Root="HKCU" Key="Software\GitUI\Installer" Name="TrialX64"
+                           Type="integer" Value="1" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="GitUITrial" Title="GitUI Trial" Level="1">
+      <ComponentRef Id="GitUI" />
+    </Feature>
+  </Product>
+</Wix>

@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: ['**']
   pull_request:
   workflow_dispatch:
 
@@ -55,20 +56,4 @@ jobs:
       - run: python3 -I tests/git/ssh/trash.py src/git/ssh/trash.py
 
   windows:
-    name: Test (Windows x64)
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Keep Git fixture line endings unchanged
-        run: git config --global core.autocrlf false
-      - name: Run tests
-        run: cargo test --workspace --all-targets --no-fail-fast
-      - name: Build release
-        run: cargo build --locked --release --features trial
-      - uses: actions/upload-artifact@v4
-        with:
-          name: GitUI-Windows-x64
-          path: |
-            target/release/gitui.exe
-          if-no-files-found: error
+    uses: ./.github/workflows/windows.yml

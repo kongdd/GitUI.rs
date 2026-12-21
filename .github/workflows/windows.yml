@@ -1,0 +1,53 @@
+name: Windows x64
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check package version
+        id: package
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $packages = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages
+          $version = ($packages | Where-Object name -eq 'gitui-rs').version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME does not match Cargo.toml version $version."
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Keep Git fixture line endings unchanged
+        run: git config --global core.autocrlf false
+      - name: Run tests
+        run: cargo test --locked --workspace --all-targets --no-fail-fast
+      - name: Build trial release
+        run: cargo build --locked --release --features trial
+      - name: Package and test Windows installer
+        id: installer
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $object = Join-Path $env:RUNNER_TEMP 'GitUI.wixobj'
+          $msi = Join-Path $env:RUNNER_TEMP "GitUI-v${env:VERSION}-trial-windows-x64.msi"
+          candle.exe -arch x64 "-dVersion=$env:VERSION" -out $object scripts/windows/GitUI.wxs
+          light.exe -out $msi $object
+          ./tests/packaging/windows.ps1 -Msi $msi -Version $env:VERSION
+          "msi=$msi" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GitUI-Windows-x64-Installer
+          path: ${{ steps.installer.outputs.msi }}
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GitUI-Windows-x64
+          path: target/release/gitui.exe
+          if-no-files-found: error

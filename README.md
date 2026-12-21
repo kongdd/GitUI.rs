@@ -81,14 +81,19 @@ gitui mac:projects/app      # SSH 远端仓库
 
 ### Windows x64
 
-装好 [Git for Windows](https://gitforwindows.org/) 并把 `git.exe` 加进 PATH，从 CI 产物 `GitUI-Windows-x64` 下载 `gitui.exe` 并加入 PATH：
+先安装 [Git for Windows](https://gitforwindows.org/)，并确保 `git.exe` 在 PATH 中。双击 `GitUI-v<版本>-trial-windows-x64.msi`，无需管理员权限。安装后可从「开始」菜单打开 GitUI，也可在新开的终端中运行：
 
 ```bat
-gitui C:\path\to\repo
-gitui ssh://user@host:2222/srv/repo
+gitui.exe --version
+gitui.exe C:\path\to\repo
+gitui.exe ssh://user@host:2222/srv/repo
 ```
 
+如果下载的是便携版 `gitui.exe`，可直接双击；要在任意目录使用该命令，请把它所在的目录加入 PATH。
+
 用 **Ctrl** 代替 ⌘。
+
+**发布流程**：更新 `Cargo.toml` 和 `Cargo.lock` 的版本后，在 `main` 的发布提交上推送对应的 `vX.Y.Z` 标签。Release CI 会构建 Windows x64 试用版，验证 MSI 安装、PATH 和卸载，再将 MSI 和便携版 EXE 发布到 GitHub Releases。macOS 试用版 DMG 仍在本机用 KongDD 证书签名并上传到同一 Release。
 
 ### VS Code 扩展
 
