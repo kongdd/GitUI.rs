@@ -372,6 +372,32 @@ fn amends_with_the_previous_full_message_and_bypasses_hooks_only_on_request() {
 }
 
 #[test]
+fn commit_explains_rustfmt_hook_failures_and_keeps_plain_diagnostics() {
+    let dir = init();
+    let root = dir.path();
+    let repo = Repository::open(root).unwrap();
+    let hook = root.join(".git/hooks/pre-commit");
+    git(root, &["config", "core.hooksPath", ".git/hooks"]);
+    fs::write(root.join("note.txt"), "staged\n").unwrap();
+    git(root, &["add", "note.txt"]);
+
+    for (output, expected) in [
+        (
+            r"Diff in /tmp/explorer-fmt/src/main.rs:42:\n\033[31m- 原文\033(B\033[m\n\033[32m+ 新文\033(B\033[m\n",
+            "Rust formatting check failed. Run cargo fmt, stage the formatting changes, and retry the commit.\n\nDiff in /tmp/explorer-fmt/src/main.rs:42:\n- 原文\n+ 新文",
+        ),
+        (r"\033[31mRejected by a different hook\033(B\033[m\n", "Rejected by a different hook"),
+    ] {
+        fs::write(&hook, format!("#!/bin/sh\nprintf '%b' '{output}'\nexit 1\n")).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(repo.commit("Attempt commit").unwrap_err().to_string(), expected);
+    }
+    assert_eq!(repo.head_id().unwrap(), None);
+    assert_eq!(git(root, &["diff", "--cached", "--name-only"]), b"note.txt\n");
+}
+
+#[test]
 fn counts_untracked_text_and_empty_files_but_not_binary_files() {
     let dir = init();
     let root = dir.path();

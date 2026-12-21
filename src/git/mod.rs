@@ -158,8 +158,7 @@ impl Repository {
             Some(ssh) => ssh.git_commit(&self.root, args)?,
             None => self.output(args)?,
         };
-        finish(output, false)?;
-        Ok(())
+        finish(output, false).map(|_| ()).map_err(commit_error)
     }
 
     fn has_head(&self) -> Result<bool> {
@@ -254,6 +253,42 @@ fn git_command(directory: &Path) -> Command {
     let mut command = crate::process::command("git");
     command.current_dir(directory).args(GIT_OPTIONS).env("GIT_TERMINAL_PROMPT", "0");
     command
+}
+
+fn commit_error(error: anyhow::Error) -> anyhow::Error {
+    let detail = plain_terminal_text(&error.to_string());
+    let rustfmt_diff = detail.lines().any(|line| {
+        line.strip_prefix("Diff in ")
+            .and_then(|line| line.strip_suffix(':'))
+            .and_then(|line| line.rsplit_once(':'))
+            .is_some_and(|(path, line)| path.ends_with(".rs") && line.parse::<u32>().is_ok())
+    });
+    if rustfmt_diff {
+        anyhow::anyhow!(
+            "Rust formatting check failed. Run cargo fmt, stage the formatting changes, and retry the commit.\n\n{detail}"
+        )
+    } else {
+        anyhow::anyhow!(detail)
+    }
+}
+
+fn plain_terminal_text(text: &str) -> String {
+    let mut chars = text.chars().peekable();
+    let mut plain = String::with_capacity(text.len());
+    while let Some(ch) = chars.next() {
+        if ch != '\x1b' {
+            plain.push(ch);
+            continue;
+        }
+        let (body, end) = if chars.next_if_eq(&'[').is_some() {
+            (' '..='?', '@'..='~') // CSI, e.g. SGR colors
+        } else {
+            (' '..='/', '0'..='~') // ESC sequence, e.g. (B charset reset
+        };
+        while chars.next_if(|ch| body.contains(ch)).is_some() {}
+        chars.next_if(|ch| end.contains(ch));
+    }
+    plain
 }
 
 fn finish(output: Output, allow_diff: bool) -> Result<Vec<u8>> {
