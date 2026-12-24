@@ -5,6 +5,7 @@
 *.vsix
 dev
 *lock*
+!/Cargo.lock
 !/vscode/package-lock.json
 /vscode/dist/
 /vscode/node_modules/
