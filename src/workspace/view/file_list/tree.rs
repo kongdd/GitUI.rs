@@ -276,7 +276,7 @@ impl Workspace {
         let target = folder.clone();
         let indent = self.settings.tree_indent();
         let name = title(entry.depth + 1, Some(expanded), indent)
-            .child(icons::directory(&folder.path, expanded))
+            .child(icons::directory(&folder.path))
             .child(div().truncate().child(entry.label.clone()))
             .tooltip({
                 let path = folder.path.display().to_string();

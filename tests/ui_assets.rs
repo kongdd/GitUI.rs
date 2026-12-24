@@ -5,6 +5,20 @@ use gpui_component::{IconName, IconNamed};
 use gpui_kit_assets::Assets;
 
 #[test]
+fn file_tree_icons_rasterize() {
+    let renderer = SvgRenderer::new(Arc::new(Assets));
+    for entry in std::fs::read_dir("assets/vscode-icons").unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "svg") {
+            let svg = std::fs::read(&path).unwrap();
+            let image = renderer.render_single_frame(&svg, 1.).unwrap();
+            let pixels = image.as_bytes(0).unwrap().as_chunks::<4>().0;
+            assert!(pixels.iter().any(|p| p[3] > 0), "{}", path.display());
+        }
+    }
+}
+
+#[test]
 fn ai_sparkles_rasterize_in_both_colors() {
     let svg = include_bytes!("../assets/icons/sparkles.svg");
     let image = SvgRenderer::new(Arc::new(Assets)).render_single_frame(svg, 2.).unwrap();
