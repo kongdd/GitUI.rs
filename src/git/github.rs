@@ -5,6 +5,10 @@ use url::Url;
 
 pub mod actions;
 
+#[cfg(test)]
+#[path = "../../tests/git/github_cli.rs"]
+mod tests;
+
 use super::{Repository, finish, git_command, ssh::Connection, text};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -68,10 +72,17 @@ impl Repository {
 }
 
 pub(super) fn gh_path() -> Result<PathBuf> {
-    // Finder-launched apps do not inherit the shell's Homebrew PATH.
-    env::split_paths(&env::var_os("PATH").unwrap_or_default())
-        .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
-        .filter(|dir| dir.is_absolute())
+    #[cfg(unix)]
+    let dirs = env::split_paths(crate::process::tool_path());
+    #[cfg(windows)]
+    let path = env::var_os("PATH").unwrap_or_default();
+    #[cfg(windows)]
+    let dirs = env::split_paths(&path).chain(
+        [("ProgramFiles", "GitHub CLI"), ("LOCALAPPDATA", r"Microsoft\WinGet\Links")]
+            .into_iter()
+            .filter_map(|(var, dir)| Some(PathBuf::from(env::var_os(var)?).join(dir))),
+    );
+    dirs.filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(if cfg!(windows) { "gh.exe" } else { "gh" }))
         .find(|path| {
             path.metadata().is_ok_and(|meta| {

@@ -1,7 +1,10 @@
 //! launchd owns the socket. Only an incoming request needs a GitUI process.
 use std::{
     fs, io,
-    os::{fd::FromRawFd, unix::net::UnixListener},
+    os::{
+        fd::FromRawFd,
+        unix::{fs::MetadataExt, net::UnixListener},
+    },
     path::Path,
     process::Command,
 };
@@ -21,7 +24,7 @@ pub(super) fn register(home: &Path, socket: &Path) -> Result<bool> {
     let service = format!("{domain}/{LABEL}");
     let agents = home.join("Library/LaunchAgents");
     let path = agents.join(format!("{LABEL}.plist"));
-    let xml = plist(socket.to_str().context("Invalid socket path")?);
+    let xml = plist(socket.to_str().context("Invalid socket path")?, &fs::metadata(PROGRAM)?);
     let changed = install(&path, &xml)?;
     let launchctl = || Command::new("/bin/launchctl");
     if launchctl().args(["print", &service]).output()?.status.success() {
@@ -50,10 +53,13 @@ fn install(path: &Path, xml: &str) -> Result<bool> {
     Ok(true)
 }
 
-fn plist(socket: &str) -> String {
+fn plist(socket: &str, executable: &fs::Metadata) -> String {
     let path = socket.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    // launchd can retain a stale code-signing requirement after replacing the binary.
+    let (inode, secs, nanos) = (executable.ino(), executable.mtime(), executable.mtime_nsec());
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
+<!-- Executable: {inode}:{secs}:{nanos} -->
 <plist version="1.0"><dict>
   <key>Label</key><string>{LABEL}</string>
   <key>ProgramArguments</key><array><string>{PROGRAM}</string><string>{ARG}</string></array>
@@ -88,3 +94,7 @@ pub(super) fn listener() -> Result<UnixListener> {
         listener.context("Expected one launchd socket")
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../../tests/github_actions/agent.rs"]
+mod tests;

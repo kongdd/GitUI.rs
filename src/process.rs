@@ -47,27 +47,32 @@ pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
 /// Finder-launched apps do not inherit the user's shell PATH, so git hooks
 /// would not find cargo and other tools.
 #[cfg(not(windows))]
-fn tool_path() -> &'static OsStr {
+pub(crate) fn tool_path() -> &'static OsStr {
     use std::{ffi::OsString, sync::OnceLock};
 
     static PATH: OnceLock<OsString> = OnceLock::new();
     PATH.get_or_init(|| {
         let app = std::env::var_os("PATH").unwrap_or_default();
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        join_tool_path(&[shell_path().as_deref().unwrap_or_default(), &app], home.as_deref())
+        let home = std::env::home_dir();
+        let shell = shell_path(home.as_deref());
+        join_tool_path(&[shell.as_deref().unwrap_or_default(), &app], home.as_deref())
     })
 }
 
 /// Login shells own the user's real PATH (Homebrew, rustup, asdf and so on).
 #[cfg(not(windows))]
-fn shell_path() -> Option<std::ffi::OsString> {
+fn shell_path(home: Option<&Path>) -> Option<std::ffi::OsString> {
     use std::{ffi::OsString, io::Read, process::Stdio, sync::mpsc, thread, time::Duration};
 
     const MARK: &str = "__GITUI_PATH__";
-    let shell = std::env::var_os("SHELL").filter(|shell| !shell.is_empty())?;
+    let shell = std::env::var_os("SHELL")
+        .filter(|shell| Path::new(shell).is_absolute() && Path::new(shell).is_file())
+        .or_else(account_shell)?;
     let script = format!(r#"printf '\n%s%s%s\n' "{MARK}" "$PATH" "{MARK}""#);
-    let mut child = Command::new(shell)
+    let mut child = Command::new(&shell)
         .args(["-ilc", &script])
+        .env("SHELL", &shell)
+        .envs(home.map(|home| ("HOME", home)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -86,6 +91,37 @@ fn shell_path() -> Option<std::ffi::OsString> {
     marked_path(&output?).map(OsString::from)
 }
 
+// Launch agents and desktop sessions may have no SHELL in their environment.
+#[cfg(unix)]
+fn account_shell() -> Option<std::ffi::OsString> {
+    use std::{ffi::CStr, mem::MaybeUninit, os::unix::ffi::OsStrExt, ptr};
+
+    let mut pwd = MaybeUninit::<libc::passwd>::uninit();
+    let mut buffer = [0; 16 * 1024];
+    let mut entry = ptr::null_mut();
+    // SAFETY: All output pointers refer to writable storage for the duration of the call.
+    let status = unsafe {
+        libc::getpwuid_r(
+            libc::geteuid(),
+            pwd.as_mut_ptr(),
+            buffer.as_mut_ptr(),
+            buffer.len(),
+            &mut entry,
+        )
+    };
+    if status != 0 || entry.is_null() {
+        return None;
+    }
+    // SAFETY: A successful lookup initialized entry and any non-null pw_shell string.
+    let shell = unsafe { (*entry).pw_shell };
+    if shell.is_null() {
+        return None;
+    }
+    // SAFETY: The shell string is NUL-terminated and its buffer is still alive.
+    let shell = OsStr::from_bytes(unsafe { CStr::from_ptr(shell) }.to_bytes());
+    Path::new(shell).is_absolute().then(|| shell.to_os_string())
+}
+
 #[cfg(not(windows))]
 fn marked_path(output: &str) -> Option<String> {
     const MARK: &str = "__GITUI_PATH__";
@@ -98,7 +134,8 @@ fn marked_path(output: &str) -> Option<String> {
 fn join_tool_path(sources: &[&OsStr], home: Option<&Path>) -> std::ffi::OsString {
     use std::{ffi::OsString, path::PathBuf};
 
-    const FALLBACK_DIRS: [&str; 3] = ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"];
+    const FALLBACK_DIRS: [&str; 5] =
+        ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/bin", "/bin"];
     const HOME_DIRS: [&str; 2] = [".cargo/bin", ".local/bin"];
 
     let mut paths: Vec<PathBuf> = Vec::new();
