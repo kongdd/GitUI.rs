@@ -7,7 +7,14 @@ fn finds_gh_when_the_desktop_path_omits_it() {
     const TEST: &str = "git::github::tests::finds_gh_when_the_desktop_path_omits_it";
     const EXPECTED: &str = "GITUI_TEST_EXPECTED_GH";
     if let Some(expected) = env::var_os(EXPECTED) {
-        assert_eq!(gh_path().unwrap(), PathBuf::from(expected));
+        let expected = PathBuf::from(expected);
+        #[cfg(windows)]
+        // Windows can reset ProgramFiles when starting the child, so set it here.
+        // SAFETY: Windows supports setting environment variables from multiple threads.
+        unsafe {
+            env::set_var("ProgramFiles", expected.ancestors().nth(2).unwrap());
+        }
+        assert_eq!(gh_path().unwrap(), expected);
         return;
     }
 
@@ -34,8 +41,6 @@ fn finds_gh_when_the_desktop_path_omits_it() {
         }
         child.env("SHELL", shell).env("HOME", dir.path()).env("GITUI_TEST_TOOLS", &tools);
     }
-    #[cfg(windows)]
-    child.env("ProgramFiles", dir.path());
 
     let output = child.output().unwrap();
     assert!(
