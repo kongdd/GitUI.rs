@@ -37,7 +37,55 @@ pub(super) enum ErrorPanel {
     History(usize),
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ErrorBanner {
+    Workspace,
+    Refresh,
+    Ci,
+}
+
+impl ErrorBanner {
+    pub(super) const ALL: [Self; 3] = [Self::Workspace, Self::Refresh, Self::Ci];
+}
+
 impl Workspace {
+    pub(super) fn error_message(&self, banner: ErrorBanner) -> Option<&str> {
+        match banner {
+            ErrorBanner::Workspace => self.error.as_deref(),
+            ErrorBanner::Refresh => self.tab().and_then(|tab| {
+                tab.refresh_error.as_deref().filter(|_| !tab.refresh_error_dismissed)
+            }),
+            ErrorBanner::Ci => self.tab()?.ci.issue(),
+        }
+    }
+
+    pub(super) fn dismiss_error_banner(&mut self, banner: ErrorBanner, cx: &mut Context<Self>) {
+        match banner {
+            ErrorBanner::Workspace => self.error = None,
+            ErrorBanner::Refresh => {
+                if let Some(tab) = self.tab_mut() {
+                    tab.refresh_error_dismissed = true;
+                }
+            }
+            ErrorBanner::Ci => {
+                if let Some(tab) = self.tab_mut() {
+                    tab.ci.dismiss_issue();
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn dismiss_top_error_banner(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(banner) =
+            ErrorBanner::ALL.into_iter().find(|&banner| self.error_message(banner).is_some())
+        else {
+            return false;
+        };
+        self.dismiss_error_banner(banner, cx);
+        true
+    }
+
     pub(super) fn command_failed(
         &mut self,
         tab_id: EntityId,

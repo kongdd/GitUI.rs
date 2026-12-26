@@ -2,7 +2,10 @@ use std::time::Duration;
 
 use async_channel::Receiver;
 use gitui_rs::git::github::actions::{CiChecks, CiStatus};
-use gpui::TestApp;
+use gpui::{MouseButton, TestApp, point, px, rgb};
+use tempfile::tempdir;
+
+use crate::workspace::tests::{commit_file, fills, open_workspace, repository, update};
 
 use super::{
     refresh::{retry_setup, wait_for_run},
@@ -96,6 +99,49 @@ fn stops_retrying_when_the_pushed_commit_has_no_workflows() {
         assert_eq!(status.unwrap(), CiChecks::Empty);
         assert_eq!(requests, 4);
     });
+}
+
+#[test]
+fn error_banner_closes_by_click_and_escape_without_resetting_ci_retries() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "content\n", "Initial commit");
+    let (_app, mut window) = open_workspace(dir.path(), vec![repo]);
+    let failure = || Err(anyhow::anyhow!("GitHub Actions quota exhausted"));
+    update(&mut window, |this, _, cx| {
+        this.ci_job = None;
+        this.error = Some("Another error".into());
+        let ci = &mut this.tab_mut().unwrap().ci;
+        for now in [0, 30, 90] {
+            ci.record("head", failure(), now);
+        }
+        cx.notify();
+    });
+
+    let color = rgb(0xfae6e8).into();
+    let [_, ci] = fills(&mut window, color).try_into().unwrap();
+    window.simulate_click(point(ci.right() - px(23.), ci.center().y), MouseButton::Left);
+    update(&mut window, |this, _, cx| {
+        let ci = &mut this.tab_mut().unwrap().ci;
+        assert_eq!(ci.poll_at("head", 90), Some(210));
+        ci.record("head", failure(), 210);
+        cx.notify();
+    });
+    assert_eq!(fills(&mut window, color).len(), 1);
+    window.simulate_keystroke("escape");
+    assert!(fills(&mut window, color).is_empty());
+
+    update(&mut window, |this, _, cx| {
+        let ci = &mut this.tab_mut().unwrap().ci;
+        ci.record("head", Ok(None), 510);
+        for now in [540, 570, 630] {
+            ci.record("head", failure(), now);
+        }
+        cx.notify();
+    });
+    assert_eq!(fills(&mut window, color).len(), 1);
+    window.simulate_keystroke("escape");
+    assert!(fills(&mut window, color).is_empty());
 }
 
 #[test]

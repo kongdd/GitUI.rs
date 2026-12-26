@@ -113,6 +113,7 @@ struct Tab {
     ai_error: Option<String>,
     ai_retry: Option<ai::DraftAction>,
     refresh_error: Option<String>,
+    refresh_error_dismissed: bool,
     failures: VecDeque<Failure>,
     open_groups: HashSet<&'static str>,
     closed_remotes: HashSet<String>,

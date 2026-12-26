@@ -1,9 +1,37 @@
 use super::chrome::{TOOLBAR_HEIGHT, compact_button};
 use super::{BORDER, MUTED, Workspace, column, row};
-use crate::workspace::{Command, ErrorPanel, Failure};
+use crate::workspace::{Command, ErrorPanel, Failure, errors::ErrorBanner};
 use gpui::{Context, Div, Window, div, prelude::*, px, relative, rgb};
+use gpui_component::button::ButtonVariants;
 
 impl Workspace {
+    pub(super) fn error_banners<'a>(
+        &'a self,
+        cx: &'a Context<Self>,
+    ) -> impl Iterator<Item = Div> + 'a {
+        ErrorBanner::ALL.into_iter().filter_map(move |banner| {
+            let message = self.error_message(banner)?;
+            Some(
+                row()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .bg(rgb(0xfae6e8))
+                    .child(div().flex_1().min_w_0().child(message.to_owned()))
+                    .child(
+                        compact_button(("dismiss-error", banner as usize), "Dismiss error", true)
+                            .ghost()
+                            .flex_shrink_0()
+                            .child("×")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.dismiss_error_banner(banner, cx);
+                            })),
+                    ),
+            )
+        })
+    }
+
     pub(super) fn error_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let panel = self.error_panel?;
         let failures = &self.tab()?.failures;

@@ -287,6 +287,7 @@ impl Tab {
             return false;
         }
         self.refresh_error = Some(message);
+        self.refresh_error_dismissed = false;
         true
     }
 

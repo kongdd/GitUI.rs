@@ -357,6 +357,7 @@ impl Tab {
             ai_error: None,
             ai_retry: None,
             refresh_error: None,
+            refresh_error_dismissed: false,
             failures: Default::default(),
             open_groups: HashSet::from(["Branches", "Remotes", "Tags"]),
             closed_remotes: HashSet::new(),

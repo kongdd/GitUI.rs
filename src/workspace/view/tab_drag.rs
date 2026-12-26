@@ -24,6 +24,13 @@ impl Render for WorkspaceWindow {
             .text_color(rgb(INK))
             .text_size(px(13.))
             .line_height(px(18.))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape"
+                    && this.0.update(cx, Workspace::dismiss_top_error_banner)
+                {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|this, _: &OpenRepository, window, cx| {
                 this.0.update(cx, |workspace, cx| workspace.choose(window, cx));
             }))

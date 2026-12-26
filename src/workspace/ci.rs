@@ -27,6 +27,7 @@ pub(super) struct CiBadges {
     target: Option<CiTarget>,
     by_commit: HashMap<String, CiBadge>,
     setup_error: Option<String>,
+    dismissed_issue: Option<String>,
     errors: BTreeMap<String, CiFailure>,
     pushed: Option<String>,
     refresh: Option<Sender<String>>,
@@ -117,6 +118,7 @@ impl CiBadges {
 
     fn clear(&mut self) {
         self.setup_error = None;
+        self.dismissed_issue = None;
         self.target = None;
         self.pushed = None;
         self.errors.clear();
@@ -133,6 +135,7 @@ impl CiBadges {
         let ids: HashSet<_> = commits.iter().map(|commit| commit.id.as_str()).collect();
         self.by_commit.retain(|id, _| ids.contains(id.as_str()));
         self.errors.retain(|id, _| ids.contains(id.as_str()));
+        self.reset_issue_dismissal();
         if self.pushed.as_deref().is_some_and(|id| !ids.contains(id)) {
             self.pushed = None;
         }
@@ -164,10 +167,28 @@ impl CiBadges {
         force
     }
 
-    pub(super) fn issue(&self) -> Option<&String> {
-        self.setup_error.as_ref().or_else(|| {
-            self.errors.values().find(|error| error.attempts >= 3).map(|error| &error.message)
+    pub(super) fn issue(&self) -> Option<&str> {
+        self.current_issue().filter(|issue| Some(*issue) != self.dismissed_issue.as_deref())
+    }
+
+    pub(super) fn dismiss_issue(&mut self) {
+        self.dismissed_issue = self.current_issue().map(str::to_owned);
+    }
+
+    fn current_issue(&self) -> Option<&str> {
+        self.setup_error.as_deref().or_else(|| {
+            self.errors
+                .values()
+                .find(|error| error.attempts >= 3)
+                .map(|error| error.message.as_str())
         })
+    }
+
+    fn reset_issue_dismissal(&mut self) {
+        if self.dismissed_issue.is_some() && self.current_issue() != self.dismissed_issue.as_deref()
+        {
+            self.dismissed_issue = None;
+        }
     }
 
     fn apply(
@@ -197,8 +218,7 @@ impl CiBadges {
     }
 
     fn record(&mut self, id: &str, result: anyhow::Result<Option<CiBadge>>, now: i64) -> bool {
-        let mut previous = self.by_commit.get_mut(id);
-        if let Some(badge) = previous.as_deref_mut() {
+        if let Some(badge) = self.by_commit.get_mut(id) {
             badge.poll = badge.poll.and_then(|poll| poll.advance(now));
         }
         let result = match result {
@@ -210,20 +230,24 @@ impl CiBadges {
             }
         };
         let recovered = self.errors.remove(id).is_some();
+        if recovered {
+            self.reset_issue_dismissal();
+        }
         let Some(mut badge) = result else {
             return self.by_commit.remove(id).is_some() || recovered;
         };
+        let previous = self.by_commit.get(id);
         badge.poll = if badge.summary.pending {
             Some(CiPoll::pending(now))
         } else if self.pushed.as_deref() == Some(id)
-            || previous.as_ref().is_some_and(|badge| badge.summary.pending)
+            || previous.is_some_and(|badge| badge.summary.pending)
         {
             // Providers such as Codecov can publish checks after the workflow has finished.
             CiPoll::recheck(now, CI_RECHECK_DELAYS)
         } else {
-            previous.as_ref().and_then(|badge| badge.poll)
+            previous.and_then(|badge| badge.poll)
         };
-        if previous.as_deref() == Some(&badge) {
+        if previous == Some(&badge) {
             return recovered;
         }
         self.by_commit.insert(id.to_owned(), badge);

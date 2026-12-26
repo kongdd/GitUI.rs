@@ -88,13 +88,7 @@ impl Render for Workspace {
                 this.step_file(FileDirection::Next, window, cx)
             }))
             .when_some(self.tree(), |root, tree| root.child(self.toolbar(tree, window, cx)))
-            .children(
-                self.error
-                    .iter()
-                    .chain(self.tab().and_then(|tab| tab.refresh_error.as_ref()))
-                    .chain(self.tab().and_then(|tab| tab.ci.issue()))
-                    .map(|error| div().p_2().bg(rgb(0xfae6e8)).child(error.clone())),
-            )
+            .children(self.error_banners(cx))
             .child(match self.tree() {
                 Some(tree) => div()
                     .relative()
