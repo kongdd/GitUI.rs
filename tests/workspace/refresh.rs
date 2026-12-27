@@ -4,7 +4,7 @@ use gitui_rs::git::{Area, Change, ChangedFile, RefreshScope, Repository};
 use tempfile::tempdir;
 
 use super::{Catalog, Page, Refresh, Worktree, watch_ssh};
-use crate::workspace::tests::{commit_file, inspect, open_workspace, repository, update};
+use crate::workspace::tests::{commit_file, git, inspect, open_workspace, repository, update};
 
 #[test]
 fn ssh_first_page_shows_changes_without_history_or_line_counts() {
@@ -37,9 +37,12 @@ fn ssh_initial_history_and_stats_load_even_when_polling_is_off() {
     let repo = inspect(&window, |this, _| this.tree().unwrap().repo.clone());
     let catalog = Catalog::new(repo.status_paths().unwrap(), Default::default());
     update(&mut window, move |this, _, cx| {
-        this.replace_tree(Worktree::from_catalog(repo.clone(), catalog));
+        let tab = this.replace_tree(Worktree::from_catalog(repo.clone(), catalog));
+        tab.fresh_ssh_status = true;
+        let initial = tab.ssh_initial_refresh();
+        assert!(initial.is_none());
         this.watch = Some(cx.spawn(async move |this, cx| {
-            watch_ssh(this, cx, repo, Some(Refresh::SshInitial), None).await.unwrap();
+            watch_ssh(this, cx, repo, initial, None).await.unwrap();
         }));
     });
     app.run_until_parked();
@@ -84,7 +87,7 @@ fn ssh_reactivation_refreshes_files_once_without_polling_or_blocking() {
 }
 
 #[test]
-fn ssh_history_reuses_the_first_scan_only_once() {
+fn ssh_clean_first_page_shows_head_before_history_and_rescans_on_retry() {
     let dir = tempdir().unwrap();
     let root = repository(&dir.path().join("repo"));
     commit_file(&root, "before\n", "Initial file");
@@ -94,18 +97,43 @@ fn ssh_history_reuses_the_first_scan_only_once() {
     let repo = Repository::open(&root).unwrap();
     let catalog = Catalog::new(repo.status_paths().unwrap(), Default::default());
     fs::write(root.join("late.txt"), "new change").unwrap();
-    update(&mut window, move |this, _, _| {
+    update(&mut window, move |this, _, cx| {
         let tab = this.replace_tree(Worktree::from_catalog(repo.clone(), catalog));
+        tab.provisional_page = true;
         tab.fresh_ssh_status = true;
         let first = tab.ssh_initial_refresh().unwrap();
-        let catalog = &tab.tree.catalog;
-        let history = catalog.refresh(&repo, &first).unwrap();
+        let catalog = tab.tree.catalog.clone();
+        let head = catalog.refresh(&repo, &first).unwrap();
+        assert!(!head.history_loaded);
+        assert!(std::sync::Arc::ptr_eq(&head.status, &catalog.status));
+        tab.apply_refresh(head, &first, cx);
+        assert!(tab.tree.page == Page::Commit(0));
+        assert_eq!(tab.tree.commit_files[0].path, Path::new("file.txt"));
+        let history = tab.tree.catalog.refresh_history(&repo, None).unwrap();
         assert!(history.history_loaded);
         assert!(std::sync::Arc::ptr_eq(&history.status, &catalog.status));
         let retry = tab.ssh_initial_refresh().unwrap();
         let current = tab.tree.catalog.refresh(&repo, &retry).unwrap();
         assert_eq!(current.status.changes[0].file.path, Path::new("late.txt"));
     });
+}
+
+#[test]
+fn new_branch_waits_for_its_own_head_before_amend() {
+    let dir = tempdir().unwrap();
+    let root = repository(&dir.path().join("repo"));
+    commit_file(&root, "before\n", "Initial file");
+    let repo = Repository::open(&root).unwrap();
+    let previous = Catalog::load(&repo, Default::default(), None).unwrap();
+    git(&root, &["switch", "-c", "topic"]);
+    commit_file(&root, "after\n", "Topic commit");
+
+    let first = previous.refresh(&repo, &Refresh::Paths).unwrap();
+    assert_eq!(first.status.branch, "topic");
+    assert!(first.status_pending);
+    let current = first.refresh_history(&repo, None).unwrap();
+    assert!(!current.status_pending);
+    assert_eq!(current.head, repo.head_id().unwrap());
 }
 
 #[test]

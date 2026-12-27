@@ -37,6 +37,21 @@ fn find(repo: &Repository, path: &str, area: Area) -> Change {
 }
 
 #[test]
+fn status_paths_matches_the_branch_header_before_and_after_checkout() {
+    let dir = init();
+    let root = dir.path();
+    let repo = Repository::open(root).unwrap();
+    let check =
+        || assert_eq!(repo.status_paths().unwrap().branch, repo.status_header().unwrap().branch);
+    check();
+    git(root, &["commit", "--allow-empty", "-m", "first"]);
+    git(root, &["checkout", "-b", "topic", "--track", "main"]);
+    check();
+    git(root, &["checkout", "--detach"]);
+    check();
+}
+
+#[test]
 fn head_summary_distinguishes_unborn_detached_and_missing_commits() {
     let dir = init();
     let root = dir.path();

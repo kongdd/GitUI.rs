@@ -50,78 +50,95 @@ impl Catalog {
         previous: Option<&Self>,
         read_status: fn(&Repository) -> Result<Status>,
     ) -> Result<Self> {
-        let mut catalog = if repo.is_local() {
-            std::thread::scope(|scope| {
-                let worker = scope.spawn(|| read_status(repo));
-                Self::load_metadata(repo, filter, || {
-                    worker.join().expect("status worker panicked").map(Arc::new)
-                })
-            })?
-        } else {
-            Self::load_metadata(repo, filter, || read_status(repo).map(Arc::new))?
+        let catalog = Self::load_metadata(repo, filter, || read_status(repo).map(Arc::new))?;
+        catalog.with_history(repo, previous)
+    }
+
+    pub(super) fn refresh_history(
+        &self,
+        repo: &Repository,
+        preloaded: Option<&Self>,
+    ) -> Result<Self> {
+        let previous = if self.history_loaded { Some(self) } else { preloaded };
+        let load = || {
+            Self::load_metadata(repo, self.filter.clone(), || Ok(self.status.clone()))?
+                .with_history(repo, previous)
         };
+        if repo.is_local() { load() } else { LoadPhase::History.measure(load) }
+    }
+
+    fn with_history(mut self, repo: &Repository, previous: Option<&Self>) -> Result<Self> {
         // A tab switch must rescan the worktree, but usually the history has not moved.
         if let Some(cached) = previous.filter(|cached| {
             cached.history_loaded
-                && cached.filter == catalog.filter
-                && cached.locations == catalog.locations
+                && cached.filter == self.filter
+                && cached.locations == self.locations
         }) && cached.head == repo.head_id()?
             && *cached.shallow_boundary == repo.shallow_boundary()?
         {
-            catalog.head = cached.head.clone();
-            catalog.shallow_boundary = cached.shallow_boundary.clone();
-            catalog.commits = cached.commits.clone();
-            catalog.commit_count = cached.commit_count;
-            catalog.graph = cached.graph.clone();
-            catalog.ancestors = cached.ancestors.clone();
-            catalog.history_cache = cached.history_cache.clone();
-            catalog.history_loaded = true;
-            Ok(catalog)
+            self.head = cached.head.clone();
+            self.shallow_boundary = cached.shallow_boundary.clone();
+            self.commits = cached.commits.clone();
+            self.commit_count = cached.commit_count;
+            self.graph = cached.graph.clone();
+            self.ancestors = cached.ancestors.clone();
+            self.history_cache = cached.history_cache.clone();
+            self.history_loaded = true;
+            Ok(self)
         } else {
-            catalog.load_history(repo)
+            self.load_history(repo)
         }
     }
 
     fn load_metadata(
         repo: &Repository,
         mut filter: HistoryFilter,
-        read_status: impl FnOnce() -> Result<Arc<Status>>,
+        read_status: impl FnOnce() -> Result<Arc<Status>> + Send,
     ) -> Result<Self> {
-        let locations = repo.locations()?;
-        let (worktrees, worktrees_error) = match repo.is_local().then(|| repo.worktrees()) {
-            Some(Ok(list)) => (Some(Arc::new(list)), None),
-            Some(Err(error)) => (None, Some(format!("Worktrees unavailable: {error:#}").into())),
-            None => (None, None),
-        };
-        let occupied_branches: Arc<HashSet<String>> = worktrees
-            .as_deref()
-            .map(|list| list.occupied_branches().map(str::to_owned).collect::<HashSet<_>>())
-            .unwrap_or_else(|| repo.worktree_branches().unwrap_or_default().into_iter().collect())
-            .into();
-        let operation = repo.history_operation()?;
-        let author = repo.author_identity().ok();
-        let sync = repo.sync_targets()?;
-        let status = read_status()?;
-        if filter
-            .through_tag
-            .as_deref()
-            .is_some_and(|tag| RefGroup::find_tag(&locations, tag).is_none())
-        {
-            filter.through_tag = None;
-        }
-        let has_remote_branches =
-            locations.iter().any(|group| group.title == "Remotes" && !group.refs.is_empty());
-        Ok(Self {
-            status_pending: false,
-            locations: locations.into(),
-            worktrees,
-            worktrees_error,
-            occupied_branches,
-            operation,
-            has_remote_branches,
-            author,
-            sync: Arc::new(sync),
-            ..Self::new(status, filter)
+        // Overlap independent Git reads, especially the round trips over SSH.
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| -> Result<_> {
+                Ok((read_status()?, repo.sync_targets()?, repo.author_identity().ok()))
+            });
+            let locations = repo.locations()?;
+            let (worktrees, worktrees_error) = match repo.is_local().then(|| repo.worktrees()) {
+                Some(Ok(list)) => (Some(Arc::new(list)), None),
+                Some(Err(error)) => {
+                    (None, Some(format!("Worktrees unavailable: {error:#}").into()))
+                }
+                None => (None, None),
+            };
+            let occupied_branches: Arc<HashSet<String>> = worktrees
+                .as_deref()
+                .map(|list| list.occupied_branches().map(str::to_owned).collect::<HashSet<_>>())
+                .unwrap_or_else(|| {
+                    repo.worktree_branches().unwrap_or_default().into_iter().collect()
+                })
+                .into();
+            let operation = repo.history_operation()?;
+            let (status, sync, author) =
+                worker.join().expect("repository metadata worker panicked")?;
+            if filter
+                .through_tag
+                .as_deref()
+                .is_some_and(|tag| RefGroup::find_tag(&locations, tag).is_none())
+            {
+                filter.through_tag = None;
+            }
+            let has_remote_branches =
+                locations.iter().any(|group| group.title == "Remotes" && !group.refs.is_empty());
+            Ok(Self {
+                status_pending: false,
+                locations: locations.into(),
+                worktrees,
+                worktrees_error,
+                occupied_branches,
+                operation,
+                has_remote_branches,
+                author,
+                sync: Arc::new(sync),
+                ..Self::new(status, filter)
+            })
         })
     }
 
@@ -152,29 +169,29 @@ impl Catalog {
     }
 
     pub(super) fn load_initial(repo: &Repository, filter: HistoryFilter) -> Result<Self> {
-        let mut catalog = Self::new(repo.status_header()?, filter);
-        if let Some(commit) = repo.head_summary()? {
-            catalog.head = Some(commit.id().to_owned());
-            catalog.set_commits(repo, vec![commit])?;
-        }
-        Ok(catalog)
+        Self::new(repo.status_header()?, filter).with_head(repo)
     }
 
-    pub(super) fn load_ssh_history(&self, repo: &Repository) -> Result<Self> {
-        LoadPhase::History.measure(|| {
-            Self::load_metadata(repo, self.filter.clone(), || Ok(self.status.clone()))?
-                .load_history(repo)
-        })
+    pub(super) fn with_head(mut self, repo: &Repository) -> Result<Self> {
+        if let Some(commit) = repo.head_summary()? {
+            self.head = Some(commit.id().to_owned());
+            self.set_commits(repo, vec![commit])?;
+        }
+        Ok(self)
     }
 
     fn load_history(mut self, repo: &Repository) -> Result<Self> {
-        self.shallow_boundary = repo.shallow_boundary()?.into();
-        let (commits, head) = repo.filtered_history(&self.filter)?;
-        self.head = head;
-        self.set_commits(repo, commits)?;
-        self.commit_count = Some(repo.commit_count()?);
-        self.history_loaded = true;
-        Ok(self)
+        // Counting walks the whole graph; start it alongside the visible history window.
+        std::thread::scope(|scope| {
+            let count = scope.spawn(|| repo.commit_count());
+            self.shallow_boundary = repo.shallow_boundary()?.into();
+            let (commits, head) = repo.filtered_history(&self.filter)?;
+            self.head = head;
+            self.set_commits(repo, commits)?;
+            self.commit_count = Some(count.join().expect("commit count worker panicked")?);
+            self.history_loaded = true;
+            Ok(self)
+        })
     }
 
     fn set_commits(&mut self, repo: &Repository, commits: Vec<CommitSummary>) -> Result<()> {

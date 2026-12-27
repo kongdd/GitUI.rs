@@ -101,7 +101,7 @@ impl Workspace {
         let (id, title, metadata, count) = match page {
             Page::Working => (
                 0,
-                if tree.catalog.status_pending {
+                if tree.catalog.status_pending && !tree.catalog.status.has_changes() {
                     SharedString::from("Checking working tree…")
                 } else {
                     SharedString::from(tree.catalog.pending_stats.title())

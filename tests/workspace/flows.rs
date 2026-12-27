@@ -1510,6 +1510,37 @@ fn activation_reloads_history_after_unshallow_without_ref_changes() {
 }
 
 #[test]
+fn reopening_active_tab_refreshes_changes_and_reuses_unchanged_history() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "initial\n", "initial");
+    let (app, mut window) = open_workspace(dir.path(), vec![repo.clone()]);
+    app.run_until_parked();
+    update(&mut window, |this, _, _| {
+        this.watch.take();
+    });
+    let history = inspect(&window, |this, _| this.tree().unwrap().catalog.commits.clone());
+
+    fs::write(repo.join("file.txt"), "edited externally\n").unwrap();
+    update(&mut window, |this, window, cx| this.open(vec![repo.clone()], window, cx));
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        let catalog = &this.tree().unwrap().catalog;
+        assert!(catalog.status.has_changes());
+        assert!(Arc::ptr_eq(&history, &catalog.commits));
+    });
+
+    commit_file(&repo, "committed externally\n", "external commit");
+    update(&mut window, |this, window, cx| this.open(vec![repo], window, cx));
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        let catalog = &this.tree().unwrap().catalog;
+        assert!(!catalog.status.has_changes());
+        assert_eq!(catalog.commits[0].subject, "external commit");
+    });
+}
+
+#[test]
 fn switching_back_reuses_history_and_catches_inactive_changes() {
     let dir = tempdir().unwrap();
     let [first, second] = ["first", "second"].map(|name| repository(&dir.path().join(name)));

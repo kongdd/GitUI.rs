@@ -174,7 +174,9 @@ impl Workspace {
     }
 
     fn focus_open_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index != self.active || self.tabs[index].loaded().is_none() {
+        if index == self.active && self.tabs[index].loaded().is_some() {
+            self.refresh_active(cx);
+        } else {
             self.open_tab(index, window, cx);
         }
     }

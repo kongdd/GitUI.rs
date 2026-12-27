@@ -249,15 +249,10 @@ impl Repository {
     }
 
     pub fn status_paths(&self) -> Result<Status> {
-        if !self.is_local() {
-            // Branch and paths come from one remote Git command. Do not walk upstream history.
-            let args = branch_status_args();
-            let output = self.output_with(args, None, &[("LC_ALL", OsStr::new("C"))])?;
-            return parse_branch_status(&finish(output, false)?);
-        }
-        let mut status = self.status_header()?;
-        status.changes = self.changes()?;
-        Ok(status)
+        // Read branch and paths together without walking upstream history.
+        let output =
+            self.output_with(branch_status_args(), None, &[("LC_ALL", OsStr::new("C"))])?;
+        parse_branch_status(&finish(output, false)?)
     }
 
     pub fn status(&self) -> Result<Status> {

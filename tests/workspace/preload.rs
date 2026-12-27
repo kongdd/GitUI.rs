@@ -156,6 +156,7 @@ fn activation_reuses_preloaded_history_only_for_matching_refs() {
             Catalog::load_with_status(&repo, Default::default(), None, Repository::status_paths)
                 .unwrap();
         let commits = history.commits.clone();
+        std::fs::write(target.join("dirty.txt"), "new\n").unwrap();
         let (app, mut window) = open_workspace(dir.path(), vec![target.clone(), active]);
         app.run_until_parked();
 
@@ -170,7 +171,14 @@ fn activation_reuses_preloaded_history_only_for_matching_refs() {
             this.switch_tab(0, window, cx);
         });
         app.run_until_parked();
-        inspect(&window, |this, _| assert!(!this.tree().unwrap().catalog.history_loaded));
+        inspect(&window, |this, _| {
+            let tree = this.tree().unwrap();
+            assert!(!tree.catalog.history_loaded);
+            assert!(tree.page == crate::workspace::Page::Working);
+            assert_eq!(tree.file_count(), 1);
+            assert_eq!(tree.file(0).0.path, std::path::Path::new("dirty.txt"));
+            assert!(tree.file(0).0.stats.is_none());
+        });
 
         if changed {
             commit_file(&target, "two\n", "second");
@@ -183,6 +191,7 @@ fn activation_reuses_preloaded_history_only_for_matching_refs() {
             let count = if changed { 2 } else { 1 };
             assert_eq!(catalog.commits.len(), count);
             assert_eq!(catalog.commit_count, Some(count));
+            assert_eq!(catalog.status.changes[0].file.stats.unwrap().additions, 1);
             assert_eq!(Arc::ptr_eq(&commits, &catalog.commits), !changed);
         });
     }
