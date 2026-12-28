@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{
     NextRepository, PreviousRepository,
-    workspace::{ErrorPanel, ProjectTab, Update},
+    workspace::{ErrorPanel, Page, ProjectTab, Update},
 };
 
 const TAB_STRIP: u32 = 0xa8b1b9;
@@ -134,7 +134,6 @@ impl Workspace {
                 .when(self.tree().is_some(), |bar| bar.child(icon(FOLDER, 15., 0x66737d)))
                 .child(
                     div()
-                        .flex_1()
                         .min_w_0()
                         .text_ellipsis()
                         .text_size(px(12.))
@@ -142,6 +141,22 @@ impl Workspace {
                         .font_weight(FontWeight::MEDIUM)
                         .child(title),
                 )
+                .when_some(self.tree().and_then(branch_commit_status), |bar, summary| {
+                    bar.child(
+                        div()
+                            .min_w_0()
+                            .max_w(px(440.))
+                            .text_ellipsis()
+                            .px_2()
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(rgb(CONTROL))
+                            .text_size(CHIP_FONT_SIZE)
+                            .text_color(rgb(0x46525c))
+                            .child(summary),
+                    )
+                })
+                .child(div().flex_1().min_w_0())
                 .when_some(self.tree(), |bar, tree| {
                     let count = tree
                         .catalog
@@ -546,6 +561,39 @@ impl Workspace {
             )
             .child(change_indicator(status.has_changes()).mr_1())
     }
+}
+
+pub(in crate::workspace) fn branch_commit_status(tree: &Worktree) -> Option<String> {
+    let head = tree.catalog.head.as_deref()?;
+    let short = short_id;
+    let unfiltered = !tree.catalog.filter.has_hidden() && tree.catalog.filter.search.is_none();
+    let total = unfiltered.then_some(tree.catalog.commit_count).flatten();
+    let order = |index: usize| match total {
+        Some(total) => format!("#{}/{total}", index + 1),
+        None => format!("#{}", index + 1),
+    };
+    let base = match tree.catalog.graph.head {
+        Some(index) => {
+            format!("{} @ {} ({})", tree.catalog.status.branch, short(head), order(index))
+        }
+        None => format!("{} @ {}", tree.catalog.status.branch, short(head)),
+    };
+    let selected = match tree.page {
+        Page::Working => None,
+        Page::Commit(index) if tree.catalog.graph.head == Some(index) => None,
+        Page::Commit(index) => {
+            Some(format!("Commit {} ({})", short(tree.catalog.commits[index].id()), order(index)))
+        }
+        Page::Compare { base, head } => Some(format!("Compare {} → {}", order(base), order(head))),
+    };
+    Some(match selected {
+        Some(selected) => format!("{base}  ·  {selected}"),
+        None => base,
+    })
+}
+
+fn short_id(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
 }
 
 fn change_indicator(dirty: bool) -> Div {

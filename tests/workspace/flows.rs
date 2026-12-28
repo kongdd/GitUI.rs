@@ -595,13 +595,147 @@ fn clicking_tags_selects_and_scrolls_to_loaded_or_unloaded_commits() {
             let catalog = &tab.tree.catalog;
             assert_eq!(catalog.commits[index].subject, subject);
             assert_eq!(catalog.commits[0].id(), head);
-            assert_eq!(catalog.filter.through_tag.as_deref(), through);
+            assert_eq!(catalog.filter.through, through.map(|tag| ("Tags", tag.to_owned())));
             assert!(tab.commit_selection.contains(index));
             assert!(tab.history_scroll.bounds_for_item(catalog.commits.len() + 1).is_none());
             let visible = tab.history_scroll.top_item()..=tab.history_scroll.bottom_item();
             assert!(visible.contains(&(index + 1)));
         });
     }
+}
+
+#[test]
+fn clicking_branches_selects_and_scrolls_to_loaded_or_unloaded_commits() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "old remote\n", "old remote");
+    git(&repo, &["update-ref", "refs/remotes/origin/compat", "HEAD"]);
+    for _ in 0..85 {
+        git(&repo, &["commit", "--allow-empty", "-qm", "later"]);
+    }
+    git(&repo, &["switch", "-c", "topic"]);
+    commit_file(&repo, "topic tip\n", "topic tip");
+    git(&repo, &["switch", "main"]);
+
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    app.run_until_parked();
+    let panel = fills(&mut window, rgb(0xe1e2e3).into())
+        .into_iter()
+        .max_by_key(|bounds| bounds.size.height)
+        .unwrap();
+    let row = |index: f32| point(panel.left() + px(60.), panel.top() + px(37.5 + index * 19.));
+    assert!(inspect(&window, |this, _| {
+        !this.tree().unwrap().catalog.commits.iter().any(|c| c.subject == "old remote")
+    }));
+
+    // Row 2 is local branch `topic`; row 5 is `origin/compat` under Remotes -> origin.
+    for (index, subject, through) in
+        [(2., "topic tip", None), (5., "old remote", Some(("Remotes", "origin/compat".to_owned())))]
+    {
+        window.simulate_click(row(index), MouseButton::Left);
+        app.run_until_parked();
+        window.draw();
+        inspect(&window, |this, _| {
+            let tab = this.tab().unwrap();
+            let Page::Commit(selected) = tab.tree.page else { panic!("branch was not selected") };
+            let catalog = &tab.tree.catalog;
+            assert_eq!(catalog.commits[selected].subject, subject);
+            assert_eq!(catalog.filter.through, through);
+            assert!(tab.commit_selection.contains(selected));
+            let visible = tab.history_scroll.top_item()..=tab.history_scroll.bottom_item();
+            assert!(visible.contains(&(selected + 1)));
+        });
+    }
+
+    // Clicking the visibility eye on `topic` toggles visibility without jumping away from `old remote`.
+    window.simulate_click(
+        point(panel.right() - px(10.), panel.top() + px(37.5 + 2. * 19.)),
+        MouseButton::Left,
+    );
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        let tab = this.tab().unwrap();
+        let catalog = &tab.tree.catalog;
+        let branches = &catalog.locations[0];
+        assert!(catalog.filter.is_hidden(branches, &branches.refs[1]));
+        let Page::Commit(selected) = tab.tree.page else { panic!("expected commit selection") };
+        assert_eq!(catalog.commits[selected].subject, "old remote");
+        assert!(!catalog.commits.iter().any(|c| c.subject == "topic tip"));
+    });
+}
+
+#[test]
+fn top_left_status_shows_branch_base_commit_and_selected_commit_order() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    let (app, window) = open_workspace(dir.path(), vec![repo.clone()]);
+    inspect(&window, |this, _| {
+        assert_eq!(super::view::branch_commit_status(this.tree().unwrap()), None);
+    });
+    drop((app, window));
+
+    for text in ["base", "middle", "head"] {
+        commit_file(&repo, text, text);
+    }
+    git(&repo, &["switch", "-c", "topic"]);
+    commit_file(&repo, "topic", "topic");
+    git(&repo, &["switch", "main"]);
+
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    app.run_until_parked();
+    let (head, topic, base) = inspect(&window, |this, _| {
+        let tree = this.tree().unwrap();
+        let commits = &tree.catalog.commits;
+        let head = commits[1].id()[..8].to_owned();
+        let topic = commits[0].id()[..8].to_owned();
+        let base = commits[3].id()[..8].to_owned();
+        assert_eq!(
+            super::view::branch_commit_status(tree).as_deref(),
+            Some(format!("main @ {head} (#2/4)").as_str()),
+        );
+        (head, topic, base)
+    });
+
+    update(&mut window, |this, window, cx| {
+        this.select_history(Page::Commit(0), Modifiers::default(), window, cx);
+    });
+    inspect(&window, |this, _| {
+        assert_eq!(
+            super::view::branch_commit_status(this.tree().unwrap()).as_deref(),
+            Some(format!("main @ {head} (#2/4)  ·  Commit {topic} (#1/4)").as_str()),
+        );
+    });
+
+    update(&mut window, |this, window, cx| {
+        this.select_history(Page::Commit(3), Modifiers::default(), window, cx);
+    });
+    inspect(&window, |this, _| {
+        assert_eq!(
+            super::view::branch_commit_status(this.tree().unwrap()).as_deref(),
+            Some(format!("main @ {head} (#2/4)  ·  Commit {base} (#4/4)").as_str()),
+        );
+    });
+
+    update(&mut window, |this, window, cx| {
+        this.select_history(Page::Commit(0), Modifiers::secondary_key(cx), window, cx);
+    });
+    inspect(&window, |this, _| {
+        assert_eq!(
+            super::view::branch_commit_status(this.tree().unwrap()).as_deref(),
+            Some(format!("main @ {head} (#2/4)  ·  Compare #4/4 → #1/4").as_str()),
+        );
+    });
+
+    update(&mut window, |this, window, cx| {
+        this.toggle_location("Branches", &RefScope::Branch("topic".into()), window, cx);
+    });
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        assert_eq!(
+            super::view::branch_commit_status(this.tree().unwrap()).as_deref(),
+            Some(format!("main @ {head} (#1)").as_str()),
+        );
+    });
 }
 
 #[test]

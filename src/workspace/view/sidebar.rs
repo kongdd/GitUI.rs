@@ -146,6 +146,13 @@ impl Workspace {
                     cx,
                 ))
             });
+        let target = name.clone();
+        let row =
+            row.role(gpui::Role::Button).aria_label(target.clone()).cursor_pointer().on_click(
+                cx.listener(move |this, _, window, cx| {
+                    this.focus_ref(title, &target, window, cx);
+                }),
+            );
         if group.is_remote() {
             return if self.busy {
                 row.into_any_element()
@@ -156,12 +163,6 @@ impl Workspace {
         if !group.is_tags() {
             return row.into_any_element();
         }
-        let tag = name.clone();
-        let row = row
-            .role(gpui::Role::Button)
-            .aria_label(tag.clone())
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, window, cx| this.focus_tag(&tag, window, cx)));
         if self.busy {
             return row.into_any_element();
         }
@@ -347,6 +348,7 @@ fn visibility_button(
             .disabled(busy)
             .child(svg().path(format!("icons/{icon}.svg")).size(px(14.)).text_color(rgb(0x737779)))
             .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
                 this.toggle_location(title, &scope, window, cx);
             })),
     )

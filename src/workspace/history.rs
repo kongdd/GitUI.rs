@@ -190,38 +190,50 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn focus_tag(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_ref(
+        &mut self,
+        title: &'static str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy {
             return;
         }
         let Some(tree) = self.tree() else { return };
-        let Some(tag) = RefGroup::find_tag(&tree.catalog.locations, name) else { return };
-        if let Some(index) = tree.catalog.commits.iter().position(|commit| tag.points_to(commit)) {
-            self.focus_tag_commit(index, window, cx);
+        let Some(reference) = RefGroup::find_ref(&tree.catalog.locations, title, name) else {
+            return;
+        };
+        if let Some(index) =
+            tree.catalog.commits.iter().position(|commit| reference.points_to(commit))
+        {
+            self.focus_commit(index, window, cx);
             return;
         }
 
-        let (repo, catalog, tag) = (tree.repo.clone(), tree.catalog.clone(), tag.clone());
+        let (repo, catalog, reference) =
+            (tree.repo.clone(), tree.catalog.clone(), reference.clone());
         let mut filter = catalog.filter.clone();
         filter.search = None;
-        filter.through_tag = Some(name.to_owned());
+        filter.through = Some((title, name.to_owned()));
         self.run(
             window,
             cx,
             move || catalog.with_visibility(&repo, filter),
             move |this, catalog, window, cx| {
-                if let Some(index) = catalog.commits.iter().position(|commit| tag.points_to(commit))
+                if let Some(index) =
+                    catalog.commits.iter().position(|commit| reference.points_to(commit))
                 {
                     this.tab_mut().unwrap().apply_visibility(catalog);
-                    this.focus_tag_commit(index, window, cx);
+                    this.focus_commit(index, window, cx);
                 } else {
-                    this.error = Some("The tagged commit was not found.".into());
+                    this.error = Some("The referenced commit was not found.".into());
                 }
             },
         );
     }
 
-    fn focus_tag_commit(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn focus_commit(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.tab().unwrap().scroll_to_commit(index);
         self.select_history(Page::Commit(index), Modifiers::default(), window, cx);
         self.focus.focus(window, cx);

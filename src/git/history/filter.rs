@@ -12,7 +12,7 @@ pub enum RefScope {
 pub struct HistoryFilter {
     pub hidden: BTreeSet<String>,
     pub search: Option<BranchSearch>,
-    pub through_tag: Option<String>,
+    pub through: Option<(&'static str, String)>,
 }
 
 #[derive(Clone, PartialEq, Eq)]

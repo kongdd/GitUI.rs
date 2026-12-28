@@ -119,11 +119,11 @@ impl Catalog {
             let (status, sync, author) =
                 worker.join().expect("repository metadata worker panicked")?;
             if filter
-                .through_tag
-                .as_deref()
-                .is_some_and(|tag| RefGroup::find_tag(&locations, tag).is_none())
+                .through
+                .as_ref()
+                .is_some_and(|(title, name)| RefGroup::find_ref(&locations, title, name).is_none())
             {
-                filter.through_tag = None;
+                filter.through = None;
             }
             let has_remote_branches =
                 locations.iter().any(|group| group.title == "Remotes" && !group.refs.is_empty());

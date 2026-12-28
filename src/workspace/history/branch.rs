@@ -79,7 +79,7 @@ impl Workspace {
             BranchAction::Search => {
                 let (branch, query) = (target.branch, value.to_owned());
                 self.history_filter(window, cx, |filter| {
-                    filter.through_tag = None;
+                    filter.through = None;
                     filter.search = Some(BranchSearch { branch, query });
                 });
             }

@@ -181,10 +181,10 @@ if [ -e "$file" ]; then cat <"$file"; fi
         cached: &[CommitSummary],
     ) -> Result<Vec<CommitSummary>> {
         let through = filter
-            .through_tag
-            .as_deref()
-            .and_then(|name| RefGroup::find_tag(locations, name))
-            .map(|tag| tag.target.as_str());
+            .through
+            .as_ref()
+            .and_then(|(title, name)| RefGroup::find_ref(locations, title, name))
+            .map(|reference| reference.target.as_str());
         let mut tips = BranchTips::new(filter, head, locations);
         if let Some(id) = through {
             tips.visible.insert(id);
@@ -240,11 +240,11 @@ if [ -e "$file" ]; then cat <"$file"; fi
         );
         let ids = ordered.lines().filter(|id| !masked.contains(id));
         let count = match through {
-            Some(tag) => {
+            Some(target) => {
                 let index = ids
                     .clone()
-                    .position(|id| id == tag)
-                    .context("Tag does not point to a commit.")?;
+                    .position(|id| id == target)
+                    .context("Reference does not point to a commit.")?;
                 HISTORY_LIMIT.max(index + 1)
             }
             None => HISTORY_LIMIT,

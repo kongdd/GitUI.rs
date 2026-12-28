@@ -167,8 +167,12 @@ impl RefGroup {
         self.remote() == Some(true)
     }
 
+    pub fn find_ref<'a>(groups: &'a [Self], title: &str, name: &str) -> Option<&'a Reference> {
+        groups.iter().find(|group| group.title == title)?.refs.iter().find(|r| r.name == name)
+    }
+
     pub fn find_tag<'a>(groups: &'a [Self], name: &str) -> Option<&'a Reference> {
-        groups.iter().find(|group| group.is_tags())?.refs.iter().find(|tag| tag.name == name)
+        Self::find_ref(groups, "Tags", name)
     }
 
     pub fn commit_refs<'a>(
@@ -243,7 +247,7 @@ impl Repository {
             let id =
                 tip.map_or_else(|_| search.branch.id.clone(), |id| text(&id).trim_end().to_owned());
             self.log_commits(search.grep_args().iter().map(String::as_str).chain([id.as_str()]))?
-        } else if filter.has_hidden() || filter.through_tag.is_some() {
+        } else if filter.has_hidden() || filter.through.is_some() {
             self.visible_history(filter, head.as_deref(), &self.locations()?, &[])?
         } else {
             self.log_commits(["--branches", "--remotes"].into_iter().chain(head.as_deref()))?

@@ -15,6 +15,8 @@ mod summary;
 mod tab_drag;
 
 pub(super) use chrome::WorkspaceHeader;
+#[cfg(test)]
+pub(super) use chrome::branch_commit_status;
 pub(super) use file_list::FileList;
 pub(crate) use push_menu::init as init_push_menu;
 pub(super) use summary::Summary;
