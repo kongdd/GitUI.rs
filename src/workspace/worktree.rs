@@ -3,6 +3,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use gitui_rs::git::{Change, ChangedFile, Repository, history::HistoryFilter};
 use gitui_rs::patch::Previews;
+use gitui_rs::settings::Settings;
 use gpui_interactions::RangeSelection;
 
 use super::{
@@ -113,6 +114,11 @@ impl Worktree {
             }
             Page::Commit(_) | Page::Compare { .. } => (&self.commit_files[index], None),
         }
+    }
+
+    pub(super) fn show_patch(&self, index: usize, settings: &Settings) -> bool {
+        let (file, _) = self.file(index);
+        settings.show_image_patch(&file.path)
     }
 
     pub(super) fn preview_job(

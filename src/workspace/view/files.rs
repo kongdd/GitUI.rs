@@ -156,6 +156,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let show_patch = tree.show_patch(index, &self.settings);
         Some(match tree.previews.get(index)? {
             Preview::Loading => return None,
             Preview::Ready(Ok(FilePreview::Image { before, after, deleted, patch })) => column()
@@ -175,16 +176,13 @@ impl Workspace {
                             false,
                         )),
                 )
-                .when_some(
-                    patch.as_ref().filter(|_| {
-                        let (file, change) = tree.file(index);
-                        change.is_none() || self.settings.show_image_patch(&file.path)
-                    }),
-                    |view, patch| {
-                        view.child(self.text_preview(tree, index, patch, scroll, window, cx))
-                    },
-                )
+                .when_some(patch.as_ref().filter(|_| show_patch), |view, patch| {
+                    view.child(self.text_preview(tree, index, patch, scroll, window, cx))
+                })
                 .into_any_element(),
+            Preview::Ready(Ok(FilePreview::Text(_))) if !show_patch => {
+                notice("SVG preview unavailable").into_any_element()
+            }
             Preview::Ready(Ok(FilePreview::Text(patch))) => {
                 self.text_preview(tree, index, patch, scroll, window, cx)
             }

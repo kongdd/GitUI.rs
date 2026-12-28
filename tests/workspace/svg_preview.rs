@@ -89,6 +89,11 @@ fn svg_preview_in_history_uses_both_commit_versions() {
         inspect(&window, |this, _| {
             let tree = &this.tab().unwrap().tree;
             assert!(tree.page == page);
+            let mut settings = this.settings.clone();
+            settings.show_svg_code = false;
+            assert!(!tree.show_patch(0, &settings));
+            settings.show_svg_code = true;
+            assert!(tree.show_patch(0, &settings));
             let FilePreview::Image { before, after, deleted, patch: Some(patch) } =
                 tree.preview_job(0)().unwrap()
             else {
