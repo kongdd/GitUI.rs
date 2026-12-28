@@ -510,6 +510,11 @@ fn shows_an_exact_rename_as_one_file_without_text_changes() {
     let commits = repo.recent_commits().unwrap();
     assert_eq!(commits.len(), 2);
     assert!(repo.commit_files(&commits[0]).unwrap() == [rename.file.clone()]);
+    let files = repo.compare_files(&commits[1], &commits[0]).unwrap();
+    assert!(files == [rename.file.clone()]);
+    let preview =
+        repo.revision_preview_patch(Some(&commits[1]), &commits[0], &files[0], false).unwrap();
+    assert!(preview == repo.commit_patch(&commits[0], Path::new(new)).unwrap());
     assert_eq!(repo.commit_diff(&commits[0], Path::new(new)).unwrap(), patch);
 }
 
@@ -979,6 +984,32 @@ fn browses_recent_commits_and_file_diffs_in_a_clean_repository() {
     assert_eq!(commits[1].files[0].path, path);
     assert!(repo.commit_diff(&commits[1], path).unwrap().contains("+one"));
     assert!(repo.status().unwrap().changes.is_empty());
+}
+
+#[test]
+fn comparison_uses_snapshots_and_omits_reverted_changes() {
+    let dir = init();
+    let root = dir.path();
+    let repo = Repository::open(root).unwrap();
+    for (text, other) in [("old", "same"), ("middle", "temporary"), ("new", "same")] {
+        fs::write(root.join("a.txt"), format!("{text}\n")).unwrap();
+        fs::write(root.join("b.txt"), other).unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "-m", text]);
+    }
+    fs::write(root.join("a.txt"), "uncommitted\n").unwrap();
+    let commits = repo.recent_commits().unwrap();
+    let (base, head) = (&commits[2], &commits[0]);
+    assert!(repo.compare_files(base, base).unwrap().is_empty());
+    let files = repo.compare_files(base, head).unwrap();
+    let [file] = files.as_slice() else { panic!("expected one net change") };
+    assert_eq!(file.path, Path::new("a.txt"));
+    assert_eq!(file.code, 'M');
+    assert_eq!(file.stats, Some(LineStats { additions: 1, deletions: 1 }));
+    let patch = repo.revision_preview_patch(Some(base), head, file, false).unwrap();
+    let lines: Vec<_> = patch.lines().filter(|l| l.old.is_some() || l.new.is_some()).collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!((lines[0].text, lines[1].text), ("old", "new"));
 }
 
 #[test]

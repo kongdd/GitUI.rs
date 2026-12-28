@@ -8,8 +8,13 @@ use gpui_component::{
     v_flex,
 };
 
-use super::{Workspace, tag_menu::TagMenu};
-use crate::workspace::history::{HistoryRequest, HistoryTarget, TagTarget};
+use super::{
+    Workspace,
+    branch_menu::{branch_label, with_branch_request},
+    defer_menu_action,
+    tag_menu::TagMenu,
+};
+use crate::workspace::history::{BranchTarget, HistoryRequest, HistoryTarget, TagTarget};
 
 #[derive(Clone)]
 pub(super) struct HistoryMenu {
@@ -131,22 +136,7 @@ impl HistoryMenu {
                 continue;
             }
             let enabled = branch.enabled_in(action, catalog.status.local_branch(), occupied);
-            let label = match action {
-                BranchAction::Checkout => format!("Checkout {name}"),
-                BranchAction::CreateLocal => format!("Create Local Branch from {name}…"),
-                BranchAction::Delete if branch.remote => format!("Delete Remote Branch {name}"),
-                BranchAction::Delete | BranchAction::ForceDelete => format!("Delete Branch {name}"),
-                BranchAction::Rename => format!("Rename {name}…"),
-                BranchAction::Copy => format!("Copy '{name}'"),
-                BranchAction::SetUpstream if multiple_local => format!("Set Upstream for {name}…"),
-                BranchAction::UnsetUpstream if multiple_local => {
-                    format!("Unset Upstream for {name}")
-                }
-                BranchAction::Search if multiple_local => format!("Search {name}…"),
-                BranchAction::SetUpstream => "Set Upstream…".into(),
-                BranchAction::UnsetUpstream => "Unset Upstream".into(),
-                BranchAction::Search => "Search…".into(),
-            };
+            let label = branch_label(action, branch, multiple_local);
             if action == BranchAction::Delete
                 && enabled
                 && branch.shows(BranchAction::ForceDelete, catalog.has_remote_branches)
@@ -154,13 +144,11 @@ impl HistoryMenu {
                 let this = self.clone();
                 let branch = branch.clone();
                 menu = menu.submenu(label, window, cx, move |menu, _, _| {
-                    let request = |action| HistoryRequest::Branch(action, branch.clone());
-                    menu.item(this.item("Delete", request(BranchAction::Delete)))
-                        .item(this.item("Force Delete", request(BranchAction::ForceDelete)))
+                    menu.item(this.branch_item("Delete", &branch, BranchAction::Delete))
+                        .item(this.branch_item("Force Delete", &branch, BranchAction::ForceDelete))
                 });
             } else {
-                let request = HistoryRequest::Branch(action, branch.clone());
-                menu = menu.item(self.item(label, request).disabled(!enabled));
+                menu = menu.item(self.branch_item(label, branch, action).disabled(!enabled));
             }
         }
         menu
@@ -248,6 +236,20 @@ impl HistoryMenu {
         self.with_request(PopupMenuItem::new(label), request)
     }
 
+    fn branch_item(
+        &self,
+        label: impl Into<SharedString>,
+        branch: &HistoryBranch,
+        action: BranchAction,
+    ) -> PopupMenuItem {
+        let target = BranchTarget {
+            repo: self.target.repo.clone(),
+            catalog: self.target.catalog.clone(),
+            branch: branch.clone(),
+        };
+        with_branch_request(PopupMenuItem::new(label), self.workspace.clone(), target, action)
+    }
+
     fn with_request(&self, item: PopupMenuItem, request: HistoryRequest) -> PopupMenuItem {
         with_history_request(item, self.workspace.clone(), self.target.clone(), request)
     }
@@ -259,12 +261,8 @@ pub(in crate::workspace::view) fn with_history_request(
     target: HistoryTarget,
     request: HistoryRequest,
 ) -> PopupMenuItem {
-    item.on_click(move |_, window, cx| {
-        let (target, request, workspace) = (target.clone(), request.clone(), workspace.clone());
-        window.defer(cx, move |window, cx| {
-            let _ =
-                workspace.update(cx, |this, cx| this.history_request(target, request, window, cx));
-        });
+    defer_menu_action(item, workspace, move |this, window, cx| {
+        this.history_request(target.clone(), request.clone(), window, cx);
     })
 }
 

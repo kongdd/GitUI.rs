@@ -54,7 +54,7 @@ impl Source {
             (Self::Working(status), Page::Working) => {
                 status.ptr_eq(&Arc::downgrade(&tree.catalog.status))
             }
-            (Self::Commit(files), Page::Commit(_)) => {
+            (Self::Commit(files), Page::Commit(_) | Page::Compare { .. }) => {
                 files.ptr_eq(&Arc::downgrade(&tree.commit_files))
             }
             _ => false,
@@ -138,7 +138,7 @@ impl FileList {
                 }
                 Source::Working(Arc::downgrade(status))
             }
-            Page::Commit(_) => {
+            Page::Commit(_) | Page::Compare { .. } => {
                 self.append_group(None, tree.commit_files.iter().enumerate());
                 Source::Commit(Arc::downgrade(&tree.commit_files))
             }

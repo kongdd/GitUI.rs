@@ -86,8 +86,8 @@ pub enum BranchAction {
 
 impl BranchAction {
     pub const MENU: [Self; 8] = [
-        Self::Checkout,
         Self::CreateLocal,
+        Self::Checkout,
         Self::Delete,
         Self::Rename,
         Self::Copy,
@@ -135,7 +135,7 @@ impl HistoryBranch {
     pub fn shows(&self, action: BranchAction, has_remotes: bool) -> bool {
         match action {
             BranchAction::CreateLocal => self.remote,
-            BranchAction::Delete | BranchAction::Copy => true,
+            BranchAction::Checkout | BranchAction::Delete | BranchAction::Copy => true,
             BranchAction::ForceDelete => !self.remote,
             BranchAction::SetUpstream => !self.remote && has_remotes,
             BranchAction::UnsetUpstream => !self.remote && self.upstream,
@@ -161,6 +161,10 @@ type RemoteBranches<'a> = BTreeMap<&'a str, Vec<(&'a str, &'a Reference)>>;
 impl RefGroup {
     pub fn is_tags(&self) -> bool {
         self.title == "Tags"
+    }
+
+    pub fn is_remote(&self) -> bool {
+        self.remote() == Some(true)
     }
 
     pub fn find_tag<'a>(groups: &'a [Self], name: &str) -> Option<&'a Reference> {
@@ -315,6 +319,9 @@ impl Repository {
         match (branch.remote, action) {
             (false, BranchAction::Checkout) => {
                 self.run(["switch", "--no-recurse-submodules", "--no-guess", "--", &branch.name])?;
+            }
+            (true, BranchAction::Checkout) => {
+                self.run(["switch", "--detach", "--no-recurse-submodules", "--", &reference])?;
             }
             (true, BranchAction::CreateLocal) => {
                 self.run([

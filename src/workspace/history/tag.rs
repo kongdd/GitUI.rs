@@ -1,8 +1,7 @@
 use gitui_rs::git::{Reference, Repository, history::TagAction};
-use gpui::{Context, Window, prelude::*};
-use gpui_component::input::{Input, InputState};
+use gpui::{Context, Window};
 
-use super::{Workspace, copy, input_dialog};
+use super::{Workspace, copy, prompt_input};
 
 #[derive(Clone)]
 pub(in crate::workspace) struct TagTarget {
@@ -40,19 +39,15 @@ impl Workspace {
     }
 
     fn branch_from_tag(&mut self, target: TagTarget, window: &mut Window, cx: &mut Context<Self>) {
-        let title = format!("Create Branch from Tag {}", target.tag.name);
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Branch name"));
-        let state = input.clone();
-        input_dialog(
-            window,
-            cx,
-            (title, "Create"),
-            move || Input::new(&input).aria_label("Branch name"),
-            move |cx| state.read(cx).value(),
-            move |this, value, window, cx| {
-                this.apply_tag(target.clone(), TagAction::CreateBranch, value, window, cx);
-            },
+        let prompt = (
+            format!("Create Branch from Tag {}", target.tag.name),
+            "Branch name",
+            String::new(),
+            "Create",
         );
+        prompt_input(window, cx, prompt, move |this, value, window, cx| {
+            this.apply_tag(target.clone(), TagAction::CreateBranch, value, window, cx);
+        });
     }
 
     fn confirm_tag_deletion(

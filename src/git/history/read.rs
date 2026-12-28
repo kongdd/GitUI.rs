@@ -381,7 +381,7 @@ fn parse_history(bytes: &[u8]) -> Result<Vec<CommitSummary>> {
     Ok(commits)
 }
 
-fn read_changed_file<'a>(
+pub(in crate::git) fn read_changed_file<'a>(
     status: &[u8],
     fields: &mut impl Iterator<Item = &'a [u8]>,
 ) -> Result<ChangedFile> {

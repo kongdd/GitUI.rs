@@ -146,6 +146,13 @@ impl Workspace {
                     cx,
                 ))
             });
+        if group.is_remote() {
+            return if self.busy {
+                row.into_any_element()
+            } else {
+                super::history::branch_context_menu(row, tree, group, reference, cx)
+            };
+        }
         if !group.is_tags() {
             return row.into_any_element();
         }

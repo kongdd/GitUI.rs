@@ -1,11 +1,11 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
 use anyhow::{Context as _, Result};
 use gitui_rs::git::{
     CommitSummary, RefGroup, Repository,
     history::{
-        BranchAction, BranchDelete, BranchSearch, CommitAction, EditPlan, HistoryBranch,
-        HistoryEdit, HistoryFilter, RefScope, ResetMode, can_stage_commit_file,
+        CommitAction, EditPlan, HistoryBranch, HistoryEdit, HistoryFilter, RefScope, ResetMode,
+        can_stage_commit_file,
     },
 };
 use gpui::{App, AppContext, ClipboardItem, Context, Modifiers, SharedString, Window, prelude::*};
@@ -16,7 +16,9 @@ use gpui_component::{
 
 use super::{Catalog, Page, Tab, Workspace, Worktree};
 
+mod branch;
 mod tag;
+pub(super) use branch::BranchTarget;
 pub(super) use tag::TagTarget;
 
 #[derive(Default)]
@@ -34,7 +36,36 @@ impl CommitSelection {
         if self.contains(index) { self.rows.clone() } else { vec![index] }
     }
 
-    fn click(&mut self, current: Option<usize>, index: usize, extend: bool, toggle: bool) -> Page {
+    pub(super) fn remap(&mut self, before: &Catalog, after: &Catalog) {
+        if self.rows.is_empty() || before.commits == after.commits {
+            return;
+        }
+        let selected: HashSet<_> = self.rows.iter().map(|&i| before.commits[i].id()).collect();
+        self.rows = after
+            .commits
+            .iter()
+            .enumerate()
+            .filter_map(|(i, commit)| selected.contains(commit.id()).then_some(i))
+            .collect();
+        self.anchor = self.anchor.and_then(|i| after.commit_index(before.commits[i].id()));
+    }
+
+    fn page(&self, commits: &[CommitSummary], current: Option<usize>, extend: bool) -> Page {
+        if self.rows.len() == 2 || (extend && self.rows.len() > 2) {
+            let ends = [self.rows[0], self.rows[self.rows.len() - 1]];
+            let [base, head] = comparison_order(commits, ends);
+            return Page::Compare { base, head };
+        }
+        current.map_or(Page::Working, Page::Commit)
+    }
+
+    fn click(
+        &mut self,
+        current: Option<usize>,
+        index: usize,
+        extend: bool,
+        toggle: bool,
+    ) -> Option<usize> {
         if extend {
             let anchor = *self.anchor.get_or_insert(current.unwrap_or(index));
             self.rows = (anchor.min(index)..=anchor.max(index)).collect();
@@ -45,7 +76,7 @@ impl CommitSelection {
             if let Some(position) = self.rows.iter().position(|&row| row == index) {
                 self.rows.remove(position);
                 self.anchor = current.filter(|&row| row != index).or(self.rows.last().copied());
-                return self.anchor.map_or(Page::Working, Page::Commit);
+                return self.anchor;
             }
             self.rows.push(index);
             self.anchor = Some(index);
@@ -53,7 +84,27 @@ impl CommitSelection {
             self.rows = vec![index];
             self.anchor = Some(index);
         }
-        Page::Commit(index)
+        Some(index)
+    }
+}
+
+/// Orders two history rows as `[base, head]`: an ancestor always comes first,
+/// unrelated commits follow their author dates.
+fn comparison_order(commits: &[CommitSummary], [a, b]: [usize; 2]) -> [usize; 2] {
+    // The history is topological: descendants come before their ancestors.
+    let (newer, older) = (a.min(b), a.max(b));
+    let mut reachable = HashSet::from([commits[newer].id()]);
+    for commit in &commits[newer..older] {
+        if reachable.contains(commit.id()) {
+            reachable.extend(commit.parents.iter().map(String::as_str));
+        }
+    }
+    if reachable.contains(commits[older].id())
+        || commits[older].authored_at <= commits[newer].authored_at
+    {
+        [older, newer]
+    } else {
+        [newer, older]
     }
 }
 
@@ -95,7 +146,6 @@ pub(super) enum HistoryRequest {
     Commit(CommitAction),
     StageFile(PathBuf),
     Edit(EditPlan),
-    Branch(BranchAction, HistoryBranch),
     HideBranches,
     ShowBranches,
 }
@@ -120,17 +170,21 @@ impl Workspace {
         }
         let Some(tab) = self.tab_mut() else { return };
         let current = match tab.tree.page {
-            Page::Commit(index) => Some(index),
+            Page::Commit(index) | Page::Compare { head: index, .. } => Some(index),
             Page::Working => None,
         };
         let page = match page {
             Page::Commit(index) => {
-                tab.commit_selection.click(current, index, modifiers.shift, modifiers.secondary(cx))
+                let selection = &mut tab.commit_selection;
+                let active =
+                    selection.click(current, index, modifiers.shift, modifiers.secondary(cx));
+                selection.page(&tab.tree.catalog.commits, active, modifiers.shift)
             }
             Page::Working => {
                 tab.commit_selection = CommitSelection::default();
                 Page::Working
             }
+            Page::Compare { .. } => page,
         };
         self.navigate(page, window, cx);
         cx.notify();
@@ -185,7 +239,6 @@ impl Workspace {
         }
         match &request {
             HistoryRequest::Commit(CommitAction::Copy) => copy(target.commit().id(), cx),
-            HistoryRequest::Branch(BranchAction::Copy, branch) => copy(&branch.name, cx),
             HistoryRequest::Edit(plan) if plan.action() == HistoryEdit::Message => {
                 self.edit_commit_message(target, request, window, cx)
             }
@@ -206,24 +259,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((title, placeholder, initial, button)) = request.input(&target) {
-            let input = cx.new(|cx| {
-                let mut input =
-                    InputState::new(window, cx).placeholder(placeholder).default_value(initial);
-                input.select_all(window, cx);
-                input
+        if let Some(prompt) = request.input() {
+            prompt_input(window, cx, prompt, move |this, value, window, cx| {
+                this.apply_history(target.clone(), request.clone(), value, window, cx);
             });
-            let state = input.clone();
-            input_dialog(
-                window,
-                cx,
-                (title, button),
-                move || Input::new(&input).aria_label(placeholder),
-                move |cx| state.read(cx).value(),
-                move |this, value, window, cx| {
-                    this.apply_history(target.clone(), request.clone(), value, window, cx);
-                },
-            );
         } else if let Some((title, detail, button)) = request.warning(&target) {
             Self::confirm(&title, &detail, button, window, cx, move |this, window, cx| {
                 this.apply_history(target, request, "", window, cx);
@@ -275,91 +314,8 @@ impl Workspace {
         if !self.tree().is_some_and(|tree| tree.repo.same_location(&target.repo)) {
             return;
         }
-        if let HistoryRequest::Branch(action, branch) = &request
-            && matches!(action, BranchAction::Delete | BranchAction::ForceDelete)
-            && !branch.remote
-        {
-            let (branch, force) = (branch.clone(), *action == BranchAction::ForceDelete);
-            self.delete_local_branch(target, branch, force, window, cx);
-            return;
-        }
-        if let HistoryRequest::Branch(BranchAction::Search, branch) = request {
-            let query = value.to_owned();
-            self.history_filter(window, cx, |filter| {
-                filter.through_tag = None;
-                filter.search = Some(BranchSearch { branch, query });
-            });
-            return;
-        }
         let value = value.to_owned();
         self.run_history(target.repo.clone(), window, cx, move || request.apply(&target, &value));
-    }
-
-    fn delete_local_branch(
-        &mut self,
-        target: HistoryTarget,
-        branch: HistoryBranch,
-        force: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.tree().is_some_and(|tree| tree.repo.same_location(&target.repo)) {
-            return;
-        }
-        let Some(tree) = self.tree() else { return };
-        let filter = tree.catalog.filter.clone();
-        let tab = self.tab().unwrap().message.entity_id();
-        let repo = target.repo.clone();
-        let command = if force { "git update-ref --no-deref -d" } else { "git branch -d" };
-        let offer_force = !force;
-        let work_branch = branch.clone();
-        self.run_command(
-            command,
-            window,
-            cx,
-            move || {
-                let outcome = repo.delete_branch(&work_branch, force);
-                let tree =
-                    Worktree::load(repo, filter).context("Refresh failed; use ⌘R to reload.")?;
-                Ok((tree, outcome))
-            },
-            move |this, (tree, outcome), window, cx| {
-                let refresh_ci = this.ci_branch_changed(&tree.catalog);
-                this.replace_tree(tree);
-                if refresh_ci {
-                    this.refresh_ci(cx);
-                }
-                match outcome {
-                    Ok(BranchDelete::Deleted) => {}
-                    Ok(BranchDelete::NotFullyMerged) if offer_force => {
-                        let detail = format!(
-                            "The branch {} is not fully merged. Force deleting removes only the local branch; commits that are not reachable from another branch or tag may be lost. Remote branches are not changed.",
-                            branch.name
-                        );
-                        Self::confirm(
-                            &format!("Force Delete Branch {}?", branch.name),
-                            &detail,
-                            "Force Delete",
-                            window,
-                            cx,
-                            move |this, window, cx| {
-                                this.delete_local_branch(target, branch, true, window, cx);
-                            },
-                        );
-                    }
-                    Ok(BranchDelete::NotFullyMerged) => this.command_failed(
-                        tab,
-                        super::Command::Other(command),
-                        anyhow::anyhow!("The branch is not fully merged."),
-                        window,
-                        cx,
-                    ),
-                    Err(error) => {
-                        this.command_failed(tab, super::Command::Other(command), error, window, cx)
-                    }
-                }
-            },
-        );
     }
 
     pub(super) fn rebase_control(
@@ -486,10 +442,7 @@ impl Workspace {
 }
 
 impl HistoryRequest {
-    fn input(
-        &self,
-        target: &HistoryTarget,
-    ) -> Option<(String, &'static str, String, &'static str)> {
+    fn input(&self) -> Option<(String, &'static str, String, &'static str)> {
         Some(match self {
             Self::Commit(CommitAction::CreateBranch) => {
                 ("Create Branch".into(), "Branch name", String::new(), "Create")
@@ -497,31 +450,6 @@ impl HistoryRequest {
             Self::Commit(CommitAction::CreateTag) => {
                 ("Create Tag".into(), "Tag name", String::new(), "Create")
             }
-            Self::Branch(BranchAction::CreateLocal, branch) => {
-                let remotes = target.catalog.sync.remotes();
-                let name = branch.remote_parts(remotes.iter().map(String::as_str));
-                (
-                    format!("Create Local Branch from {}", branch.name),
-                    "Local branch name",
-                    name.map_or_else(String::new, |(_, name)| name.to_owned()),
-                    "Create and Checkout",
-                )
-            }
-            Self::Branch(BranchAction::Rename, branch) => {
-                (format!("Rename {}", branch.name), "Branch name", branch.name.clone(), "Rename")
-            }
-            Self::Branch(BranchAction::SetUpstream, branch) => (
-                format!("Set Upstream for {}", branch.name),
-                "Remote-tracking branch (e.g. origin/main)",
-                String::new(),
-                "Set Upstream",
-            ),
-            Self::Branch(BranchAction::Search, branch) => (
-                format!("Search {}", branch.name),
-                "Commit message contains…",
-                String::new(),
-                "Search",
-            ),
             _ => return None,
         })
     }
@@ -553,23 +481,6 @@ impl HistoryRequest {
                 },
                 "Reset",
             ),
-            Self::Branch(BranchAction::Delete, branch) if branch.remote => (
-                format!("Delete Remote Branch {}?", branch.name),
-                "This deletes the branch on the remote. Local branches are not changed.".into(),
-                "Delete",
-            ),
-            Self::Branch(BranchAction::Delete, branch) => (
-                format!("Delete Branch {}?", branch.name),
-                "This removes only the local branch. Git refuses to delete it if it is not fully merged, and then offers a force delete."
-                    .into(),
-                "Delete",
-            ),
-            Self::Branch(BranchAction::ForceDelete, branch) => (
-                format!("Force Delete Branch {}?", branch.name),
-                "This removes only the local branch, even if it is not fully merged. Commits that are not reachable from another branch or tag may be lost. Remote branches are not changed."
-                    .into(),
-                "Force Delete",
-            ),
             _ => return None,
         })
     }
@@ -590,10 +501,31 @@ impl HistoryRequest {
                 &path,
             ),
             Self::Edit(plan) => repo.edit_history(&plan, value),
-            Self::Branch(action, branch) => repo.act_on_branch(action, &branch, value),
             _ => unreachable!("only Git actions run here"),
         }
     }
+}
+
+fn prompt_input(
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+    (title, placeholder, initial, button): (String, &'static str, String, &'static str),
+    submit: impl Fn(&mut Workspace, &str, &mut Window, &mut Context<Workspace>) + Clone + 'static,
+) {
+    let input = cx.new(|cx| {
+        let mut input = InputState::new(window, cx).placeholder(placeholder).default_value(initial);
+        input.select_all(window, cx);
+        input
+    });
+    let state = input.clone();
+    input_dialog(
+        window,
+        cx,
+        (title, button),
+        move || Input::new(&input).aria_label(placeholder),
+        move |cx| state.read(cx).value(),
+        submit,
+    );
 }
 
 fn input_dialog<E: IntoElement>(

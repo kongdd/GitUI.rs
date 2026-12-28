@@ -12,7 +12,8 @@ use anyhow::{Context, Result, bail, ensure};
 use crate::patch::Patch;
 
 use super::{
-    Area, Change, CommitSummary, Repository, file_pathspec, finish, git_command, git_path, text,
+    Area, Change, CommitSummary, Repository, file_pathspec, finish, git_command, git_path,
+    history::read::read_changed_file, text,
 };
 
 #[cfg(test)]
@@ -78,15 +79,27 @@ impl LineStats {
 impl Repository {
     pub fn commit_files(&self, commit: &CommitSummary) -> Result<Vec<ChangedFile>> {
         let stats = self.numstat(COMMIT_SHOW.into_iter().chain([commit.id()]))?;
-        Ok(commit
-            .files
-            .iter()
-            .cloned()
-            .map(|mut file| {
-                file.stats = stats.get(&file.path).copied();
-                file
-            })
-            .collect())
+        Ok(with_stats(commit.files.clone(), stats))
+    }
+
+    pub fn compare_files(
+        &self,
+        base: &CommitSummary,
+        head: &CommitSummary,
+    ) -> Result<Vec<ChangedFile>> {
+        // One Git invocation (and one SSH round trip): raw records precede numstat.
+        let args = ["--no-optional-locks", "diff", "--raw"]
+            .into_iter()
+            .chain(NUMSTAT_OPTIONS)
+            .chain([base.id(), head.id(), "--"]);
+        let bytes = self.run(args)?;
+        let mut fields = bytes.split(|&byte| byte == 0).peekable();
+        let mut files = Vec::new();
+        while let Some(raw) = fields.next_if(|field| field.starts_with(b":")) {
+            let status = raw.rsplit(|&byte| byte == b' ').next().unwrap();
+            files.push(read_changed_file(status, &mut fields)?);
+        }
+        Ok(with_stats(files, numstat_records(fields)))
     }
 
     pub(super) fn numstat<'a>(
@@ -162,13 +175,36 @@ impl Repository {
             .iter()
             .find(|file| file.path == path)
             .and_then(|file| file.old_path.as_deref());
-        let paths =
-            old_path.into_iter().chain([path]).map(file_pathspec).collect::<Result<Vec<_>>>()?;
+        self.revision_diff(None, commit, old_path.into_iter().chain([path]), options)
+    }
+
+    pub fn revision_preview_patch(
+        &self,
+        base: Option<&CommitSummary>,
+        head: &CommitSummary,
+        file: &ChangedFile,
+        image: bool,
+    ) -> Result<Patch> {
+        preview_patch(&file.path, image, |options| {
+            self.revision_diff(base, head, file.paths(), options)
+        })
+    }
+
+    fn revision_diff<'a>(
+        &self,
+        base: Option<&CommitSummary>,
+        head: &CommitSummary,
+        paths: impl Iterator<Item = &'a Path>,
+        options: &[&str],
+    ) -> Result<Vec<u8>> {
+        let command: &[&str] = if base.is_some() { &["diff"] } else { &COMMIT_SHOW };
+        let paths = paths.map(file_pathspec).collect::<Result<Vec<_>>>()?;
         let args = ["--no-literal-pathspecs"]
             .into_iter()
-            .chain(COMMIT_SHOW)
+            .chain(command.iter().copied())
             .chain(options.iter().copied())
-            .chain([commit.id(), "--"])
+            .chain(base.map(CommitSummary::id))
+            .chain([head.id(), "--"])
             .map(OsString::from)
             .chain(paths);
         self.run(args)
@@ -351,9 +387,19 @@ fn file_diff_args<'a>(
         .map(OsString::from))
 }
 
+fn with_stats(mut files: Vec<ChangedFile>, stats: HashMap<PathBuf, LineStats>) -> Vec<ChangedFile> {
+    for file in &mut files {
+        file.stats = stats.get(&file.path).copied();
+    }
+    files
+}
+
 fn parse_numstat(bytes: &[u8]) -> HashMap<PathBuf, LineStats> {
+    numstat_records(bytes.split(|&byte| byte == 0))
+}
+
+fn numstat_records<'a>(mut records: impl Iterator<Item = &'a [u8]>) -> HashMap<PathBuf, LineStats> {
     let number = |bytes| std::str::from_utf8(bytes).ok()?.parse().ok();
-    let mut records = bytes.split(|&byte| byte == 0);
     let mut stats = HashMap::new();
     while let Some(record) = records.next() {
         let mut fields = record.splitn(3, |&byte| byte == b'\t');

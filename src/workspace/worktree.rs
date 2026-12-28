@@ -14,6 +14,31 @@ use super::{
 pub(super) enum Page {
     Working,
     Commit(usize),
+    Compare { base: usize, head: usize },
+}
+
+impl Page {
+    pub(super) fn files(self, repo: &Repository, catalog: &Catalog) -> Result<Vec<ChangedFile>> {
+        match self {
+            Self::Working => Ok(Vec::new()),
+            Self::Commit(index) => repo.commit_files(&catalog.commits[index]),
+            Self::Compare { base, head } => {
+                repo.compare_files(&catalog.commits[base], &catalog.commits[head])
+            }
+        }
+    }
+
+    pub(super) fn remap(self, before: &Catalog, after: &Catalog) -> Self {
+        let find = |index: usize| after.commit_index(before.commits[index].id());
+        match self {
+            Self::Working => Self::Working,
+            Self::Commit(i) => find(i).map_or(Self::Working, Self::Commit),
+            Self::Compare { base, head } => match (find(base), find(head)) {
+                (Some(base), Some(head)) => Self::Compare { base, head },
+                _ => Self::Working,
+            },
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -39,20 +64,21 @@ impl Worktree {
     ) -> Result<Self> {
         let catalog = Catalog::load(&repo, filter, None)?;
         let page = select(&catalog);
-        let files = match page {
-            Page::Working => Vec::new(),
-            Page::Commit(index) => repo.commit_files(&catalog.commits[index])?,
-        };
+        let files = page.files(&repo, &catalog)?;
         Ok(Self::new(repo, Arc::new(catalog), page, files))
     }
 
     pub(super) fn from_catalog(repo: Repository, catalog: Catalog) -> Self {
         let page = catalog.initial_page();
+        Self::for_page(repo, Arc::new(catalog), page)
+    }
+
+    pub(super) fn for_page(repo: Repository, catalog: Arc<Catalog>, page: Page) -> Self {
         let files = match page {
-            Page::Working => Vec::new(),
+            Page::Working | Page::Compare { .. } => Vec::new(),
             Page::Commit(index) => catalog.commits[index].files.clone(),
         };
-        Self::new(repo, Arc::new(catalog), page, files)
+        Self::new(repo, catalog, page, files)
     }
 
     pub(super) fn new(
@@ -75,7 +101,7 @@ impl Worktree {
     pub(super) fn file_count(&self) -> usize {
         match self.page {
             Page::Working => self.catalog.status.changes.len(),
-            Page::Commit(_) => self.commit_files.len(),
+            Page::Commit(_) | Page::Compare { .. } => self.commit_files.len(),
         }
     }
 
@@ -85,7 +111,7 @@ impl Worktree {
                 let change = &self.catalog.status.changes[index];
                 (&change.file, Some(change))
             }
-            Page::Commit(_) => (&self.commit_files[index], None),
+            Page::Commit(_) | Page::Compare { .. } => (&self.commit_files[index], None),
         }
     }
 
@@ -99,9 +125,15 @@ impl Worktree {
         let files = self.commit_files.clone();
         move || match page {
             Page::Working => FilePreview::working(&repo, &catalog.status.changes[index]),
-            Page::Commit(commit) => {
-                FilePreview::committed(&repo, &catalog.commits[commit], &files[index])
+            Page::Commit(head) => {
+                FilePreview::committed(&repo, None, &catalog.commits[head], &files[index])
             }
+            Page::Compare { base, head } => FilePreview::committed(
+                &repo,
+                Some(&catalog.commits[base]),
+                &catalog.commits[head],
+                &files[index],
+            ),
         }
     }
 }

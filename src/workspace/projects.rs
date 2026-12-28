@@ -58,7 +58,7 @@ impl ProjectTab {
         let tree_view = settings.tree_view(&tree.repo);
         let mut tab = Tab::new(tree, tree_view, window, cx);
         if tab.tree.repo.is_local() {
-            tab.load_commit_stats(cx);
+            tab.load_commit_files(cx);
         }
         self.project = Project::Loaded(Box::new(tab));
     }
@@ -350,12 +350,13 @@ impl Tab {
             detail_scroll: ScrollHandle::new(),
             history_scroll: ScrollHandle::new(),
             preview_jobs: Default::default(),
-            commit_stats_job: None,
+            commit_files_job: None,
             message,
             ai_job: None,
             ai_edit: None,
             ai_error: None,
             ai_retry: None,
+            comparison_error: None,
             refresh_error: None,
             refresh_error_dismissed: false,
             failures: Default::default(),

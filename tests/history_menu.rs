@@ -414,7 +414,7 @@ fn branch_menu_distinguishes_local_current_remote_and_upstream() {
     };
     assert_eq!(shown(&local), [Checkout, Delete, Rename, Copy, SetUpstream, UnsetUpstream, Search]);
     assert_eq!(shown(&topic), [Checkout, Delete, Rename, Copy, SetUpstream, Search]);
-    assert_eq!(shown(&remote), [CreateLocal, Delete, Copy]);
+    assert_eq!(shown(&remote), [CreateLocal, Checkout, Delete, Copy]);
     assert!(topic.shows(ForceDelete, false));
     assert!(!remote.shows(ForceDelete, true));
     assert!(!topic.shows(SetUpstream, false));

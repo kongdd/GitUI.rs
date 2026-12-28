@@ -106,12 +106,13 @@ struct Tab {
     detail_scroll: ScrollHandle,
     history_scroll: ScrollHandle,
     preview_jobs: HashMap<usize, Task<()>>,
-    commit_stats_job: Option<Task<()>>,
+    commit_files_job: Option<Task<()>>,
     message: Entity<TextareaState>,
     ai_job: Option<ai::AiJob>,
     ai_edit: Option<ai::DraftEdit>,
     ai_error: Option<String>,
     ai_retry: Option<ai::DraftAction>,
+    comparison_error: Option<String>,
     refresh_error: Option<String>,
     refresh_error_dismissed: bool,
     failures: VecDeque<Failure>,
@@ -134,6 +135,12 @@ enum Update {
 }
 
 impl Tab {
+    fn open_page(&mut self, page: Page, cx: &mut Context<Workspace>) {
+        let tree = Worktree::for_page(self.tree.repo.clone(), self.tree.catalog.clone(), page);
+        self.replace_tree(tree);
+        self.load_commit_files(cx);
+    }
+
     fn expand_file(&mut self, index: usize) {
         if !self.tree.previews.is_expanded(index) {
             self.tree.previews.expand(index);
@@ -259,18 +266,12 @@ impl Workspace {
         }
         let Some(tab) = self.tab_mut() else { return };
         tab.provisional_page = false;
-        let tree = &tab.tree;
-        if tree.page == page {
+        if tab.tree.page == page {
             return;
         }
-        let files = match page {
-            Page::Working => Vec::new(),
-            Page::Commit(index) => tree.catalog.commits[index].files.clone(),
-        };
-        let tree = Worktree::new(tree.repo.clone(), tree.catalog.clone(), page, files);
+        tab.open_page(page, cx);
         self.removal.cancel();
         self.focus.focus(window, cx);
-        self.replace_tree(tree).load_commit_stats(cx);
         cx.notify();
     }
 
@@ -407,9 +408,10 @@ impl Workspace {
     fn update(&mut self, action: Update, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree() else { return };
         let repo = tree.repo.clone();
-        let filter = tree.catalog.filter.clone();
+        let before = tree.catalog.clone();
+        let page = tree.page;
         let clear_message = matches!(action, Update::Commit(..));
-        let force_ci = matches!(action, Update::Refresh);
+        let refresh = matches!(action, Update::Refresh);
         let command = match &action {
             Update::Refresh => "Refresh repository",
             Update::Commit(CommitMode::Normal, _) => "git commit",
@@ -417,12 +419,15 @@ impl Workspace {
             Update::Commit(CommitMode::NoVerify, _) => "git commit --no-verify",
             Update::Commit(CommitMode::AmendNoVerify, _) => "git commit --amend --no-verify",
         };
-        self.replace(window, cx, command, clear_message, force_ci, move || {
-            match action {
-                Update::Refresh => {}
-                Update::Commit(mode, message) => repo.commit_with_mode(mode, &message)?,
+        self.replace(window, cx, command, clear_message, refresh, move || {
+            if let Update::Commit(mode, message) = action {
+                repo.commit_with_mode(mode, &message)?;
             }
-            Worktree::load(repo, filter).context("Refresh failed; use ⌘R to reload.")
+            Worktree::load_with_page(repo, before.filter.clone(), |next| match page {
+                Page::Compare { .. } if refresh => page.remap(&before, next),
+                _ => next.initial_page(),
+            })
+            .context("Refresh failed; use ⌘R to reload.")
         });
     }
 

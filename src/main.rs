@@ -222,6 +222,8 @@ fn init_ui(cx: &mut App) {
         theme.accent = rgb(0x006bd6).into();
         theme.accent_foreground = gpui::white();
         theme.popover = rgb(0xfcfcfd).into();
+        // Menus hardcode `text_sm` (0.875 rem), so only the rem size can shrink them.
+        theme.font_size = px(15.);
     });
     let theme = Theme::global_mut(cx);
     theme.primary = rgb(0x176fbd).into();

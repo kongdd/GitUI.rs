@@ -19,7 +19,6 @@ use super::{
     changes::{compact_group, group_height},
     column,
     files::FILE_ROW_HEIGHT,
-    history::commit_header,
     line_count_labels,
 };
 
@@ -31,7 +30,7 @@ pub(in crate::workspace) struct Summary {
 }
 
 enum Row {
-    Commit(usize),
+    HistoryHeader,
     ChangedFiles,
     Group(ChangeGroup),
     File(usize),
@@ -51,23 +50,19 @@ impl Summary {
     pub(in crate::workspace) fn new(tree: &Worktree) -> Self {
         let mut rows = Vec::new();
         let mut sticky_rows = Vec::new();
-        match tree.page {
-            Page::Working => {
-                for group in tree.catalog.status.groups() {
-                    let header = rows.len();
-                    sticky_rows.push(header);
-                    rows.extend(group.indices.iter().copied().map(Row::File));
-                    rows.insert(header, Row::Group(group));
-                }
+        if tree.page == Page::Working {
+            for group in tree.catalog.status.groups() {
+                let header = rows.len();
+                sticky_rows.push(header);
+                rows.extend(group.indices.iter().copied().map(Row::File));
+                rows.insert(header, Row::Group(group));
             }
-            Page::Commit(index) => {
-                rows.push(Row::Commit(index));
-                let count = tree.file_count();
-                if count > 0 {
-                    sticky_rows.push(rows.len());
-                    rows.push(Row::ChangedFiles);
-                    rows.extend((0..count).map(Row::File));
-                }
+        } else {
+            rows.push(Row::HistoryHeader);
+            if tree.file_count() > 0 {
+                sticky_rows.push(rows.len());
+                rows.push(Row::ChangedFiles);
+                rows.extend((0..tree.file_count()).map(Row::File));
             }
         }
         let mut file_rows = vec![0; tree.file_count()];
@@ -329,11 +324,7 @@ impl Workspace {
         let tab = self.tab().unwrap();
         let tree = &tab.tree;
         match tab.summary.rows[index] {
-            Row::Commit(index) => {
-                let lines = self.settings.total_lines(tree.commit_files.iter());
-                commit_header(&tree.catalog.commits[index], tree, lines, window, cx)
-                    .into_any_element()
-            }
+            Row::HistoryHeader => self.history_header(tab, window, cx).into_any_element(),
             Row::ChangedFiles | Row::Group(_) => {
                 div().h(px(tab.summary.rows[index].sticky_height(compact))).into_any_element()
             }

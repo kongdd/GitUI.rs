@@ -44,17 +44,21 @@ impl Repository {
         }
     }
 
-    pub fn commit_contents(
+    pub fn revision_contents(
         &self,
-        commit: &CommitSummary,
+        base: Option<&CommitSummary>,
+        head: &CommitSummary,
         file: &ChangedFile,
         side: ChangeSide,
         limit: u64,
     ) -> Option<Vec<u8>> {
         let rev = match (side, file.code) {
             (ChangeSide::Before, 'A') | (ChangeSide::After, 'D') => return None,
-            (ChangeSide::Before, _) => commit.parents.first()?.as_str(),
-            (ChangeSide::After, _) => commit.id(),
+            (ChangeSide::Before, _) => match base {
+                Some(commit) => commit.id(),
+                None => head.parents.first()?,
+            },
+            (ChangeSide::After, _) => head.id(),
         };
         self.read_blob(&format!("{rev}:"), side.path(file), limit)
     }

@@ -36,7 +36,8 @@ use tempfile::tempdir;
 
 use super::{
     Catalog, FilePreview, Page, Workspace, WorkspaceWindow, Worktree,
-    history::{HistoryRequest, HistoryTarget},
+    errors::ErrorBanner,
+    history::{BranchTarget, HistoryRequest, HistoryTarget},
 };
 use crate::{CloseRepository, NextFile, OpenSettings, PreviousFile, Refresh};
 
@@ -502,6 +503,51 @@ fn location_eyes_toggle_branches_without_collapsing_the_group() {
     window.simulate_click(point(panel.left() + px(18.), origin.y), MouseButton::Left);
     app.run_until_parked();
     assert!(inspect(&window, |this, _| this.tab().unwrap().closed_remotes.contains("origin")));
+}
+
+#[test]
+fn remote_branch_menu_copies_and_toggles_visibility_of_the_branch() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "base\n", "base");
+    git(&repo, &["update-ref", "refs/remotes/origin/main", "main"]);
+    git(&repo, &["update-ref", "refs/remotes/origin/topic", "main"]);
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    app.run_until_parked();
+    let panel = fills(&mut window, rgb(0xe1e2e3).into())
+        .into_iter()
+        .max_by_key(|bounds| bounds.size.height)
+        .unwrap();
+    let group = point(panel.left() + px(60.), panel.top() + px(37.5));
+    let topic = group + point(px(0.), px(95.));
+    let hidden = |window: &TestAppWindow<Root>| {
+        inspect(window, |this, _| {
+            let tree = this.tree().unwrap();
+            let group = tree.catalog.locations.iter().find(|group| group.title == "Remotes");
+            group.is_some_and(|group| {
+                group.refs.iter().any(|reference| {
+                    reference.name == "origin/topic"
+                        && tree.catalog.filter.is_hidden(group, reference)
+                })
+            })
+        })
+    };
+
+    window.simulate_click(topic, MouseButton::Right);
+    assert_eq!(fills(&mut window, rgb(0xfcfcfd).into()).len(), 1);
+    window.simulate_keystrokes("down down down down enter");
+    app.run_until_parked();
+    assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), "origin/topic");
+
+    window.simulate_click(topic, MouseButton::Right);
+    window.simulate_keystrokes("down down down down down enter");
+    app.run_until_parked();
+    assert!(hidden(&window));
+
+    window.simulate_click(topic, MouseButton::Right);
+    window.simulate_keystrokes("down down down down down enter");
+    app.run_until_parked();
+    assert!(!hidden(&window));
 }
 
 #[test]
@@ -996,14 +1042,9 @@ fn branch_force_delete_requires_confirmation_and_keeps_the_remote_branch() {
             .unwrap();
         let index = catalog.commits.iter().position(|commit| commit.id() == branch.id).unwrap();
         let target =
-            HistoryTarget { repo: tree.repo.clone(), catalog: tree.catalog.clone(), index };
+            BranchTarget { repo: tree.repo.clone(), catalog: tree.catalog.clone(), branch };
         this.navigate(Page::Commit(index), window, cx);
-        this.history_request(
-            target,
-            HistoryRequest::Branch(BranchAction::ForceDelete, branch),
-            window,
-            cx,
-        );
+        this.branch_request(target, BranchAction::ForceDelete, window, cx);
     };
     update(&mut window, request);
     assert!(app.has_pending_prompt());
@@ -1040,14 +1081,9 @@ fn unmerged_branch_delete_offers_force_delete_after_git_refuses() {
             .unwrap();
         let index = catalog.commits.iter().position(|commit| commit.id() == branch.id).unwrap();
         let target =
-            HistoryTarget { repo: tree.repo.clone(), catalog: tree.catalog.clone(), index };
+            BranchTarget { repo: tree.repo.clone(), catalog: tree.catalog.clone(), branch };
         this.navigate(Page::Commit(index), window, cx);
-        this.history_request(
-            target,
-            HistoryRequest::Branch(BranchAction::Delete, branch),
-            window,
-            cx,
-        );
+        this.branch_request(target, BranchAction::Delete, window, cx);
     };
 
     update(&mut window, request);
@@ -1109,26 +1145,180 @@ fn commit_history_supports_range_selection_and_command_click() {
     for content in ["first", "second", "third", "fourth"] {
         commit_file(&repo, content, content);
     }
-    let (_app, mut window) = open_workspace(dir.path(), vec![repo]);
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
     update(&mut window, |this, window, cx| {
         this.select_history(Page::Commit(1), Modifiers::default(), window, cx);
         this.select_history(Page::Commit(3), Modifiers::shift(), window, cx);
     });
     inspect(&window, |this, _| {
         let selection = &this.tab().unwrap().commit_selection;
+        assert!(this.tree().unwrap().page == Page::Compare { base: 3, head: 1 });
         assert_eq!(selection.for_menu(2), [1, 2, 3]);
         assert_eq!(selection.for_menu(0), [0]);
     });
     update(&mut window, |this, window, cx| {
         this.select_history(Page::Commit(2), Modifiers::secondary_key(cx), window, cx);
     });
+    app.run_until_parked();
+    window.draw();
     inspect(&window, |this, _| {
-        assert_eq!(this.tab().unwrap().commit_selection.for_menu(1), [1, 3])
+        let tree = this.tree().unwrap();
+        assert_eq!(this.tab().unwrap().commit_selection.for_menu(1), [1, 3]);
+        assert!(tree.page == Page::Compare { base: 3, head: 1 });
+        assert!(HistoryTarget::for_stage_file(tree).is_none());
+        assert_eq!(tree.file_count(), 1);
+        let FilePreview::Text(patch) = tree.preview_job(0)().unwrap() else { panic!() };
+        assert!(patch.lines().any(|line| line.text == "first"));
+        assert!(patch.lines().any(|line| line.text == "third"));
     });
     update(&mut window, |this, window, cx| {
+        this.select_history(Page::Commit(1), Modifiers::default(), window, cx);
+    });
+    inspect(&window, |this, _| {
+        assert!(!this.tab().unwrap().commit_selection.contains(3));
+        let tree = this.tree().unwrap();
+        assert!(tree.page == Page::Commit(1));
+        let FilePreview::Text(patch) = tree.preview_job(0)().unwrap() else { panic!() };
+        assert!(patch.lines().any(|line| line.text == "second"));
+    });
+}
+
+#[test]
+fn comparison_tracks_both_commits_across_history_refresh() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    for text in ["base", "middle", "head"] {
+        commit_file(&repo, text, text);
+    }
+    let (app, mut window) = open_workspace(dir.path(), vec![repo.clone()]);
+    update(&mut window, |this, window, cx| {
+        this.select_history(Page::Commit(2), Modifiers::default(), window, cx);
+        this.select_history(Page::Commit(0), Modifiers::secondary_key(cx), window, cx);
+        let tab = this.tab_mut().unwrap();
+        assert!(tab.tree.page == Page::Compare { base: 2, head: 0 });
+        commit_file(&repo, "later", "later");
+        let catalog = Catalog::load(&tab.tree.repo, Default::default(), None).unwrap();
+        tab.apply_visibility(catalog);
+    });
+    app.run_until_parked();
+    inspect(&window, |this, _| {
+        let tab = this.tab().unwrap();
+        assert!(tab.tree.page == Page::Compare { base: 3, head: 1 });
+        assert_eq!(tab.tree.file_count(), 1);
+        assert_eq!(tab.commit_selection.for_menu(1), [1, 3]);
+    });
+    update(&mut window, |this, window, cx| {
+        this.select_history(Page::Commit(1), Modifiers::secondary_key(cx), window, cx);
+        assert!(this.tree().unwrap().page == Page::Commit(3));
+        this.select_history(Page::Commit(0), Modifiers::secondary_key(cx), window, cx);
         this.select_history(Page::Commit(0), Modifiers::default(), window, cx);
     });
-    inspect(&window, |this, _| assert!(!this.tab().unwrap().commit_selection.contains(1)));
+    app.run_until_parked();
+    inspect(&window, |this, _| assert!(this.tree().unwrap().page == Page::Commit(0)));
+}
+
+#[test]
+fn refresh_preserves_the_selected_range_and_shift_anchor() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    for text in ["base", "middle", "head"] {
+        commit_file(&repo, text, text);
+    }
+    let (app, mut window) = open_workspace(dir.path(), vec![repo.clone()]);
+    update(&mut window, |this, window, cx| {
+        this.watch.take();
+        this.select_history(Page::Commit(2), Modifiers::default(), window, cx);
+        this.select_history(Page::Commit(0), Modifiers::shift(), window, cx);
+    });
+    app.run_until_parked();
+    commit_file(&repo, "later", "later");
+    window.simulate_keystroke("f5");
+    app.run_until_parked();
+    update(&mut window, |this, window, cx| {
+        let tab = this.tab().unwrap();
+        assert!(tab.tree.page == Page::Compare { base: 3, head: 1 });
+        assert_eq!(tab.commit_selection.for_menu(2), [1, 2, 3]);
+
+        this.select_history(Page::Commit(2), Modifiers::shift(), window, cx);
+        assert_eq!(this.tab().unwrap().commit_selection.for_menu(2), [2, 3]);
+    });
+}
+
+#[test]
+fn comparison_follows_displayed_dates_regardless_of_click_order() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    commit_file(&repo, "base\n", "base");
+    git(&repo, &["switch", "-c", "side"]);
+    commit_file(&repo, "side\n", "side");
+    git(&repo, &["commit", "--amend", "--no-edit", "--date=2025-01-02T00:00:00Z"]);
+    git(&repo, &["switch", "main"]);
+    commit_file(&repo, "main\n", "main");
+    git(&repo, &["commit", "--amend", "--no-edit", "--date=2025-01-01T00:00:00Z"]);
+    let (app, mut window) = open_workspace(dir.path(), vec![repo]);
+    for (first, second) in [(0, 1), (1, 0)] {
+        update(&mut window, |this, window, cx| {
+            this.select_history(Page::Commit(first), Modifiers::default(), window, cx);
+            this.select_history(Page::Commit(second), Modifiers::secondary_key(cx), window, cx);
+        });
+        app.run_until_parked();
+        window.draw();
+        inspect(&window, |this, _| {
+            let tree = this.tree().unwrap();
+            let Page::Compare { base, head } = tree.page else { panic!() };
+            assert_eq!(tree.catalog.commits[base].subject, "main");
+            assert_eq!(tree.catalog.commits[head].subject, "side");
+            let FilePreview::Text(patch) = tree.preview_job(0)().unwrap() else { panic!() };
+            assert!(patch.lines().any(|l| l.old == Some(1) && l.text == "main"));
+            assert!(patch.lines().any(|l| l.new == Some(1) && l.text == "side"));
+        });
+    }
+}
+
+#[test]
+fn comparison_keeps_the_ancestor_first_despite_its_later_date() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    for (text, date) in [("parent", "2025-01-02T00:00:00Z"), ("child", "2025-01-01T00:00:00Z")] {
+        commit_file(&repo, text, text);
+        git(&repo, &["commit", "--amend", "--no-edit", &format!("--date={date}")]);
+    }
+    let (_app, mut window) = open_workspace(dir.path(), vec![repo]);
+    update(&mut window, |this, window, cx| {
+        this.select_history(Page::Commit(0), Modifiers::default(), window, cx);
+        this.select_history(Page::Commit(1), Modifiers::secondary_key(cx), window, cx);
+        assert!(this.tree().unwrap().page == Page::Compare { base: 1, head: 0 });
+    });
+}
+
+#[test]
+fn failed_comparison_stays_with_the_originating_tab() {
+    let dir = tempdir().unwrap();
+    let repo = repository(&dir.path().join("repo"));
+    let other = repository(&dir.path().join("other"));
+    commit_file(&repo, "before", "before");
+    commit_file(&repo, "after", "after");
+    let (app, mut window) = open_workspace(dir.path(), vec![other, repo.clone()]);
+    update(&mut window, |this, window, cx| this.switch_tab(0, window, cx));
+    app.run_until_parked();
+    update(&mut window, |this, window, cx| {
+        this.switch_tab(1, window, cx);
+        fs::rename(repo.join(".git"), repo.join("saved-git")).unwrap();
+        this.select_history(Page::Commit(0), Modifiers::default(), window, cx);
+        this.select_history(Page::Commit(1), Modifiers::secondary_key(cx), window, cx);
+        this.switch_tab(0, window, cx);
+    });
+    app.run_until_parked();
+    fs::rename(repo.join("saved-git"), repo.join(".git")).unwrap();
+    update(&mut window, |this, window, cx| {
+        assert!(this.error.is_none());
+        assert!(this.error_message(ErrorBanner::Comparison).is_none());
+        this.switch_tab(1, window, cx);
+        assert!(this.tree().unwrap().page == Page::Commit(0));
+        assert!(this.error_message(ErrorBanner::Comparison).is_some());
+        this.dismiss_error_banner(ErrorBanner::Comparison, cx);
+        assert!(this.error_message(ErrorBanner::Comparison).is_none());
+    });
 }
 
 #[test]

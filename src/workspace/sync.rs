@@ -77,7 +77,9 @@ impl Workspace {
         };
         let tab = self.tab().unwrap();
         let selected = match tab.tree.page {
-            Page::Commit(index) => Some(tab.tree.catalog.commits[index].id().to_owned()),
+            Page::Commit(index) | Page::Compare { head: index, .. } => {
+                Some(tab.tree.catalog.commits[index].id().to_owned())
+            }
             Page::Working => None,
         };
         let tab = tab.message.entity_id();

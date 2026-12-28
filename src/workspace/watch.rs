@@ -324,57 +324,55 @@ impl Tab {
             if !same_page {
                 self.replace_tree(Worktree::from_catalog(self.tree.repo.clone(), catalog));
                 self.provisional_page = first_page;
-                self.load_commit_stats(cx);
+                self.load_commit_files(cx);
                 return true;
             }
             self.provisional_page = first_page;
         }
+        let working = self.tree.page == Page::Working;
         let changed = *before != catalog;
         if changed {
-            self.set_catalog(catalog);
+            self.apply_visibility(catalog);
         }
-        match self.tree.page {
-            Page::Working if matches!(refresh, Refresh::History { .. }) => changed,
-            Page::Working => {
-                self.refresh_working(
-                    &before.status,
-                    |change| refresh.affects(change),
-                    matches!(refresh, Refresh::LocalPoll | Refresh::SshPoll),
-                ) || changed
-            }
-            Page::Commit(index) if changed => {
-                self.refresh_commit(&before, index);
-                true
-            }
-            Page::Commit(_) => false,
+        if !working || matches!(refresh, Refresh::History { .. }) {
+            return changed;
         }
+        self.refresh_working(
+            &before.status,
+            |change| refresh.affects(change),
+            matches!(refresh, Refresh::LocalPoll | Refresh::SshPoll),
+        ) || changed
     }
 
     pub(super) fn apply_visibility(&mut self, catalog: Catalog) {
-        let before = self.tree.catalog.clone();
-        self.set_catalog(catalog);
-        if let Page::Commit(index) = self.tree.page {
-            self.refresh_commit(&before, index);
+        let tree = &mut self.tree;
+        let before = std::mem::replace(&mut tree.catalog, Arc::new(catalog));
+        if tree.page == Page::Working || Arc::ptr_eq(&before.commits, &tree.catalog.commits) {
+            return;
+        }
+        tree.page = tree.page.remap(&before, &tree.catalog);
+        if tree.page == Page::Working {
+            let working =
+                Worktree::for_page(tree.repo.clone(), tree.catalog.clone(), Page::Working);
+            self.replace_tree(working);
+        } else {
+            self.commit_selection.remap(&before, &tree.catalog);
         }
     }
 
     pub(super) fn replace_tree(&mut self, tree: Worktree) {
-        if self.tree.catalog.commits != tree.catalog.commits || tree.page == Page::Working {
+        if matches!(tree.page, Page::Compare { .. }) {
+            self.commit_selection.remap(&self.tree.catalog, &tree.catalog);
+        } else if tree.page == Page::Working || self.tree.catalog.commits != tree.catalog.commits {
             self.commit_selection = Default::default();
         }
         self.provisional_page = false;
+        self.comparison_error = None;
         self.preview_jobs.clear();
-        self.commit_stats_job.take();
+        self.commit_files_job.take();
         self.summary = Summary::new(&tree);
         self.detail_scroll = ScrollHandle::new();
         self.tree = tree;
-    }
-
-    fn set_catalog(&mut self, catalog: Catalog) {
-        if self.tree.catalog.commits != catalog.commits {
-            self.commit_selection = Default::default();
-        }
-        self.tree.catalog = Arc::new(catalog);
     }
 
     pub(super) fn refresh_index(
@@ -389,7 +387,7 @@ impl Tab {
             .tree
             .detail_file
             .is_some_and(|index| affected(&before.status.changes[index].file.path));
-        self.set_catalog(before.with_status(status));
+        self.tree.catalog = Arc::new(before.with_status(status));
         self.refresh_working(&before.status, |change| affected(&change.file.path), false);
         if let Some((index, content)) = preview {
             self.tree.previews.expand(index);
@@ -435,24 +433,5 @@ impl Tab {
             self.summary.refresh_working(tree, remapped.then_some(&rows));
         }
         tree.previews.invalidate(dirty) || self.preview_jobs.len() != jobs
-    }
-
-    fn refresh_commit(&mut self, before: &Catalog, index: usize) {
-        let tree = &mut self.tree;
-        let id = before.commits[index].id();
-        let page = tree.catalog.commit_page(id).unwrap_or(Page::Working);
-        if page == tree.page {
-            return;
-        }
-        if page == Page::Working {
-            tree.commit_files = Arc::default();
-            tree.previews.reset();
-            tree.file_selection = Default::default();
-            tree.detail_file = None;
-            self.preview_jobs.clear();
-            self.commit_stats_job.take();
-        }
-        tree.page = page;
-        self.summary = Summary::new(tree);
     }
 }

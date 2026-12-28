@@ -1,18 +1,20 @@
+mod branch_menu;
 mod graph;
 mod menu;
 mod tag_menu;
 
+pub(super) use branch_menu::branch_context_menu;
 pub(super) use menu::with_history_request;
 pub(super) use tag_menu::tag_context_menu;
 
 use chrono::{DateTime, Local};
 use gitui_rs::{
-    git::{CommitSummary, LineStats, github::actions::CiStatus},
+    git::{CommitSummary, github::actions::CiStatus},
     ui::history_time,
 };
 use gpui::{
-    AnyElement, App, Context, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px,
-    rgb,
+    AnyElement, App, Context, Div, FontWeight, SharedString, Stateful, WeakEntity, Window, div,
+    prelude::*, px, rgb,
 };
 use gpui_component::{
     Icon, IconName, Sizable,
@@ -25,7 +27,7 @@ use super::{
     HISTORY_ROW_HEIGHT, HOVER, MUTED, PANE_TOP_INSET, PAPER, Page, SELECTED, Sidebar, Workspace,
     Worktree, bind_text, change_stats, chip, column, row, scroll,
 };
-use crate::workspace::{ci::CiBadge, history::HistoryTarget};
+use crate::workspace::{Tab, ci::CiBadge, history::HistoryTarget};
 
 use menu::HistoryMenu;
 
@@ -38,7 +40,7 @@ impl Workspace {
         let content = scroll("commits")
             .track_scroll(&self.tab().unwrap().history_scroll)
             .pt(PANE_TOP_INSET)
-            .child(self.history_row(tree, Page::Working, &now, cx))
+            .child(self.history_row(tree, None, &now, cx))
             .when_some(tree.catalog.filter.search.as_ref(), |list, search| {
                 list.child(
                     row()
@@ -77,7 +79,7 @@ impl Workspace {
             )
             .children(
                 (0..tree.catalog.commits.len())
-                    .map(|index| self.history_row(tree, Page::Commit(index), &now, cx)),
+                    .map(|index| self.history_row(tree, Some(index), &now, cx)),
             )
             .when(
                 !tree.catalog.history_loaded
@@ -90,16 +92,17 @@ impl Workspace {
     fn history_row(
         &self,
         tree: &Worktree,
-        page: Page,
+        index: Option<usize>,
         now: &DateTime<Local>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let key = match page {
-            Page::Working => SharedString::from("working-changes"),
-            Page::Commit(index) => SharedString::from(tree.catalog.commits[index].id().to_owned()),
+        let page = index.map_or(Page::Working, Page::Commit);
+        let key = match index {
+            None => SharedString::from("working-changes"),
+            Some(index) => SharedString::from(tree.catalog.commits[index].id().to_owned()),
         };
-        let (id, title, metadata, count) = match page {
-            Page::Working => (
+        let (id, title, metadata, count) = match index {
+            None => (
                 0,
                 if tree.catalog.status_pending && !tree.catalog.status.has_changes() {
                     SharedString::from("Checking working tree…")
@@ -109,7 +112,7 @@ impl Workspace {
                 metadata("Commit Changes"),
                 None,
             ),
-            Page::Commit(index) => {
+            Some(index) => {
                 let commit = &tree.catalog.commits[index];
                 let badge = self.tab().unwrap().ci.get(key.as_ref(), now.timestamp());
                 let ci = badge.map(|badge| ci_badge(key.clone(), badge, cx));
@@ -122,8 +125,7 @@ impl Workspace {
             }
         };
         let selection = &self.tab().unwrap().commit_selection;
-        let selected =
-            tree.page == page || matches!(page, Page::Commit(index) if selection.contains(index));
+        let selected = tree.page == page || index.is_some_and(|index| selection.contains(index));
         let is_head = tree.catalog.graph.head.map(Page::Commit) == Some(page);
         let row = row()
             .id(key)
@@ -167,7 +169,7 @@ impl Workspace {
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                 this.select_history(page, event.modifiers(), window, cx)
             }));
-        if let Page::Commit(index) = page
+        if let Some(index) = index
             && !self.busy
         {
             let selected = selection.for_menu(index);
@@ -189,18 +191,63 @@ impl Workspace {
             row.into_any_element()
         }
     }
+
+    pub(super) fn history_header(
+        &self,
+        tab: &Tab,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Div {
+        let tree = &tab.tree;
+        let commits = &tree.catalog.commits;
+        let stats = if matches!(tree.page, Page::Compare { .. }) && tab.commit_files_job.is_some() {
+            div().child("Comparing…")
+        } else {
+            change_stats(
+                tree.file_count(),
+                self.settings.total_lines(tree.commit_files.iter()),
+                " changed",
+            )
+        };
+        match tree.page {
+            Page::Commit(i) => commit_header(&commits[i], commits.len() > 1, stats, window, cx),
+            Page::Compare { base, head } => {
+                comparison_header(&commits[base], &commits[head], stats)
+            }
+            Page::Working => unreachable!("working changes have no history header"),
+        }
+    }
 }
 
-pub(super) fn commit_header(
+fn comparison_header(base: &CommitSummary, head: &CommitSummary, stats: Div) -> Div {
+    let revision = |commit: &CommitSummary| {
+        div().truncate().child(format!("{}  {}", &commit.id()[..8], commit.subject))
+    };
+    column()
+        .px_3()
+        .py_2()
+        .text_size(px(12.))
+        .line_height(px(19.))
+        .child(commit_field("From", revision(base)))
+        .child(commit_field("To", revision(head)))
+        .child(commit_field("Net changes", stats))
+}
+
+fn commit_header(
     commit: &CommitSummary,
-    tree: &Worktree,
-    lines: Option<LineStats>,
+    can_compare: bool,
+    stats: Div,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
     let hash = |value: &str| div().font_family("Menlo").text_size(px(11.)).child(value.to_owned());
     let author = format!("{} <{}>", commit.author, commit.author_email);
     let parents = if commit.parents.is_empty() { "—".into() } else { commit.parents.join("\n") };
+    let hint = if cfg!(target_os = "macos") {
+        "⌘-click another commit to compare"
+    } else {
+        "Ctrl-click another commit to compare"
+    };
     column()
         .px_3()
         .pt_2()
@@ -214,7 +261,12 @@ pub(super) fn commit_header(
             if commit.parents.len() > 1 { "Parents" } else { "Parent" },
             hash(&parents),
         ))
-        .child(commit_field("Stats", change_stats(tree.file_count(), lines, " changed")))
+        .child(commit_field(
+            "Stats",
+            stats.when(can_compare, |stats| {
+                stats.child(div().truncate().text_color(rgb(MUTED)).child(hint))
+            }),
+        ))
         .child(commit_message(commit, window, cx))
 }
 
@@ -340,6 +392,19 @@ fn ci_badge(id: SharedString, badge: &CiBadge, cx: &Context<Workspace>) -> AnyEl
             }
         })
         .into_any_element()
+}
+
+fn defer_menu_action(
+    item: PopupMenuItem,
+    workspace: WeakEntity<Workspace>,
+    run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + Clone + 'static,
+) -> PopupMenuItem {
+    item.on_click(move |_, window, cx| {
+        let (workspace, run) = (workspace.clone(), run.clone());
+        window.defer(cx, move |window, cx| {
+            let _ = workspace.update(cx, |this, cx| run(this, window, cx));
+        });
+    })
 }
 
 fn metadata(label: &str) -> Div {

@@ -78,12 +78,17 @@ fn svg_preview_in_history_uses_both_commit_versions() {
 
     let (app, mut window) = open_workspace(dir.path(), vec![repo]);
     let (red, green) = (Some([0, 0, 255, 255]), Some([0, 255, 0, 255]));
-    for (index, expected) in [[green, None], [red, green], [None, red]].into_iter().enumerate() {
-        update(&mut window, |this, window, cx| this.navigate(Page::Commit(index), window, cx));
+    for (page, expected) in [
+        (Page::Commit(0), [green, None]),
+        (Page::Commit(1), [red, green]),
+        (Page::Commit(2), [None, red]),
+        (Page::Compare { base: 2, head: 0 }, [red, None]),
+    ] {
+        update(&mut window, |this, window, cx| this.navigate(page, window, cx));
         app.run_until_parked();
         inspect(&window, |this, _| {
             let tree = &this.tab().unwrap().tree;
-            assert!(tree.page == Page::Commit(index));
+            assert!(tree.page == page);
             let FilePreview::Image { before, after, deleted, patch: Some(patch) } =
                 tree.preview_job(0)().unwrap()
             else {
@@ -93,7 +98,7 @@ fn svg_preview_in_history_uses_both_commit_versions() {
                 image.map(|image| image.as_bytes(0).unwrap()[..4].try_into().unwrap())
             });
             assert_eq!(colors, expected);
-            assert_eq!(deleted, index == 0);
+            assert_eq!(deleted, expected[1].is_none());
             assert!(patch.text().contains("<rect"));
         });
     }

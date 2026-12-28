@@ -2,7 +2,7 @@ use gitui_rs::git::{Reference, history::TagAction};
 use gpui::{AnyElement, Context, Div, Stateful, WeakEntity, prelude::*, px};
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 
-use super::{Workspace, Worktree, menu::HistoryMenu};
+use super::{Workspace, Worktree, defer_menu_action, menu::HistoryMenu};
 use crate::workspace::history::{HistoryTarget, TagTarget};
 
 pub(in crate::workspace::view) fn tag_context_menu(
@@ -86,10 +86,7 @@ fn item(
         TagAction::DeleteRemote(remote) => format!("Delete Tag {name} from {remote}"),
     };
     let (workspace, target, action) = (workspace.clone(), target.clone(), action.clone());
-    PopupMenuItem::new(label).on_click(move |_, window, cx| {
-        let (workspace, target, action) = (workspace.clone(), target.clone(), action.clone());
-        window.defer(cx, move |window, cx| {
-            let _ = workspace.update(cx, |this, cx| this.tag_request(target, action, window, cx));
-        });
+    defer_menu_action(PopupMenuItem::new(label), workspace, move |this, window, cx| {
+        this.tag_request(target.clone(), action.clone(), window, cx);
     })
 }

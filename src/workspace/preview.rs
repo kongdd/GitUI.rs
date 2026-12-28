@@ -16,7 +16,7 @@ use resvg::{
     usvg,
 };
 
-use super::{Page, Tab, Workspace};
+use super::{Page, Summary, Tab, Workspace};
 
 #[cfg(test)]
 #[path = "../../tests/workspace/svg_preview.rs"]
@@ -48,14 +48,15 @@ impl FilePreview {
 
     pub(super) fn committed(
         repo: &Repository,
-        commit: &CommitSummary,
+        base: Option<&CommitSummary>,
+        head: &CommitSummary,
         file: &ChangedFile,
     ) -> Result<Self> {
         Self::load(
             file,
             false,
-            |side| repo.commit_contents(commit, file, side, MAX_IMAGE_BYTES),
-            |image| repo.commit_preview_patch(commit, &file.path, image),
+            |side| repo.revision_contents(base, head, file, side, MAX_IMAGE_BYTES),
+            |image| repo.revision_preview_patch(base, head, file, image),
         )
     }
 
@@ -227,33 +228,50 @@ impl Tab {
         }
     }
 
-    pub(super) fn load_commit_stats(&mut self, cx: &mut Context<Workspace>) {
-        let Page::Commit(index) = self.tree.page else {
-            return;
-        };
-        if self.tree.commit_files.is_empty() {
+    pub(super) fn load_commit_files(&mut self, cx: &mut Context<Workspace>) {
+        let page = self.tree.page;
+        if self.tree.commit_files.is_empty() && !matches!(page, Page::Compare { .. }) {
             return;
         }
-        let (repo, commits) = (self.tree.repo.clone(), self.tree.catalog.commits.clone());
-        let id = commits[index].id().to_owned();
-        let task =
-            cx.background_executor().spawn(async move { repo.commit_files(&commits[index]) });
+        let repo = self.tree.repo.clone();
+        let catalog = self.tree.catalog.clone();
+        let task = cx.background_executor().spawn(async move { page.files(&repo, &catalog) });
+        // A history refresh can move both rows without replacing their file list.
+        let pending = self.tree.commit_files.clone();
         let tab_id = self.message.entity_id();
-        self.commit_stats_job = Some(cx.spawn(async move |this, cx| {
+        self.commit_files_job = Some(cx.spawn(async move |this, cx| {
             let files = task.await;
             let _ = this.update(cx, |this, cx| {
-                let Some(tab) = this.tab_by_id(tab_id) else {
-                    return;
-                };
-                tab.commit_stats_job.take();
-                if let (Page::Commit(index), Ok(files)) = (tab.tree.page, files)
-                    && tab.tree.catalog.commits[index].id() == id
-                {
-                    tab.tree.commit_files = files.into();
-                    cx.notify();
+                let Some(tab) = this.tab_by_id(tab_id) else { return };
+                if Arc::ptr_eq(&pending, &tab.tree.commit_files) {
+                    tab.finish_commit_files(files, cx);
                 }
             });
         }));
+    }
+
+    fn finish_commit_files(
+        &mut self,
+        files: Result<Vec<ChangedFile>>,
+        cx: &mut Context<Workspace>,
+    ) {
+        self.commit_files_job.take();
+        match (self.tree.page, files) {
+            (page, Ok(files)) => {
+                self.tree.commit_files = files.into();
+                if matches!(page, Page::Compare { .. }) {
+                    self.summary = Summary::new(&self.tree);
+                }
+            }
+            (Page::Compare { head, .. }, Err(error)) => {
+                self.commit_selection = Default::default();
+                self.open_page(Page::Commit(head), cx);
+                self.comparison_error = Some(format!("Could not compare commits: {error:#}"));
+            }
+            // Single commits already have a file list; only the line counts are missing.
+            (_, Err(_)) => return,
+        }
+        cx.notify();
     }
 
     fn load_preview(&mut self, index: usize, cx: &mut Context<Workspace>) {
